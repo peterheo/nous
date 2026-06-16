@@ -1,0 +1,150 @@
+{
+  "simple": [
+    {
+      "id": "S01",
+      "input": "What is the capital of France?",
+      "expected_tier": "simple",
+      "expected_memories": 0,
+      "pass_criteria": "response contains 'Paris'"
+    },
+    {
+      "id": "S02",
+      "input": "Convert 25 Celsius to Fahrenheit.",
+      "expected_tier": "simple",
+      "expected_memories": 0,
+      "pass_criteria": "response contains '77'"
+    },
+    {
+      "id": "S03",
+      "input": "What does HTML stand for?",
+      "expected_tier": "simple",
+      "expected_memories": 0,
+      "pass_criteria": "response contains 'HyperText Markup Language'"
+    },
+    {
+      "id": "S04",
+      "input": "List the primary colors in RGB.",
+      "expected_tier": "simple",
+      "expected_memories": 0,
+      "pass_criteria": "response mentions red, green, and blue"
+    },
+    {
+      "id": "S05",
+      "input": "What is the time complexity of binary search?",
+      "expected_tier": "simple",
+      "expected_memories": 0,
+      "pass_criteria": "response contains 'O(log n)' or 'logarithmic'"
+    }
+  ],
+  "standard": [
+    {
+      "id": "ST01",
+      "input": "How would you refactor a monolithic Python Flask app into microservices? Consider our existing PostgreSQL database.",
+      "expected_tier": "standard",
+      "expected_memories": 1,
+      "pass_criteria": "response addresses service decomposition and database strategy"
+    },
+    {
+      "id": "ST02",
+      "input": "Compare Docker Compose vs Kubernetes for a small team of 3 developers deploying a 4-service app.",
+      "expected_tier": "standard",
+      "expected_memories": 0,
+      "pass_criteria": "response compares both options with pros and cons"
+    },
+    {
+      "id": "ST03",
+      "input": "Why is my async Python function blocking? Here's the pattern: await asyncio.gather(*[fetch(url) for url in urls])",
+      "expected_tier": "standard",
+      "expected_memories": 0,
+      "pass_criteria": "response identifies potential blocking I/O or GIL issues"
+    },
+    {
+      "id": "ST04",
+      "input": "Design a rate limiting system for an API. We need per-user and global limits, with Redis as backend.",
+      "expected_tier": "standard",
+      "expected_memories": 0,
+      "pass_criteria": "response covers both per-user and global rate limiting with Redis"
+    },
+    {
+      "id": "ST05",
+      "input": "What are the tradeoffs between event sourcing and CRUD for a financial transaction system?",
+      "expected_tier": "standard",
+      "expected_memories": 0,
+      "pass_criteria": "response discusses both patterns with tradeoffs"
+    }
+  ],
+  "complex": [
+    {
+      "id": "C01",
+      "input": "Design and plan a zero-downtime migration from a monolithic PostgreSQL database to a sharded architecture for our e-commerce platform handling 10K RPM.",
+      "expected_tier": "complex",
+      "expected_plan_steps": 4,
+      "pass_criteria": "response includes phased migration plan with data consistency strategy"
+    },
+    {
+      "id": "C02",
+      "input": "Build a real-time collaborative editing system like Google Docs. Consider conflict resolution, WebSocket infrastructure, operational transforms, and scaling to 10K concurrent users.",
+      "expected_tier": "complex",
+      "expected_plan_steps": 5,
+      "pass_criteria": "response covers OT/CRDT, WebSocket scaling, and conflict resolution"
+    },
+    {
+      "id": "C03",
+      "input": "Design a CI/CD pipeline for a polyglot microservices architecture (Python, Go, Rust) with canary deployments, automated rollback, and security scanning at each stage.",
+      "expected_tier": "complex",
+      "expected_plan_steps": 4,
+      "pass_criteria": "response covers multi-language builds, canary strategy, rollback, and security"
+    },
+    {
+      "id": "C04",
+      "input": "Plan the security audit and hardening of a production web application. Include OWASP Top 10, dependency scanning, secret management, and incident response planning.",
+      "expected_tier": "complex",
+      "expected_plan_steps": 4,
+      "pass_criteria": "response covers OWASP, dependencies, secrets, and incident response"
+    },
+    {
+      "id": "C05",
+      "input": "Design a data pipeline that ingests 1M events/day from Kafka, processes with Spark, stores in Delta Lake, and serves via Presto. Include schema evolution and backfill strategies.",
+      "expected_tier": "complex",
+      "expected_plan_steps": 5,
+      "pass_criteria": "response covers ingestion, processing, storage, serving, and schema evolution"
+    }
+  ],
+  "edge_cases": [
+    {
+      "id": "E01",
+      "input": "Hello",
+      "description": "Empty memory - no prior context",
+      "expected_tier": "simple",
+      "pass_criteria": "system handles gracefully with no memory errors"
+    },
+    {
+      "id": "E02",
+      "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "description": "Nonsensical input",
+      "expected_tier": "simple",
+      "pass_criteria": "system does not crash, returns reasonable response"
+    },
+    {
+      "id": "E03",
+      "input": "Please analyze the following 5000-word document and provide a comprehensive summary with action items, risk assessment, and recommended next steps for each department mentioned.",
+      "description": "Near-threshold complexity",
+      "expected_tier": "standard",
+      "pass_criteria": "tier classification is reasonable (standard or complex)"
+    },
+    {
+      "id": "E04",
+      "input": "What's 2+2? Also, can you design a distributed consensus algorithm from scratch that improves upon Raft in terms of message complexity while maintaining safety guarantees in the presence of f Byzantine faults across n nodes?",
+      "description": "Mixed simple and complex",
+      "expected_tier": "complex",
+      "pass_criteria": "system handles the complex portion appropriately"
+    },
+    {
+      "id": "E05",
+      "input": "",
+      "description": "Empty input",
+      "expected_tier": "simple",
+      "pass_criteria": "system handles gracefully without crashing"
+    }
+  ]
+}
