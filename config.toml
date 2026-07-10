@@ -1,0 +1,41 @@
+[server]
+host = "127.0.0.1"
+port = 8321
+bearer_token_env = "HARNESS_TOKEN"
+
+[llm]
+base_url = "http://127.0.0.1:11434"
+model = "local"
+timeout_s = 120
+max_output_tokens_chat = 2048
+max_output_tokens_control = 300
+
+[embeddings]
+base_url = "http://127.0.0.1:11435"
+dimension = 768
+timeout_s = 30
+
+[context]
+total_budget = 24000
+core_memory = 1500
+session_summary = 1200
+recent_turns = 8000
+retrieval = 800
+current_request_reserved = 4000
+
+[memory]
+retrieval_k_lexical = 20
+retrieval_k_vector = 20
+rrf_k = 60
+max_injected = 8
+
+[jobs]
+idle_seconds_before_p2 = 10
+max_attempts = 2
+
+[consolidation]
+trigger_after_sessions = 3
+large_diff_fraction = 0.30
+
+[workspace]
+root = "~/harness-workspace"

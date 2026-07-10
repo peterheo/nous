@@ -1,0 +1,279 @@
+"""Session persistence and the atomic conversational turn commit."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from typing import Any
+
+from harness.config import estimate_tokens
+from harness.ids import new_id, utc_now
+from harness.store import events
+from harness.store.db import Database, transaction
+
+InjectionHook = Callable[[sqlite3.Connection], None]
+
+
+class SessionNotFound(LookupError):  # noqa: N818 - concise public domain exception
+    pass
+
+
+class VersionConflict(RuntimeError):  # noqa: N818 - term used by the build specification
+    def __init__(self, session_id: str) -> None:
+        super().__init__(f"session version changed during commit: {session_id}")
+
+
+@dataclass(frozen=True, slots=True)
+class Session:
+    session_id: str
+    active_goal: str | None
+    turn_count: int
+    latest_committed_turn_id: str | None
+    summary_version: int
+    core_memory_version: int
+    open_questions: list[Any]
+    created_at: str
+    last_active_at: str
+    version: int
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    turn_id: str
+    session_id: str
+    seq: int
+    role: str
+    content: str
+    token_estimate: int
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class TurnCommit:
+    user_turn: Turn
+    assistant_turn: Turn
+    session: Session
+    event_id: str
+    job_id: str
+
+
+def _session_from_row(row: sqlite3.Row) -> Session:
+    return Session(
+        session_id=row["session_id"],
+        active_goal=row["active_goal"],
+        turn_count=row["turn_count"],
+        latest_committed_turn_id=row["latest_committed_turn_id"],
+        summary_version=row["summary_version"],
+        core_memory_version=row["core_memory_version"],
+        open_questions=json.loads(row["open_questions"]),
+        created_at=row["created_at"],
+        last_active_at=row["last_active_at"],
+        version=row["version"],
+    )
+
+
+def _turn_from_row(row: sqlite3.Row) -> Turn:
+    return Turn(**dict(row))
+
+
+def create(database: Database, *, active_goal: str | None = None) -> Session:
+    session_id = new_id("sess")
+    now = utc_now()
+    with transaction(database) as connection:
+        connection.execute(
+            "INSERT INTO sessions "
+            "(session_id, active_goal, created_at, last_active_at) VALUES (?, ?, ?, ?)",
+            (session_id, active_goal, now, now),
+        )
+    return get(database, session_id)
+
+
+def get(database: Database, session_id: str) -> Session:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+    if row is None:
+        raise SessionNotFound(session_id)
+    return _session_from_row(row)
+
+
+def list_turns(database: Database, session_id: str) -> list[Turn]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM turns WHERE session_id = ? ORDER BY seq", (session_id,)
+        ).fetchall()
+    return [_turn_from_row(row) for row in rows]
+
+
+def list_jobs(database: Database) -> list[dict[str, Any]]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute("SELECT * FROM jobs ORDER BY created_at, job_id").fetchall()
+    return [dict(row) for row in rows]
+
+
+def _insert_turn(
+    connection: sqlite3.Connection,
+    *,
+    turn_id: str,
+    session_id: str,
+    seq: int,
+    role: str,
+    content: str,
+    created_at: str,
+) -> Turn:
+    turn = Turn(
+        turn_id=turn_id,
+        session_id=session_id,
+        seq=seq,
+        role=role,
+        content=content,
+        token_estimate=estimate_tokens(content),
+        created_at=created_at,
+    )
+    connection.execute(
+        "INSERT INTO turns "
+        "(turn_id, session_id, seq, role, content, token_estimate, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            turn.turn_id,
+            turn.session_id,
+            turn.seq,
+            turn.role,
+            turn.content,
+            turn.token_estimate,
+            turn.created_at,
+        ),
+    )
+    return turn
+
+
+def _commit_turn_once(
+    database: Database,
+    *,
+    session_id: str,
+    expected_version: int,
+    user_content: str,
+    assistant_content: str,
+    trace_id: str,
+    after_turn_inserts: InjectionHook | None,
+) -> TurnCommit:
+    now = utc_now()
+    user_turn_id = new_id("turn")
+    assistant_turn_id = new_id("turn")
+    job_id = new_id("job")
+
+    with transaction(database) as connection:
+        session_row = connection.execute(
+            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if session_row is None:
+            raise SessionNotFound(session_id)
+
+        next_seq = session_row["turn_count"] * 2 + 1
+        user_turn = _insert_turn(
+            connection,
+            turn_id=user_turn_id,
+            session_id=session_id,
+            seq=next_seq,
+            role="user",
+            content=user_content,
+            created_at=now,
+        )
+        assistant_turn = _insert_turn(
+            connection,
+            turn_id=assistant_turn_id,
+            session_id=session_id,
+            seq=next_seq + 1,
+            role="assistant",
+            content=assistant_content,
+            created_at=now,
+        )
+
+        if after_turn_inserts is not None:
+            after_turn_inserts(connection)
+
+        updated = connection.execute(
+            "UPDATE sessions SET turn_count = turn_count + 1, "
+            "latest_committed_turn_id = ?, last_active_at = ?, version = version + 1 "
+            "WHERE session_id = ? AND version = ?",
+            (assistant_turn_id, now, session_id, expected_version),
+        )
+        if updated.rowcount != 1:
+            raise VersionConflict(session_id)
+
+        event = events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="turn_committed",
+            payload={
+                "assistant_turn_id": assistant_turn_id,
+                "user_turn_id": user_turn_id,
+            },
+        )
+        connection.execute(
+            "INSERT INTO jobs "
+            "(job_id, kind, payload, priority, status, created_at, updated_at) "
+            "VALUES (?, 'extract', ?, 2, 'queued', ?, ?)",
+            (
+                job_id,
+                json.dumps(
+                    {
+                        "assistant_turn_id": assistant_turn_id,
+                        "session_id": session_id,
+                        "user_turn_id": user_turn_id,
+                    },
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                now,
+                now,
+            ),
+        )
+        new_session_row = connection.execute(
+            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if new_session_row is None:  # pragma: no cover - protected by the transaction
+            raise SessionNotFound(session_id)
+
+    return TurnCommit(
+        user_turn=user_turn,
+        assistant_turn=assistant_turn,
+        session=_session_from_row(new_session_row),
+        event_id=event.event_id,
+        job_id=job_id,
+    )
+
+
+def commit_turn(
+    database: Database,
+    *,
+    session_id: str,
+    expected_version: int,
+    user_content: str,
+    assistant_content: str,
+    trace_id: str,
+    after_turn_inserts: InjectionHook | None = None,
+) -> TurnCommit:
+    """Commit a turn pair and its derived state atomically, retrying one conflict."""
+    version = expected_version
+    for attempt in range(2):
+        try:
+            return _commit_turn_once(
+                database,
+                session_id=session_id,
+                expected_version=version,
+                user_content=user_content,
+                assistant_content=assistant_content,
+                trace_id=trace_id,
+                after_turn_inserts=after_turn_inserts,
+            )
+        except VersionConflict:
+            if attempt == 1:
+                raise
+            version = get(database, session_id).version
+    raise AssertionError("unreachable")

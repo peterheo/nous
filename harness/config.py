@@ -1,0 +1,95 @@
+"""Load and validate ``config.toml``."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _Config(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ServerSettings(_Config):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8321, ge=1, le=65535)
+    bearer_token_env: str = "HARNESS_TOKEN"
+    bearer_token: str = Field(default="", exclude=True, repr=False)
+
+
+class LLMSettings(_Config):
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "local"
+    timeout_s: float = Field(default=120, gt=0)
+    max_output_tokens_chat: int = Field(default=2048, gt=0)
+    max_output_tokens_control: int = Field(default=300, gt=0)
+
+
+class EmbeddingSettings(_Config):
+    base_url: str = "http://127.0.0.1:11435"
+    dimension: int = Field(default=768, gt=0)
+    timeout_s: float = Field(default=30, gt=0)
+
+
+class ContextSettings(_Config):
+    total_budget: int = Field(default=24000, gt=0)
+    core_memory: int = Field(default=1500, ge=0)
+    session_summary: int = Field(default=1200, ge=0)
+    recent_turns: int = Field(default=8000, ge=0)
+    retrieval: int = Field(default=800, ge=0)
+    current_request_reserved: int = Field(default=4000, ge=0)
+
+
+class MemorySettings(_Config):
+    retrieval_k_lexical: int = Field(default=20, gt=0)
+    retrieval_k_vector: int = Field(default=20, gt=0)
+    rrf_k: int = Field(default=60, gt=0)
+    max_injected: int = Field(default=8, ge=0)
+
+
+class JobSettings(_Config):
+    idle_seconds_before_p2: float = Field(default=10, ge=0)
+    max_attempts: int = Field(default=2, gt=0)
+
+
+class ConsolidationSettings(_Config):
+    trigger_after_sessions: int = Field(default=3, gt=0)
+    large_diff_fraction: float = Field(default=0.30, ge=0, le=1)
+
+
+class WorkspaceSettings(_Config):
+    root: Path = Path("~/harness-workspace")
+
+
+class Settings(_Config):
+    server: ServerSettings = ServerSettings()
+    llm: LLMSettings = LLMSettings()
+    embeddings: EmbeddingSettings = EmbeddingSettings()
+    context: ContextSettings = ContextSettings()
+    memory: MemorySettings = MemorySettings()
+    jobs: JobSettings = JobSettings()
+    consolidation: ConsolidationSettings = ConsolidationSettings()
+    workspace: WorkspaceSettings = WorkspaceSettings()
+
+
+def load(path: str | Path = "config.toml") -> Settings:
+    """Load settings from TOML and resolve the configured bearer-token env var."""
+    config_path = Path(path)
+    raw: dict[str, object] = {}
+    if config_path.exists():
+        with config_path.open("rb") as file:
+            raw = tomllib.load(file)
+
+    server = dict(raw.get("server", {}))
+    token_env = str(server.get("bearer_token_env", "HARNESS_TOKEN"))
+    server["bearer_token"] = os.environ.get(token_env, "")
+    raw["server"] = server
+    return Settings.model_validate(raw)
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservative tokenizer-independent estimate required by the spec."""
+    return max(1, len(text) // 4)
