@@ -305,8 +305,16 @@ transaction that tombstones or supersedes a memory.
 - **Memory supersession:** set old row `valid_until`, insert new row with
   `supersedes`, update FTS, delete old vec row — ONE transaction.
 - **Deletion:** blank `value` and `source_span`, set `tombstoned=1`, insert
-  tombstone row, delete FTS + vec rows, append `memory_deleted` event — ONE
-  transaction.
+  tombstone row, delete FTS + vec rows, scrub the served core digest, append
+  `memory_deleted` event — ONE transaction. The scrub is deterministic and
+  model-free: write a new served core-memory version equal to the current
+  one minus every line sharing a word token (case-insensitive, ≥ 3 chars,
+  minus a small generic-word stopset) with the deleted value or subject
+  key; skip when nothing is served or no line matches. Over-removal is
+  acceptable — the next consolidation rebuilds from remaining memories.
+  The queued model rebuild and its review rules are unchanged.
+  (Amendment 2026-07-11: closes the deletion-vs-review-gate tension found
+  in live validation; see PHASE2_GATES.md and DECISIONS.md.)
 
 ---
 

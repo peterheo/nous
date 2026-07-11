@@ -60,7 +60,14 @@ Secrets detector run over every stored row (value, source_span,
 subject_key) after the live session: zero matches. All M4 rejection
 fixtures also pass offline.
 
-### 4. Deletion propagates within one consolidation cycle — PASS WITH A RECORDED DESIGN TENSION
+### 4. Deletion propagates within one consolidation cycle — PASS (tension resolved 2026-07-11)
+
+**Resolution:** the §5.1 deletion contract was amended — deletion now
+deterministically scrubs matching lines from the served core digest inside
+the same transaction (no model call), while the queued rebuild and review
+rules stay unchanged. Covered by `tests/m6/test_deletion_amendment.py`,
+including crash rollback. The original finding is preserved below for the
+record.
 
 Index propagation verified live through the HTTP API: value blanked,
 tombstone row present, FTS row gone, vec row gone, not listed — all

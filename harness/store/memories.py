@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import sqlite_vec
 
 from harness.ids import new_id, utc_now
-from harness.store import events, jobs
+from harness.store import core, events, jobs
 from harness.store.db import Database, transaction
 
 InjectionHook = Callable[[sqlite3.Connection], None]
@@ -441,6 +441,12 @@ def delete(
         )
         if _vector_table_exists(connection):
             connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (memory_id,))
+        core.scrub_for_deletion_in_transaction(
+            connection,
+            deleted_value=row["value"],
+            subject_key=subject_key,
+            trace_id=trace_id,
+        )
         events.append(
             connection,
             trace_id=trace_id,

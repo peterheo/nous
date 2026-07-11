@@ -1,5 +1,26 @@
 # Decisions
 
+## Post-M7 Phase 2 iteration (2026-07-11)
+
+The §5.1 deletion contract was amended after live validation showed a deleted fact persisting in
+the served core digest behind the large-diff review hold. Deletion now also writes, inside the same
+transaction, a new served core version with every line sharing a word token (case-insensitive,
+≥ 3 characters, minus a small generic stopset) with the deleted value or subject key removed. The
+scrub is deterministic and model-free; over-removal is accepted because the queued rebuild restores
+anything scrubbed too eagerly, whereas under-removal would serve deleted data. The
+`core_memory_scrubbed` event records only line counts and the new version, never removed content.
+The queued model rebuild and its review rules are unchanged. `created_by` uses the existing
+`'consolidation'` value; adding a third enum value was not worth a table rebuild.
+
+A pending core candidate now counts as pending only while its version exceeds the newest served
+version: a later auto-apply or user edit makes an older candidate stale, so it no longer blocks
+review, approval, or automatic consolidation. Historical rows keep their `pending_review` flag for
+audit; staleness is computed at read time.
+
+`claim_next` breaks `created_at` ties by `rowid` (insertion order) instead of random job ID, making
+claim order deterministic for jobs enqueued in the same transaction. This closes the theoretical
+flake recorded in `M6_VERIFICATION.md`; job rows are never deleted, so rowid reuse cannot occur.
+
 ## M7
 
 The reusable golden evaluator lives in `harness.eval.golden` so it is importable under every pytest

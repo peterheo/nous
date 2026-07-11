@@ -145,8 +145,12 @@ def schedule_maintenance(
             if prior_rows is not None
             else 0
         )
+        # Only a pending candidate NEWER than the served version blocks
+        # another automatic consolidation; older candidates are stale.
         pending_core = connection.execute(
-            "SELECT 1 FROM core_memory WHERE pending_review = 1 LIMIT 1"
+            "SELECT 1 FROM core_memory WHERE pending_review = 1 AND version > "
+            "(SELECT COALESCE(MAX(version), 0) FROM core_memory WHERE pending_review = 0) "
+            "LIMIT 1"
         ).fetchone()
         if (
             not consolidate_active
@@ -171,7 +175,9 @@ def claim_next(database: Database, *, kinds: set[str]) -> Job | None:
         row = connection.execute(
             f"SELECT * FROM jobs WHERE status = 'queued' "  # noqa: S608 - placeholders below
             f"AND kind IN ({placeholders}) AND (run_after IS NULL OR run_after <= ?) "
-            "ORDER BY priority, created_at, job_id LIMIT 1",
+            # rowid breaks created_at ties in insertion order, so jobs
+            # enqueued in one transaction are claimed in enqueue order.
+            "ORDER BY priority, created_at, rowid LIMIT 1",
             (*sorted(kinds), now),
         ).fetchone()
         if row is None:
