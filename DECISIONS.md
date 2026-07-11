@@ -1,5 +1,28 @@
 # Decisions
 
+## M3
+
+The specification requires a noun check in the rules-only router but allows no NLP dependency.
+M3 therefore uses a deterministic conservative heuristic: an alphabetic token outside a small
+function-word/greeting set counts as noun-like. Retrieval remains on when uncertain. The router
+emits retrieval queries now, but `/chat` does not execute them until M5 builds the required FTS,
+embedding, RRF, and filtering pipeline; this planned absence is not logged as degraded retrieval.
+
+Context budget enforcement admits whole messages and labeled items rather than truncating their
+contents. Within the fixed §6.1 layout, admission follows the §6.2 preservation order; recent
+turns are considered newest-first and retrieval items in supplied rank order. The configured
+`current_request_reserved` is held even when the actual request is shorter. If the system policy
+plus an oversized current request alone exceed the total budget, both are returned intact and the
+budget is exceeded intentionally, because both are non-droppable and the request MUST NOT be
+truncated.
+
+All absolute tool paths are denied, including absolute paths that happen to point inside the
+workspace, matching the M3 acceptance criterion that lists absolute paths as escape attempts.
+Parent traversal and every symlink component are also denied before canonical containment is
+checked. `search_files` performs case-sensitive literal line matching and accepts a relative glob;
+the spec does not define regex or case-folding semantics. Tool audit events contain only tool IDs,
+status/reason, and truncation state—never file contents or arguments.
+
 ## M1
 
 The pre-existing `src/` tree implements an older architecture, includes features beyond the
@@ -51,4 +74,3 @@ An unknown `session_id` returns 404 (the specification does not assign a status)
 check, when the configured host is not 127.0.0.1, applies to every route including `/health`,
 and compares with `hmac.compare_digest`. Empty messages are accepted and committed; the
 specification does not forbid them and the CLI treats an empty line as quit.
-

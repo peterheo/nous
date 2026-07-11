@@ -109,6 +109,26 @@ def list_turns(database: Database, session_id: str) -> list[Turn]:
     return [_turn_from_row(row) for row in rows]
 
 
+def load_with_turns(database: Database, session_id: str) -> tuple[Session, list[Turn]]:
+    """Load a session and its turn snapshot in one read transaction."""
+    with closing(database.connect()) as connection:
+        connection.execute("BEGIN")
+        try:
+            session_row = connection.execute(
+                "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if session_row is None:
+                raise SessionNotFound(session_id)
+            turn_rows = connection.execute(
+                "SELECT * FROM turns WHERE session_id = ? ORDER BY seq", (session_id,)
+            ).fetchall()
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+    return _session_from_row(session_row), [_turn_from_row(row) for row in turn_rows]
+
+
 def list_jobs(database: Database) -> list[dict[str, Any]]:
     with closing(database.connect()) as connection:
         rows = connection.execute("SELECT * FROM jobs ORDER BY created_at, job_id").fetchall()

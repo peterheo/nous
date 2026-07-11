@@ -1,5 +1,18 @@
 # Progress
 
+## M3 — Context assembly + router + tools
+
+Implemented the cache-aware context builder with byte-stable block rendering, explicit trust and
+source labels, category and total-budget enforcement, configured request reservation, and
+priority admission that never truncates the system policy or current request. Added the pure
+rules router, transactional session-and-turn snapshot loading, a typed tool registry with input
+schema validation, and workspace-rooted `read_file`/`search_files` builtins behind a three-second,
+200 KB-capped, fully audited gateway. `/chat` now offers schemas only for rule-selected tools,
+uses structured control output, inserts tool results as untrusted context, and performs exactly
+one plain final model call after at most one tool execution. Ten M3 acceptance tests cover exact
+block order, overflow behavior, routing, relative/absolute/symlink containment, output limits,
+workspace isolation, allowlisting, audit events, and the one-tool-round ceiling.
+
 ## M2 — LLM client + minimal chat
 
 Implemented the async llama.cpp client (`chat`, `chat_structured` via `response_format

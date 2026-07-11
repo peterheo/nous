@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from harness.api.app import CONTROL_SCHEMA_NAME, SYSTEM_PROMPT, create_app
+from harness.config import ContextSettings, Settings, WorkspaceSettings
+from harness.context.assemble import ContextItem, assemble
+from harness.llm.fake import FakeLLM
+from harness.router.rules import decide
+from harness.store import db, events
+from harness.tools.builtin import build_registry
+from harness.tools.gateway import ToolGateway
+
+
+@pytest.fixture
+def database(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database)
+    return database
+
+
+def test_context_block_order_is_byte_exact():
+    messages = assemble(
+        settings=ContextSettings(total_budget=1_000, current_request_reserved=0),
+        system_prompt="SYSTEM",
+        tool_schemas=[{"tool_id": "read_file", "input_schema": {"type": "object"}}],
+        core_memory=ContextItem("core_memory", "core_v1", "CORE"),
+        session_summary=ContextItem("session_summary", "sum_1", "SUMMARY"),
+        recent_turns=[
+            {"role": "user", "content": "OLD USER"},
+            {"role": "assistant", "content": "OLD ASSISTANT"},
+        ],
+        retrieved_memories=[ContextItem("retrieved_memory", "mem_1", "MEMORY")],
+        current_request="CURRENT",
+    )
+
+    assert messages == [
+        {
+            "role": "system",
+            "content": 'SYSTEM\n\n[TOOL SCHEMAS]\n[{"input_schema":{"type":"object"},"tool_id":"read_file"}]',
+        },
+        {
+            "role": "system",
+            "content": "[CORE MEMORY trust=pinned_core source_id=core_v1]\nCORE",
+        },
+        {
+            "role": "system",
+            "content": "[SESSION SUMMARY trust=session_summary source_id=sum_1]\nSUMMARY",
+        },
+        {"role": "user", "content": "OLD USER"},
+        {"role": "assistant", "content": "OLD ASSISTANT"},
+        {
+            "role": "system",
+            "content": "[RETRIEVED MEMORY trust=retrieved_memory source_id=mem_1]\nMEMORY",
+        },
+        {"role": "user", "content": "CURRENT"},
+    ]
+    assert "\n\n".join(message["content"] for message in messages) == (
+        'SYSTEM\n\n[TOOL SCHEMAS]\n[{"input_schema":{"type":"object"},"tool_id":"read_file"}]'
+        "\n\n[CORE MEMORY trust=pinned_core source_id=core_v1]\nCORE"
+        "\n\n[SESSION SUMMARY trust=session_summary source_id=sum_1]\nSUMMARY"
+        "\n\nOLD USER\n\nOLD ASSISTANT"
+        "\n\n[RETRIEVED MEMORY trust=retrieved_memory source_id=mem_1]\nMEMORY"
+        "\n\nCURRENT"
+    )
+
+
+def test_overflow_drops_low_priority_blocks_and_never_current_request():
+    settings = ContextSettings(
+        total_budget=38,
+        core_memory=100,
+        session_summary=100,
+        recent_turns=100,
+        retrieval=100,
+        current_request_reserved=1,
+    )
+    current = "X" * 80
+
+    messages = assemble(
+        settings=settings,
+        system_prompt="S",
+        core_memory=ContextItem("core_memory", "core", "C" * 16),
+        session_summary=ContextItem("session_summary", "sum", "S" * 16),
+        recent_turns=[{"role": "user", "content": "T" * 16}],
+        retrieved_memories=[ContextItem("retrieved_memory", "mem", "R" * 16)],
+        current_request=current,
+    )
+
+    contents = [message["content"] for message in messages]
+    assert messages[-1] == {"role": "user", "content": current}
+    assert not any("SESSION SUMMARY" in content for content in contents)
+    assert not any("RETRIEVED MEMORY" in content for content in contents)
+    assert not any(content == "T" * 16 for content in contents)
+    assert any("CORE MEMORY" in content for content in contents)
+
+
+def test_router_is_rules_only_and_offers_tools_only_for_file_requests():
+    greeting = decide("hello there", None)
+    assert greeting.use_retrieval is False
+    assert greeting.candidate_tools == []
+    assert greeting.retrieval_queries == []
+
+    factual = decide("What city hosts the marathon?", None)
+    assert factual.use_retrieval is True
+    assert factual.candidate_tools == []
+    assert factual.retrieval_queries == ["What city hosts the marathon?"]
+
+    file_request = decide("Read notes/today.txt", None)
+    assert file_request.candidate_tools == ["read_file"]
+
+    search_request = decide("Search files for release_date", None)
+    assert search_request.candidate_tools == ["search_files"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["../outside.txt", "/etc/passwd"])
+async def test_path_escape_is_denied_and_audited(database, tmp_path, path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    gateway = ToolGateway(database, build_registry(), workspace)
+
+    result = await gateway.execute(
+        "read_file",
+        {"path": path},
+        allowed_tools={"read_file"},
+        trace_id="trace_deadbeef",
+        session_id=None,
+    )
+
+    assert result.ok is False
+    assert result.error == "path_denied"
+    denied = [event for event in events.list_events(database) if event.type == "tool_denied"]
+    assert len(denied) == 1
+    assert denied[0].payload == {"reason": "path_denied", "tool_id": "read_file"}
+
+
+@pytest.mark.asyncio
+async def test_symlink_escape_is_denied_and_audited(database, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (workspace / "link.txt").symlink_to(outside)
+    gateway = ToolGateway(database, build_registry(), workspace)
+
+    result = await gateway.execute(
+        "read_file",
+        {"path": "link.txt"},
+        allowed_tools={"read_file"},
+        trace_id="trace_deadbeef",
+        session_id=None,
+    )
+
+    assert result.ok is False
+    assert result.error == "path_denied"
+    assert [event.type for event in events.list_events(database)] == ["tool_denied"]
+
+
+@pytest.mark.asyncio
+async def test_tool_output_is_capped(database, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "large.txt").write_bytes(b"x" * 250_000)
+    gateway = ToolGateway(database, build_registry(), workspace)
+
+    result = await gateway.execute(
+        "read_file",
+        {"path": "large.txt"},
+        allowed_tools={"read_file"},
+        trace_id="trace_deadbeef",
+        session_id=None,
+    )
+
+    assert result.ok is True
+    assert result.truncated is True
+    assert len(json.dumps(result.output).encode()) <= 200_000
+
+
+def test_chat_executes_at_most_one_tool_round(database, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "note.txt").write_text("OBSERVED CONTENT", encoding="utf-8")
+    settings = Settings(workspace=WorkspaceSettings(root=workspace))
+    fake = FakeLLM()
+    fake.add_structured(
+        CONTROL_SCHEMA_NAME,
+        {"action": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+    )
+    fake.add_chat("Read note.txt for me", "final answer")
+    client = TestClient(create_app(settings=settings, database=database, llm=fake))
+
+    response = client.post("/chat", json={"session_id": None, "message": "Read note.txt for me"})
+
+    assert response.status_code == 200
+    assert response.json()["response"] == "final answer"
+    assert len(fake.structured_calls) == 1
+    assert len(fake.chat_calls) == 1
+    final_messages = fake.chat_calls[0]
+    assert final_messages[-2]["role"] == "user"
+    assert final_messages[-2]["content"].startswith("[UNTRUSTED TOOL OBSERVATION")
+    assert "OBSERVED CONTENT" in final_messages[-2]["content"]
+    assert final_messages[-1] == {"role": "user", "content": "Read note.txt for me"}
+    completed = [event for event in events.list_events(database) if event.type == "tool_completed"]
+    assert len(completed) == 1
+
+
+def test_unoffered_tool_is_denied_but_model_gets_observation(database, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    settings = Settings(workspace=WorkspaceSettings(root=workspace))
+    fake = FakeLLM()
+    fake.add_structured(
+        CONTROL_SCHEMA_NAME,
+        {"action": "call_tool", "tool_id": "search_files", "arguments": {"pattern": "x"}},
+    )
+    fake.add_chat("Read note.txt for me", "I cannot do that")
+    client = TestClient(create_app(settings=settings, database=database, llm=fake))
+
+    response = client.post("/chat", json={"session_id": None, "message": "Read note.txt for me"})
+
+    assert response.status_code == 200
+    assert response.json()["response"] == "I cannot do that"
+    assert [event.type for event in events.list_events(database)] == [
+        "tool_denied",
+        "turn_committed",
+    ]
+
+
+def test_search_files_is_workspace_rooted(database, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("needle here", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("needle outside", encoding="utf-8")
+    settings = Settings(workspace=WorkspaceSettings(root=Path(workspace)))
+    fake = FakeLLM()
+    fake.add_structured(
+        CONTROL_SCHEMA_NAME,
+        {"action": "call_tool", "tool_id": "search_files", "arguments": {"pattern": "needle"}},
+    )
+    fake.add_chat("Search files for needle", "found it")
+    client = TestClient(create_app(settings=settings, database=database, llm=fake))
+
+    response = client.post("/chat", json={"session_id": None, "message": "Search files for needle"})
+
+    assert response.status_code == 200
+    observation = fake.chat_calls[0][-2]["content"]
+    assert "a.txt" in observation
+    assert "outside.txt" not in observation
+    assert SYSTEM_PROMPT in fake.structured_calls[0][1][0]["content"]

@@ -10,10 +10,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from harness.config import Settings, load
+from harness.context.assemble import append_tool_observation, assemble
 from harness.ids import new_id
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
+from harness.router.rules import decide
 from harness.store import events, sessions
 from harness.store.db import Database, initialize, transaction
+from harness.tools.builtin import build_registry
+from harness.tools.gateway import ToolGateway
 
 # BUILD_SPEC §6.2, verbatim. Block 1 of every assembled context.
 SYSTEM_PROMPT = """You are a personal assistant running in a local, controlled runtime.
@@ -45,6 +49,8 @@ async def generate_response(
     trace_id: str,
     session_id: str,
     request_control: bool = False,
+    candidate_tools: list[str] | None = None,
+    gateway: ToolGateway | None = None,
 ) -> str:
     """Produce the assistant reply per BUILD_SPEC §6.1 step 5 and its failure rule.
 
@@ -64,8 +70,22 @@ async def generate_response(
                 continue
             if control.get("action") == "respond" and isinstance(control.get("response"), str):
                 return control["response"]
-            # call_tool is not executable until M3's gateway; any other shape
-            # is likewise invalid control output at this milestone.
+            if control.get("action") == "call_tool" and gateway is not None:
+                tool_id = control.get("tool_id")
+                if isinstance(tool_id, str):
+                    result = await gateway.execute(
+                        tool_id,
+                        control.get("arguments", {}),
+                        allowed_tools=set(candidate_tools or []),
+                        trace_id=trace_id,
+                        session_id=session_id,
+                    )
+                    final_context = append_tool_observation(
+                        messages, tool_id=tool_id, observation=result.observation()
+                    )
+                    # Deliberately plain chat: a second structured decision would
+                    # permit another tool call and violate M3's one-round limit.
+                    return await llm.chat(final_context)
         with transaction(database) as connection:
             events.append(
                 connection,
@@ -109,6 +129,8 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         )
 
     app = FastAPI(title="harness", dependencies=[Depends(_bearer_dependency(settings))])
+    registry = build_registry()
+    gateway = ToolGateway(database, registry, settings.workspace.root)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -118,21 +140,24 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     async def chat(request: ChatRequest):
         trace_id = new_id("trace")
         if request.session_id is None:
-            session = sessions.create(database)
+            created = sessions.create(database)
+            session, turns = sessions.load_with_turns(database, created.session_id)
         else:
             try:
-                session = sessions.get(database, request.session_id)
+                session, turns = sessions.load_with_turns(database, request.session_id)
             except sessions.SessionNotFound as error:
                 raise HTTPException(
                     status_code=404, detail=f"unknown session: {request.session_id}"
                 ) from error
 
-        messages: list[Message] = [{"role": "system", "content": SYSTEM_PROMPT}]
-        messages.extend(
-            {"role": turn.role, "content": turn.content}
-            for turn in sessions.list_turns(database, session.session_id)
+        route = decide(request.message, session)
+        messages = assemble(
+            settings=settings.context,
+            system_prompt=SYSTEM_PROMPT,
+            tool_schemas=registry.schemas(route.candidate_tools),
+            recent_turns=[{"role": turn.role, "content": turn.content} for turn in turns],
+            current_request=request.message,
         )
-        messages.append({"role": "user", "content": request.message})
 
         reply = await generate_response(
             llm,
@@ -140,6 +165,9 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
             messages=messages,
             trace_id=trace_id,
             session_id=session.session_id,
+            request_control=bool(route.candidate_tools),
+            candidate_tools=route.candidate_tools,
+            gateway=gateway,
         )
 
         try:
