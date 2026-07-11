@@ -1,8 +1,11 @@
-"""FastAPI application: the minimal M2 chat endpoint over the M1 store."""
+"""FastAPI application for the synchronous chat and background enrichment runtime."""
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -12,6 +15,7 @@ from pydantic import BaseModel
 from harness.config import Settings, load
 from harness.context.assemble import append_tool_observation, assemble
 from harness.ids import new_id
+from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
 from harness.router.rules import decide
 from harness.store import events, sessions
@@ -56,9 +60,8 @@ async def generate_response(
 
     A structured control request gets one retry with the same schema; if both
     attempts fail, fall back to plain chat and append an
-    ``invalid_control_output`` event. In M2 no route requests control output
-    (the router and tools arrive in M3), but the contract is load-bearing for
-    the milestone's acceptance tests.
+    ``invalid_control_output`` event. Tool-enabled routes use this path while
+    ordinary conversation remains a plain chat call.
     """
     if request_control:
         for _attempt in range(2):
@@ -128,9 +131,44 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
             f"export {settings.server.bearer_token_env} before binding beyond localhost"
         )
 
-    app = FastAPI(title="harness", dependencies=[Depends(_bearer_dependency(settings))])
+    activity = ActivityTracker()
+    worker = Worker(
+        database,
+        llm,
+        activity=activity,
+        idle_seconds=settings.jobs.idle_seconds_before_p2,
+        max_attempts=settings.jobs.max_attempts,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(worker.run())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(
+        title="harness",
+        dependencies=[Depends(_bearer_dependency(settings))],
+        lifespan=lifespan,
+    )
+    app.state.activity = activity
+    app.state.worker = worker
     registry = build_registry()
     gateway = ToolGateway(database, registry, settings.workspace.root)
+
+    @app.middleware("http")
+    async def track_chat_activity(request: Request, call_next):
+        if request.url.path != "/chat":
+            return await call_next(request)
+        activity.chat_started()
+        try:
+            return await call_next(request)
+        finally:
+            activity.chat_finished()
 
     @app.get("/health")
     async def health() -> dict[str, str]:

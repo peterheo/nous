@@ -1,5 +1,19 @@
 # Progress
 
+## M4 — Memory store + extraction
+
+Implemented provenance-first memory persistence with atomic supersession, FTS synchronization,
+conditional vector-row cleanup, tombstone suppression, source-trust and user-pin conflict policy,
+memory audit events, and atomic embedding-job enqueueing. Added schema-constrained turn extraction
+using the verbatim §18.2 contract, user-turn-only source-span validation, deterministic candidate
+validation, credential/high-entropy rejection with pattern-only events, and explicit/inferred source
+classification. Added the SQLite job interface and in-process extract-only worker with priority and
+`run_after` claiming, interactive idle gating, graceful/restart recovery, bounded retries, and dead
+job events; FastAPI now tracks active chats and owns the worker lifecycle. Fourteen M4 acceptance
+cases cover supersession rollback and FTS state, non-verbatim provenance, every required secret
+shape, pinned and higher-trust conflicts, inferred-source handling, tombstone non-resurrection,
+idle gating, embedding enqueueing, and retry exhaustion.
+
 ## M3 — Context assembly + router + tools
 
 Implemented the cache-aware context builder with byte-stable block rendering, explicit trust and

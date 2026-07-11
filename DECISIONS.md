@@ -1,5 +1,34 @@
 # Decisions
 
+## M4
+
+Extraction records a candidate with `confidence="explicit"` as `source_type="user_statement"`.
+An `inferred` candidate is recorded as `system_inference`, even though its source span must still
+occur in the user's turn, because the normalized value is a model inference and must not receive
+explicit-user trust. Consequently an inferred update cannot supersede a current explicit user
+fact. Assistant-turn text is supplied to the extraction model for conversational context but is
+not accepted as provenance; source spans must occur in the user turn.
+
+The normative post-processing order remains verbatim check, secret check, tombstone check, and
+supersession. Secret scanning covers the candidate value, verbatim span, and subject key so a model
+cannot move a credential into a nominally metadata field. Only the pattern name is written to the
+`secret_rejected` event. Candidate values and source spans never enter memory or event storage after
+a match. Exact duplicate current records are treated as idempotent no-ops, preventing a partially
+completed extraction job retry from creating a self-supersession chain.
+
+Tombstone lookup is performed again inside the same storage transaction that would write the
+candidate. This preserves the specified logical ordering while preventing deletion from racing a
+check-then-write sequence. M4 exposes `record_tombstone()` for extraction suppression fixtures;
+the user-facing deletion operation and its complete erasure/index propagation acceptance work
+remain assigned to M6. Supersession deletes an old vector row when the M5-created `memories_vec`
+table exists; M4 databases legitimately do not have that table yet.
+
+The worker claims only `extract` jobs in M4. Successful memory writes enqueue `embed` jobs
+atomically, but those remain queued until M5 adds embedding execution. A gracefully cancelled job
+is returned to the queue without consuming an attempt, and jobs left `running` by a process crash
+are re-queued at worker startup. The activity gate uses a monotonic process clock; it intentionally
+resets the idle interval after restart rather than persisting transient scheduler timing.
+
 ## M3
 
 The specification requires a noun check in the rules-only router but allows no NLP dependency.

@@ -1,0 +1,267 @@
+"""Provenance-first memory persistence and atomic supersession."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+
+from harness.ids import new_id, utc_now
+from harness.store import events, jobs
+from harness.store.db import Database, transaction
+
+InjectionHook = Callable[[sqlite3.Connection], None]
+
+_TRUST = {
+    "assistant_claim": 1,
+    "system_inference": 2,
+    "tool_observation": 3,
+    "user_statement": 4,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Memory:
+    memory_id: str
+    type: str
+    subject_key: str
+    value: str
+    source_type: str
+    source_event_id: str | None
+    source_span: str | None
+    confidence: str
+    valid_from: str
+    valid_until: str | None
+    supersedes: str | None
+    pinned_by_user: bool
+    sensitivity: str
+    retention_policy: str
+    tombstoned: bool
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class WriteResult:
+    status: str
+    memory: Memory | None
+    embed_job_id: str | None = None
+
+
+def _from_row(row: sqlite3.Row) -> Memory:
+    return Memory(
+        memory_id=row["memory_id"],
+        type=row["type"],
+        subject_key=row["subject_key"],
+        value=row["value"],
+        source_type=row["source_type"],
+        source_event_id=row["source_event_id"],
+        source_span=row["source_span"],
+        confidence=row["confidence"],
+        valid_from=row["valid_from"],
+        valid_until=row["valid_until"],
+        supersedes=row["supersedes"],
+        pinned_by_user=bool(row["pinned_by_user"]),
+        sensitivity=row["sensitivity"],
+        retention_policy=row["retention_policy"],
+        tombstoned=bool(row["tombstoned"]),
+        created_at=row["created_at"],
+    )
+
+
+def source_span_hash(source_span: str) -> str:
+    return hashlib.sha256(source_span.encode("utf-8")).hexdigest()
+
+
+def get(database: Database, memory_id: str) -> Memory:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)
+        ).fetchone()
+    if row is None:
+        raise LookupError(memory_id)
+    return _from_row(row)
+
+
+def list_current(database: Database) -> list[Memory]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
+            "ORDER BY created_at, memory_id"
+        ).fetchall()
+    return [_from_row(row) for row in rows]
+
+
+def search_fts(database: Database, query: str) -> list[str]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT m.memory_id FROM memories_fts f "
+            "JOIN memories m ON m.rowid = f.rowid "
+            "WHERE memories_fts MATCH ? AND m.valid_until IS NULL AND m.tombstoned = 0 "
+            "ORDER BY rank, m.memory_id",
+            (query,),
+        ).fetchall()
+    return [row["memory_id"] for row in rows]
+
+
+def record_tombstone(database: Database, subject_key: str, source_span: str) -> None:
+    with transaction(database) as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO tombstones(subject_key, source_span_hash, deleted_at) "
+            "VALUES (?, ?, ?)",
+            (subject_key, source_span_hash(source_span), utc_now()),
+        )
+
+
+def _vector_table_exists(connection: sqlite3.Connection) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _insert(
+    connection: sqlite3.Connection,
+    *,
+    memory_id: str,
+    subject_key: str,
+    value: str,
+    memory_type: str,
+    source_type: str,
+    confidence: str,
+    source_span: str,
+    source_event_id: str | None,
+    supersedes: str | None,
+    pinned_by_user: bool,
+    now: str,
+) -> Memory:
+    connection.execute(
+        "INSERT INTO memories "
+        "(memory_id, type, subject_key, value, source_type, source_event_id, source_span, "
+        "confidence, valid_from, supersedes, pinned_by_user, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            memory_id,
+            memory_type,
+            subject_key,
+            value,
+            source_type,
+            source_event_id,
+            source_span,
+            confidence,
+            now,
+            supersedes,
+            int(pinned_by_user),
+            now,
+        ),
+    )
+    row = connection.execute("SELECT * FROM memories WHERE memory_id = ?", (memory_id,)).fetchone()
+    return _from_row(row)
+
+
+def write_candidate(
+    database: Database,
+    *,
+    subject_key: str,
+    value: str,
+    memory_type: str,
+    source_type: str,
+    confidence: str,
+    source_span: str,
+    source_event_id: str | None,
+    trace_id: str,
+    session_id: str | None,
+    pinned_by_user: bool = False,
+    after_old_update: InjectionHook | None = None,
+) -> WriteResult:
+    """Write, supersede, conflict, or suppress one candidate in one transaction."""
+    memory_id = new_id("mem")
+    now = utc_now()
+    span_hash = source_span_hash(source_span)
+    with transaction(database) as connection:
+        tombstone = connection.execute(
+            "SELECT 1 FROM tombstones WHERE subject_key = ? AND source_span_hash = ?",
+            (subject_key, span_hash),
+        ).fetchone()
+        if tombstone is not None:
+            return WriteResult(status="tombstoned", memory=None)
+
+        old_row = connection.execute(
+            "SELECT * FROM memories WHERE subject_key = ? "
+            "AND valid_until IS NULL AND tombstoned = 0 ORDER BY created_at DESC LIMIT 1",
+            (subject_key,),
+        ).fetchone()
+        old = _from_row(old_row) if old_row is not None else None
+        if (
+            old is not None
+            and old.value == value
+            and old.source_span == source_span
+            and old.source_type == source_type
+        ):
+            return WriteResult(status="duplicate", memory=old)
+        if old is not None and (
+            old.pinned_by_user or _TRUST[old.source_type] > _TRUST[source_type]
+        ):
+            reason = "pinned_existing" if old.pinned_by_user else "higher_trust_existing"
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="memory_conflict",
+                payload={
+                    "existing_memory_id": old.memory_id,
+                    "reason": reason,
+                    "subject_key": subject_key,
+                },
+            )
+            return WriteResult(status="conflict", memory=old)
+
+        if old is not None:
+            connection.execute(
+                "UPDATE memories SET valid_until = ? WHERE memory_id = ?",
+                (now, old.memory_id),
+            )
+            if _vector_table_exists(connection):
+                connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (old.memory_id,))
+            if after_old_update is not None:
+                after_old_update(connection)
+
+        memory = _insert(
+            connection,
+            memory_id=memory_id,
+            subject_key=subject_key,
+            value=value,
+            memory_type=memory_type,
+            source_type=source_type,
+            confidence=confidence,
+            source_span=source_span,
+            source_event_id=source_event_id,
+            supersedes=old.memory_id if old else None,
+            pinned_by_user=pinned_by_user,
+            now=now,
+        )
+        event_type = "memory_superseded" if old else "memory_written"
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type=event_type,
+            payload={
+                "memory_id": memory.memory_id,
+                "subject_key": subject_key,
+                **({"supersedes": old.memory_id} if old else {}),
+            },
+        )
+        embed_job_id = jobs.enqueue_in_transaction(
+            connection,
+            kind="embed",
+            payload={"memory_id": memory.memory_id},
+        )
+    return WriteResult(
+        status="superseded" if old else "written",
+        memory=memory,
+        embed_job_id=embed_job_id,
+    )

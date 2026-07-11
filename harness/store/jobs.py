@@ -1,0 +1,169 @@
+"""SQLite-backed background job queue operations."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from typing import Any
+
+from harness.ids import new_id, utc_now
+from harness.store import events
+from harness.store.db import Database, transaction
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    job_id: str
+    kind: str
+    payload: dict[str, Any]
+    priority: int
+    status: str
+    attempts: int
+    run_after: str | None
+    created_at: str
+    updated_at: str
+
+
+def _from_row(row: sqlite3.Row) -> Job:
+    return Job(
+        job_id=row["job_id"],
+        kind=row["kind"],
+        payload=json.loads(row["payload"]),
+        priority=row["priority"],
+        status=row["status"],
+        attempts=row["attempts"],
+        run_after=row["run_after"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def enqueue_in_transaction(
+    connection: sqlite3.Connection,
+    *,
+    kind: str,
+    payload: dict[str, Any],
+    priority: int = 2,
+    run_after: str | None = None,
+) -> str:
+    job_id = new_id("job")
+    now = utc_now()
+    connection.execute(
+        "INSERT INTO jobs "
+        "(job_id, kind, payload, priority, status, run_after, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)",
+        (
+            job_id,
+            kind,
+            json.dumps(payload, separators=(",", ":"), sort_keys=True),
+            priority,
+            run_after,
+            now,
+            now,
+        ),
+    )
+    return job_id
+
+
+def enqueue(
+    database: Database,
+    *,
+    kind: str,
+    payload: dict[str, Any],
+    priority: int = 2,
+    run_after: str | None = None,
+) -> str:
+    with transaction(database) as connection:
+        return enqueue_in_transaction(
+            connection,
+            kind=kind,
+            payload=payload,
+            priority=priority,
+            run_after=run_after,
+        )
+
+
+def list_all(database: Database) -> list[Job]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute("SELECT * FROM jobs ORDER BY created_at, job_id").fetchall()
+    return [_from_row(row) for row in rows]
+
+
+def claim_next(database: Database, *, kinds: set[str]) -> Job | None:
+    if not kinds:
+        return None
+    placeholders = ",".join("?" for _ in kinds)
+    now = utc_now()
+    with transaction(database) as connection:
+        row = connection.execute(
+            f"SELECT * FROM jobs WHERE status = 'queued' "  # noqa: S608 - placeholders below
+            f"AND kind IN ({placeholders}) AND (run_after IS NULL OR run_after <= ?) "
+            "ORDER BY priority, created_at, job_id LIMIT 1",
+            (*sorted(kinds), now),
+        ).fetchone()
+        if row is None:
+            return None
+        connection.execute(
+            "UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = ? "
+            "WHERE job_id = ?",
+            (now, row["job_id"]),
+        )
+        claimed = connection.execute(
+            "SELECT * FROM jobs WHERE job_id = ?", (row["job_id"],)
+        ).fetchone()
+    return _from_row(claimed)
+
+
+def complete(database: Database, job_id: str) -> None:
+    with transaction(database) as connection:
+        connection.execute(
+            "UPDATE jobs SET status = 'done', updated_at = ? WHERE job_id = ?",
+            (utc_now(), job_id),
+        )
+
+
+def requeue_running(database: Database) -> int:
+    """Recover jobs left running by a prior process interruption."""
+    with transaction(database) as connection:
+        cursor = connection.execute(
+            "UPDATE jobs SET status = 'queued', updated_at = ? WHERE status = 'running'",
+            (utc_now(),),
+        )
+    return cursor.rowcount
+
+
+def release(database: Database, job_id: str) -> None:
+    """Return an interrupted running job to the queue without another attempt."""
+    with transaction(database) as connection:
+        connection.execute(
+            "UPDATE jobs SET status = 'queued', "
+            "attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END, updated_at = ? "
+            "WHERE job_id = ? AND status = 'running'",
+            (utc_now(), job_id),
+        )
+
+
+def fail(
+    database: Database,
+    job: Job,
+    *,
+    max_attempts: int,
+    trace_id: str,
+    session_id: str | None,
+) -> None:
+    status = "dead" if job.attempts >= max_attempts else "queued"
+    now = utc_now()
+    with transaction(database) as connection:
+        connection.execute(
+            "UPDATE jobs SET status = ?, updated_at = ? WHERE job_id = ?",
+            (status, now, job.job_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="job_dead" if status == "dead" else "job_failed",
+            payload={"job_id": job.job_id, "kind": job.kind},
+        )

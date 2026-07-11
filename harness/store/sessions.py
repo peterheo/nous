@@ -11,7 +11,7 @@ from typing import Any
 
 from harness.config import estimate_tokens
 from harness.ids import new_id, utc_now
-from harness.store import events
+from harness.store import events, jobs
 from harness.store.db import Database, transaction
 
 InjectionHook = Callable[[sqlite3.Connection], None]
@@ -129,6 +129,33 @@ def load_with_turns(database: Database, session_id: str) -> tuple[Session, list[
     return _session_from_row(session_row), [_turn_from_row(row) for row in turn_rows]
 
 
+def get_turn_pair(
+    database: Database,
+    *,
+    session_id: str,
+    user_turn_id: str,
+    assistant_turn_id: str,
+) -> tuple[Turn, Turn]:
+    """Load and validate one committed user/assistant turn pair."""
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM turns WHERE session_id = ? AND turn_id IN (?, ?) ORDER BY seq",
+            (session_id, user_turn_id, assistant_turn_id),
+        ).fetchall()
+    if len(rows) != 2:
+        raise LookupError("committed turn pair not found")
+    user, assistant = (_turn_from_row(row) for row in rows)
+    if (
+        user.turn_id != user_turn_id
+        or user.role != "user"
+        or assistant.turn_id != assistant_turn_id
+        or assistant.role != "assistant"
+        or assistant.seq != user.seq + 1
+    ):
+        raise ValueError("turn IDs do not form a committed pair")
+    return user, assistant
+
+
 def list_jobs(database: Database) -> list[dict[str, Any]]:
     with closing(database.connect()) as connection:
         rows = connection.execute("SELECT * FROM jobs ORDER BY created_at, job_id").fetchall()
@@ -184,7 +211,6 @@ def _commit_turn_once(
     now = utc_now()
     user_turn_id = new_id("turn")
     assistant_turn_id = new_id("turn")
-    job_id = new_id("job")
 
     with transaction(database) as connection:
         session_row = connection.execute(
@@ -235,24 +261,16 @@ def _commit_turn_once(
                 "user_turn_id": user_turn_id,
             },
         )
-        connection.execute(
-            "INSERT INTO jobs "
-            "(job_id, kind, payload, priority, status, created_at, updated_at) "
-            "VALUES (?, 'extract', ?, 2, 'queued', ?, ?)",
-            (
-                job_id,
-                json.dumps(
-                    {
-                        "assistant_turn_id": assistant_turn_id,
-                        "session_id": session_id,
-                        "user_turn_id": user_turn_id,
-                    },
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ),
-                now,
-                now,
-            ),
+        job_id = jobs.enqueue_in_transaction(
+            connection,
+            kind="extract",
+            payload={
+                "assistant_turn_id": assistant_turn_id,
+                "session_id": session_id,
+                "source_event_id": event.event_id,
+                "trace_id": trace_id,
+                "user_turn_id": user_turn_id,
+            },
         )
         new_session_row = connection.execute(
             "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
