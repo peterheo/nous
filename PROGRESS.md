@@ -9,9 +9,12 @@ rules router, transactional session-and-turn snapshot loading, a typed tool regi
 schema validation, and workspace-rooted `read_file`/`search_files` builtins behind a three-second,
 200 KB-capped, fully audited gateway. `/chat` now offers schemas only for rule-selected tools,
 uses structured control output, inserts tool results as untrusted context, and performs exactly
-one plain final model call after at most one tool execution. Ten M3 acceptance tests cover exact
-block order, overflow behavior, routing, relative/absolute/symlink containment, output limits,
-workspace isolation, allowlisting, audit events, and the one-tool-round ceiling.
+one plain final model call after at most one tool execution. Under budget pressure, surviving
+turn history is always a contiguous newest suffix — older turns never bridge a gap left by a
+dropped newer turn. Twelve M3 acceptance tests cover exact block order, overflow behavior,
+history contiguity, routing, relative/absolute/symlink containment, symlinked-directory
+no-follow in `search_files`, output limits, workspace isolation, allowlisting, audit events,
+and the one-tool-round ceiling.
 
 ## M2 — LLM client + minimal chat
 

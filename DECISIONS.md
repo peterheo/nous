@@ -10,7 +10,10 @@ embedding, RRF, and filtering pipeline; this planned absence is not logged as de
 
 Context budget enforcement admits whole messages and labeled items rather than truncating their
 contents. Within the fixed §6.1 layout, admission follows the §6.2 preservation order; recent
-turns are considered newest-first and retrieval items in supplied rank order. The configured
+turns are admitted newest-first and stop at the first turn that does not fit, so surviving
+history is always a contiguous newest suffix (an older turn never bridges a gap left by a
+dropped newer one). Retrieval items are admitted in supplied rank order, where skipping an
+oversized higher-ranked item to admit a smaller lower-ranked one is acceptable. The configured
 `current_request_reserved` is held even when the actual request is shorter. If the system policy
 plus an oversized current request alone exceed the total budget, both are returned intact and the
 budget is exceeded intentionally, because both are non-droppable and the request MUST NOT be
@@ -21,7 +24,10 @@ workspace, matching the M3 acceptance criterion that lists absolute paths as esc
 Parent traversal and every symlink component are also denied before canonical containment is
 checked. `search_files` performs case-sensitive literal line matching and accepts a relative glob;
 the spec does not define regex or case-folding semantics. Tool audit events contain only tool IDs,
-status/reason, and truncation state—never file contents or arguments.
+status/reason, and truncation state—never file contents or arguments. `search_files` traversal
+relies on `pathlib` rglob not descending into symlinked directories (the default in all supported
+Python versions); a test pins that behavior so a stdlib change cannot silently open a workspace
+escape.
 
 ## M1
 

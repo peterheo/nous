@@ -12,7 +12,7 @@ from harness.context.assemble import ContextItem, assemble
 from harness.llm.fake import FakeLLM
 from harness.router.rules import decide
 from harness.store import db, events
-from harness.tools.builtin import build_registry
+from harness.tools.builtin import build_registry, search_files
 from harness.tools.gateway import ToolGateway
 
 
@@ -96,6 +96,34 @@ def test_overflow_drops_low_priority_blocks_and_never_current_request():
     assert not any("RETRIEVED MEMORY" in content for content in contents)
     assert not any(content == "T" * 16 for content in contents)
     assert any("CORE MEMORY" in content for content in contents)
+
+
+def test_overflow_keeps_history_a_contiguous_newest_suffix():
+    # Fixed cost: system "S" (1 token) + reserved request (20 tokens) = 21.
+    # Available for turns: 25 - 21 = 4 tokens. Newest turn (2 tokens) fits;
+    # the middle turn (10 tokens) does not, so the oldest turn (2 tokens)
+    # must ALSO be dropped rather than bridge the gap.
+    settings = ContextSettings(
+        total_budget=25,
+        recent_turns=100,
+        current_request_reserved=1,
+    )
+    oldest = {"role": "user", "content": "A" * 8}
+    middle = {"role": "assistant", "content": "B" * 40}
+    newest = {"role": "user", "content": "C" * 8}
+
+    messages = assemble(
+        settings=settings,
+        system_prompt="S",
+        recent_turns=[oldest, middle, newest],
+        current_request="X" * 80,
+    )
+
+    assert messages == [
+        {"role": "system", "content": "S"},
+        newest,
+        {"role": "user", "content": "X" * 80},
+    ]
 
 
 def test_router_is_rules_only_and_offers_tools_only_for_file_requests():
@@ -228,6 +256,24 @@ def test_unoffered_tool_is_denied_but_model_gets_observation(database, tmp_path)
         "tool_denied",
         "turn_committed",
     ]
+
+
+def test_search_files_does_not_follow_directory_symlinks(tmp_path):
+    # Containment relies on pathlib's rglob NOT descending into symlinked
+    # directories (the default in every supported Python). This pins that
+    # behavior so an interpreter or stdlib change fails loudly here instead
+    # of silently reading outside the workspace.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("needle secret", encoding="utf-8")
+    (workspace / "inside.txt").write_text("needle inside", encoding="utf-8")
+    (workspace / "sneaky").symlink_to(outside)
+
+    result = search_files(workspace, {"pattern": "needle"})
+
+    assert result == {"matches": [{"path": "inside.txt", "line": 1, "text": "needle inside"}]}
 
 
 def test_search_files_is_workspace_rooted(database, tmp_path):

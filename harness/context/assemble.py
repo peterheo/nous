@@ -49,9 +49,14 @@ def _within_category_budget(messages: list[Message], budget: int, *, newest: boo
     candidates = reversed(messages) if newest else iter(messages)
     for message in candidates:
         cost = estimate_tokens(message["content"])
-        if used + cost <= budget:
-            selected.append(message)
-            used += cost
+        if used + cost > budget:
+            if newest:
+                # History must stay a contiguous newest suffix: once a newer
+                # turn is dropped, no older turn may be kept past it.
+                break
+            continue
+        selected.append(message)
+        used += cost
     if newest:
         selected.reverse()
     return selected
@@ -94,7 +99,9 @@ def assemble(
     summary = _within_category_budget(summary, settings.session_summary, newest=False)
 
     # Layout is fixed, while admission follows §6.2 preservation priority:
-    # observations, core, recent turns, retrieval, then summary.
+    # observations, core, recent turns, retrieval, then summary. Turns are
+    # admitted newest-first and stop at the first non-fitting turn so history
+    # is always a contiguous suffix, never older turns bridging a gap.
     fixed_cost = estimate_tokens(system_message["content"]) + max(
         estimate_tokens(request_message["content"]), settings.current_request_reserved
     )
@@ -113,11 +120,17 @@ def assemble(
         ("retrieval", retrieval),
         ("summary", summary),
     ):
-        for message in candidates:
+        newest_first = name == "turns"
+        for message in reversed(candidates) if newest_first else candidates:
             cost = estimate_tokens(message["content"])
-            if cost <= available:
-                admitted[name].append(message)
-                available -= cost
+            if cost > available:
+                if newest_first:
+                    break
+                continue
+            admitted[name].append(message)
+            available -= cost
+        if newest_first:
+            admitted[name].reverse()
 
     return [
         system_message,
