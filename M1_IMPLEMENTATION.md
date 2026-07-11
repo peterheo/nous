@@ -31,6 +31,11 @@ configuration fields. `load()` reads TOML with the Python standard library and r
 token from the configured environment-variable name. The token is excluded from model
 representations and serialization so it is not accidentally logged or persisted.
 
+`load()` requires the configuration file to exist and raises `FileNotFoundError` otherwise.
+An earlier revision silently fell back to built-in defaults for a missing file, which would have
+hidden a missing or misplaced `config.toml` — and made tests of the shipped defaults vacuous,
+since they would pass against the built-in defaults alone.
+
 The module also provides the required token estimate:
 
 ```python
@@ -50,6 +55,10 @@ estimate as a safety margin and explicitly places exact tokenizer integration ou
 
 Prefix validation prevents malformed or inconsistently cased IDs from entering persistent state.
 
+The 32-bit ID entropy mandated by the specification carries a documented birthday-collision risk
+at large row counts; the risk assessment and its acceptance are recorded in `DECISIONS.md`. A
+collision would abort its transaction atomically rather than corrupt state.
+
 ### SQLite database and migrations
 
 `harness/store/db.py` introduces a small `Database` value object and the public storage primitives:
@@ -59,6 +68,11 @@ Prefix validation prevents malformed or inconsistently cased IDs from entering p
 - `initialize()` discovers numbered SQL files, applies them in order, and records each applied
   version in `schema_migrations`.
 - Migration files are executed statement by statement inside a single transaction.
+- Migration files must contain only schema statements; the runner rejects pragmas. SQLite cannot
+  change the journal mode inside the migration transaction, so a pragma there would either fail or
+  silently do nothing — connection settings belong in `connect()`, which sets WAL persistently for
+  the database file. This is a recorded deviation from the specification's migration listing (see
+  `DECISIONS.md`).
 - Read and write connection lifetimes are explicitly closed.
 
 `harness/store/migrations/0001_init.sql` creates the complete initial schema from the build
@@ -127,25 +141,50 @@ there is no intermediate durable state for a recovery process to interpret.
 `tests/m1/test_store.py` covers the milestone's required behavior:
 
 - An injected failure between turn insertion and session update leaves no partial rows.
-- Persistent optimistic conflicts cause exactly one retry and then raise an error.
+- Persistent optimistic conflicts cause exactly one retry and then raise an error. The test uses
+  the injection hook to bump the session version inside each attempt's transaction, so both
+  attempts conflict through the real `UPDATE ... WHERE version = ?` path, and the assertions
+  confirm that nothing — turns, jobs, events, or the concurrent version bump itself — survives
+  the rollbacks. An earlier revision monkeypatched the commit internals and therefore exercised
+  only the retry loop, never the database.
 - A stale expected version is reloaded once and can commit successfully.
 - Turn sequence numbers remain consecutive across commits.
 - Event sequence numbers are strictly increasing.
-- Migration initialization is idempotent.
+- Migration initialization is idempotent, and migration parsing rejects pragma statements.
 - WAL mode and foreign-key enforcement are active.
-- Shipped configuration defaults and token estimation match the specification.
+- Shipped configuration defaults and token estimation match the specification. The test loads
+  `config.toml` by an absolute path derived from the repository layout, and a companion test
+  asserts that a missing configuration file raises instead of silently defaulting — together they
+  prove the shipped file, not the built-in defaults, satisfies the specification.
 
-At completion, the complete repository test suite reported 67 passing tests, and
+At completion, the complete repository test suite reported 69 passing tests, and
 `ruff check .` completed without violations. The available development virtual environment used
 Python 3.11 for this verification; project metadata requires the specified Python 3.12 runtime.
 
 ## Repository Records
 
 `PROGRESS.md` records the completed milestone. `DECISIONS.md` documents why the legacy `src/` tree
-was retained and excluded from linting. No dependency deviation from the allowlist was introduced.
+was retained and excluded from linting, why the specification's `PRAGMA journal_mode=WAL;`
+migration line is instead handled at the connection level, and the accepted collision risk of the
+specification-mandated 32-bit IDs. No dependency deviation from the allowlist was introduced.
 
 The milestone implementation was committed as:
 
 ```text
 c31e240 M1: add atomic store and turn commit
 ```
+
+## Post-Review Revisions
+
+A verification review of this milestone produced four findings, all addressed:
+
+1. The persistent version-conflict test was rewritten to conflict through the real SQL path via
+   the injection hook instead of monkeypatching the commit function away.
+2. `config.load()` now raises `FileNotFoundError` for a missing file, and the configuration test
+   loads the shipped `config.toml` by absolute path, so it can no longer pass vacuously against
+   built-in defaults.
+3. The inert `PRAGMA journal_mode=WAL;` was removed from migration 0001 (it cannot take effect
+   inside the migration transaction), the redundant WAL-setup connection in `initialize()` was
+   removed, and the migration runner now rejects pragma statements outright.
+4. The 32-bit ID birthday-collision risk was assessed and recorded in `DECISIONS.md`; the format
+   is specification-mandated and a collision fails atomically, so no code change was made.

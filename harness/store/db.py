@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,7 +49,12 @@ def _statements(sql: str) -> Iterator[str]:
     for line in sql.splitlines(keepends=True):
         statement += line
         if sqlite3.complete_statement(statement):
-            if statement.strip():
+            stripped = statement.strip()
+            if stripped:
+                if stripped.upper().startswith("PRAGMA"):
+                    # Pragmas such as journal_mode cannot take effect inside the
+                    # migration transaction; connection settings live in connect().
+                    raise ValueError(f"migrations must not contain pragmas: {stripped}")
                 yield statement
             statement = ""
     if statement.strip():
@@ -58,9 +63,6 @@ def _statements(sql: str) -> Iterator[str]:
 
 def initialize(database: Database) -> None:
     """Apply every numbered migration exactly once, in filename order."""
-    with closing(database.connect()) as connection:
-        connection.execute("PRAGMA journal_mode=WAL")
-
     for migration in sorted(_MIGRATIONS.glob("*.sql")):
         version_text, separator, _name = migration.stem.partition("_")
         if not separator or not version_text.isdigit():

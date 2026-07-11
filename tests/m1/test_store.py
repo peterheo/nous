@@ -144,3 +144,9 @@ def test_migration_is_idempotent_and_config_defaults_ship(database):
 def test_missing_config_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         load(tmp_path / "missing.toml")
+
+
+def test_migration_statements_reject_pragmas():
+    sql = "PRAGMA journal_mode=WAL;\nCREATE TABLE example (x);\n"
+    with pytest.raises(ValueError, match="must not contain pragmas"):
+        list(db._statements(sql))
