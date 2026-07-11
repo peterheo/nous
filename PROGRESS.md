@@ -1,5 +1,20 @@
 # Progress
 
+## M2 — LLM client + minimal chat
+
+Implemented the async llama.cpp client (`chat`, `chat_structured` via `response_format
+json_schema`, `embed`), the deterministic offline fake with canned responses and seeded-hash
+embeddings, the FastAPI app with `POST /chat` and `/health` behind an app factory plus a lazy
+ASGI entry point for uvicorn, and the interactive chat REPL. `/chat` assembles the verbatim §6.2
+system prompt with prior turns, calls the LLM, and commits through the M1 turn contract,
+returning `{session_id, turn_id, response, trace_id}`; storage failures map to 500 with the
+trace_id and commit nothing. The structured-output fallback (retry once, fall back to plain
+chat, append `invalid_control_output`) is implemented and tested ahead of its M3 wiring. Bearer
+auth is enforced on every route when the host is not 127.0.0.1, and a non-localhost bind with an
+empty token is refused. Thirteen acceptance tests cover the round trip, context assembly,
+failure paths, auth, and the fake; verified end-to-end against a stub OpenAI-compatible server
+through uvicorn and the CLI.
+
 ## M1 — Store + turn commit
 
 Implemented validated TOML configuration with all shipped defaults, spec-format IDs and UTC

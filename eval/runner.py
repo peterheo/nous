@@ -103,7 +103,9 @@ class EvalRunner:
             result = await self.run_test(category, case)
             self._results.append(result)
             status = "PASS" if result.passed else "FAIL"
-            print(f"    {status} | tier={result.tier} (expected {result.expected_tier}) | {result.latency_ms:.0f}ms")
+            print(
+                f"    {status} | tier={result.tier} (expected {result.expected_tier}) | {result.latency_ms:.0f}ms"
+            )
 
         return self._generate_report()
 
@@ -122,7 +124,9 @@ class EvalRunner:
                 "count": len(lats),
                 "avg_ms": round(sum(lats) / len(lats), 1),
                 "p50_ms": round(sorted_l[len(sorted_l) // 2], 1),
-                "p95_ms": round(sorted_l[int(len(sorted_l) * 0.95)] if len(sorted_l) > 1 else sorted_l[0], 1),
+                "p95_ms": round(
+                    sorted_l[int(len(sorted_l) * 0.95)] if len(sorted_l) > 1 else sorted_l[0], 1
+                ),
                 "max_ms": round(max(lats), 1),
             }
 
