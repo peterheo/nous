@@ -33,6 +33,18 @@ their span. The §18.2 contract remains byte-verbatim; a fixed guidance addendum
 it rather than editing it. Filter quality is measured deterministically offline; live extraction
 precision remains a usage-time measurement for gate 2.
 
+Embedding calls now apply configurable model task prefixes (`[embeddings].query_prefix` /
+`document_prefix`, both empty by default; the deployed config sets nomic-embed-text-v1.5's
+`search_query: ` / `search_document: `). Queries are prefixed in retrieval and the golden runner,
+documents in the embed job and golden seeding; prefixes never reach FTS, and stored memory values
+are unchanged. Live re-measurement was flat — semantic-only top-1 ordering stayed 2/8 with
+recall@8 at 8/8 — and embedding norms are exactly 1.0, so the default L2 vec index is
+cosine-equivalent and correct. The prefixes are kept as the model's documented input format;
+ordering quality below the injection cutoff is an embedding-model limitation, escalated only if
+the real corpus shows recall misses. Existing vectors embedded without prefixes are not migrated:
+the deployed store holds no production embeddings worth preserving, and any stale vector is
+rewritten the next time its memory is superseded or re-embedded.
+
 ## M7
 
 The reusable golden evaluator lives in `harness.eval.golden` so it is importable under every pytest

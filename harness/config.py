@@ -32,6 +32,10 @@ class EmbeddingSettings(_Config):
     base_url: str = "http://127.0.0.1:11435"
     dimension: int = Field(default=768, gt=0)
     timeout_s: float = Field(default=30, gt=0)
+    # Model-specific task prefixes (e.g. nomic-embed's "search_query: " /
+    # "search_document: "). Empty means the raw text is embedded.
+    query_prefix: str = ""
+    document_prefix: str = ""
 
 
 class ContextSettings(_Config):

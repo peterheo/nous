@@ -43,6 +43,7 @@ class Worker:
         idle_seconds: float,
         max_attempts: int,
         embedding_dimension: int = 768,
+        embedding_document_prefix: str = "",
         recent_turn_budget: int | None = None,
         consolidation_trigger_sessions: int | None = None,
         core_memory_budget: int = 1500,
@@ -54,6 +55,7 @@ class Worker:
         self.idle_seconds = idle_seconds
         self.max_attempts = max_attempts
         self.embedding_dimension = embedding_dimension
+        self.embedding_document_prefix = embedding_document_prefix
         self.recent_turn_budget = recent_turn_budget
         self.consolidation_trigger_sessions = consolidation_trigger_sessions
         self.core_memory_budget = core_memory_budget
@@ -95,7 +97,7 @@ class Worker:
             elif job.kind == "embed":
                 memory_id = str(job.payload["memory_id"])
                 memory = memories.get(self.database, memory_id)
-                embedding = await self.llm.embed(memory.value)
+                embedding = await self.llm.embed(f"{self.embedding_document_prefix}{memory.value}")
                 memories.write_embedding(
                     self.database,
                     memory_id,

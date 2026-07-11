@@ -205,6 +205,7 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         idle_seconds=settings.jobs.idle_seconds_before_p2,
         max_attempts=settings.jobs.max_attempts,
         embedding_dimension=settings.embeddings.dimension,
+        embedding_document_prefix=settings.embeddings.document_prefix,
         recent_turn_budget=settings.context.recent_turns,
         consolidation_trigger_sessions=settings.consolidation.trigger_after_sessions,
         core_memory_budget=settings.context.core_memory,
@@ -379,6 +380,7 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
                         queries=route.retrieval_queries,
                         settings=settings.memory,
                         token_budget=settings.context.retrieval,
+                        query_prefix=settings.embeddings.query_prefix,
                     ),
                     timeout=2.0,
                 )

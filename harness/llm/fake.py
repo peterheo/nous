@@ -18,6 +18,7 @@ class FakeLLM:
         self._structured_failures: set[str] = set()
         self.chat_calls: list[list[Message]] = []
         self.structured_calls: list[tuple[str, list[Message]]] = []
+        self.embed_calls: list[str] = []
 
     def add_chat(self, last_message_substring: str, response: str) -> None:
         self._chat_responses.append((last_message_substring, response))
@@ -47,6 +48,7 @@ class FakeLLM:
         raise AssertionError(f"no canned structured response for schema {schema_name!r}")
 
     async def embed(self, text: str) -> list[float]:
+        self.embed_calls.append(text)
         vector: list[float] = []
         counter = 0
         while len(vector) < self.dimension:

@@ -97,6 +97,7 @@ async def search(
     queries: list[str],
     settings: MemorySettings,
     token_budget: int,
+    query_prefix: str = "",
 ) -> list[ScoredMemory]:
     """Run FTS and vector rankings for every query, then fuse and budget them."""
     rankings: list[list[memories.Memory]] = []
@@ -107,7 +108,8 @@ async def search(
         rankings.append(
             memories.lexical_rank(database, lexical_query, settings.retrieval_k_lexical)
         )
-        embedding = await llm.embed(query)
+        # The prefix is an embedding-model task marker; it never reaches FTS.
+        embedding = await llm.embed(f"{query_prefix}{query}")
         rankings.append(memories.vector_rank(database, embedding, settings.retrieval_k_vector))
     fused = fuse_rankings(rankings, rrf_k=settings.rrf_k)
     return select_injected(

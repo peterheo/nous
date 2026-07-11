@@ -1,5 +1,19 @@
 # Progress
 
+## Post-M7 — Phase 2 gate iteration (2026-07-11)
+
+Closed the deletion-vs-review tension found in live validation by amending the §5.1 deletion
+contract: deletion now deterministically scrubs token-matching lines from the served core digest in
+the same transaction, with stale pending candidates no longer blocking review or automatic
+consolidation and job claims made deterministic via rowid tie-breaking. Hardened extraction with
+three deterministic §6.4 filters — smalltalk turns skip the model call, interrogative source
+sentences are rejected, and values must share a contentful token with their span — closing every
+junk-extraction and provenance-laundering case observed live. Added configurable embedding task
+prefixes wired through retrieval, the embed job, and the golden runner, with nomic values in the
+deployed config; live re-measurement showed recall@8 intact and top-1 ordering unchanged, recorded
+honestly as an embedding-model limitation. Gates 4 (resolved) and 2 (mitigations landed) updated in
+PHASE2_GATES.md; thirteen new acceptance tests; suite at 100 passing.
+
 ## M7 — Scenario suite, golden evaluation, and release readiness
 
 Completed the Phase 1–2 evaluation surface with a reusable offline golden evaluator, a maintained

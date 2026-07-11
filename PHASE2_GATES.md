@@ -29,12 +29,27 @@ verification reports (`M*_VERIFICATION.md`).
 - Caveats: the 50-fact corpus is synthetic with lexical anchors; the real
   hand-maintained corpus (design §15.1: facts the user actually stated)
   still needs to accumulate through usage before this gate is final.
-- **Tuning lead:** the harness embeds raw text, but nomic-embed-text-v1.5
-  expects task prefixes (`search_query: ` / `search_document: `). Adding
-  them should materially improve vector ranking. Requires a DECISIONS.md
-  entry when done (embedding text format is behavior, not config).
+- **Tuning lead (followed up 2026-07-11):** task prefixes
+  (`search_query: ` / `search_document: `) are now applied on every
+  embedding call (config-driven, empty by default, nomic values in the
+  deployed config). Re-measurement was honest but flat: semantic-only
+  top-1 stayed 2/8 with recall@8 still 8/8, and vector norms are exactly
+  1.0 (so the L2 index is cosine-equivalent and the metric is not the
+  issue). The prefixes stay as the model's documented input format; the
+  remaining ordering weakness is embedding-model quality at this
+  quantization. Escalate to a stronger quant (f16) or a different
+  embedding model only if the real usage corpus ever shows recall@8
+  misses — ordering below the injection cutoff does not affect the gate.
 
-### 2. ≤ 5% irrelevant/stale injected memories on sampled turns — NOT YET MET (extraction precision)
+### 2. ≤ 5% irrelevant/stale injected memories on sampled turns — MITIGATIONS LANDED, LIVE MEASUREMENT PENDING
+
+**Follow-up 2026-07-11:** §6.4 gained three deterministic filters (steps
+0/1a/1b): smalltalk turns skip extraction entirely, interrogative source
+sentences are rejected, and values sharing no contentful token with their
+span are rejected. Every junk memory and the provenance-laundering case
+observed live would now be blocked deterministically. The gate itself
+still requires sampled-turn measurement from real usage with the improved
+extractor. The original finding is preserved below for the record.
 
 Not formally measurable without sustained usage and human sampling, but the
 live session already shows the risk concretely: Phi-4-mini stored junk from

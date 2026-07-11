@@ -49,6 +49,8 @@ async def run(
     report_path: str | Path,
     settings: MemorySettings | None = None,
     embedding_dimension: int,
+    query_prefix: str = "",
+    document_prefix: str = "",
 ) -> dict[str, object]:
     facts = load_facts(facts_path)
     # Recall is measured at 20 candidates; the runtime still injects its
@@ -70,7 +72,7 @@ async def run(
         )
         if written.memory is None:
             raise RuntimeError(f"golden fact {index} was not written: {written.status}")
-        embedding = await llm.embed(item.fact)
+        embedding = await llm.embed(f"{document_prefix}{item.fact}")
         memories.write_embedding(
             database,
             written.memory.memory_id,
@@ -88,6 +90,7 @@ async def run(
             queries=[item.probe],
             settings=memory_settings,
             token_budget=800,
+            query_prefix=query_prefix,
         )
         retrieved_ids = [result.memory.memory_id for result in found]
         hit = memory_ids[index] in retrieved_ids

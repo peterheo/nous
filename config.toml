@@ -14,6 +14,9 @@ max_output_tokens_control = 300
 base_url = "http://127.0.0.1:11435"
 dimension = 768
 timeout_s = 30
+# nomic-embed-text-v1.5 task prefixes; leave empty for models without them.
+query_prefix = "search_query: "
+document_prefix = "search_document: "
 
 [context]
 total_budget = 24000

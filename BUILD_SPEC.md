@@ -145,6 +145,8 @@ max_output_tokens_control = 300
 base_url = "http://127.0.0.1:11435"
 dimension = 768
 timeout_s = 30
+query_prefix = ""       # model task prefixes (amendment 2026-07-11); the
+document_prefix = ""    # deployed config sets nomic-embed's values
 
 [context]                  # token budgets, counted with a chars/4 estimator
 total_budget = 24000       # conservative; raise after measuring
