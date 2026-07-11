@@ -385,11 +385,22 @@ memory context. If memory is absent, say so rather than guess.
 Input: one committed turn pair. Call `llm.chat_structured` with the schema:
 `{"memories": [{"subject_key": str, "value": str, "type": "semantic",
 "confidence": "explicit"|"inferred", "source_span": str}]}` and the design
-doc §18.2 contract as the prompt.
+doc §18.2 contract as the prompt, followed by the fixed deterministic-
+guidance addendum defined in `extraction.py` (amendment 2026-07-11).
 
-Post-processing (deterministic, in order):
+Post-processing (deterministic, in order; steps 0/1a/1b are the
+2026-07-11 extraction-precision amendment, see DECISIONS.md):
+0. Skip the turn entirely (no model call) when the router's smalltalk
+   heuristic marks the user turn as transient (< 4 words, no noun-like
+   token).
 1. Reject any candidate whose `source_span` is not a verbatim substring of
    the turn content.
+1a. Reject any candidate whose containing user sentence is interrogative
+   (a question is not a statement of fact).
+1b. Reject any candidate whose `value` shares no contentful token
+   (case-insensitive, ≥ 3 chars, minus a small stopset) with its
+   `source_span` — the value must restate the user's words, not the
+   assistant's reply.
 2. `memory.secrets.check(value)` — reject on match (patterns: AWS keys,
    private key headers, bearer/JWT shapes, password=, plus Shannon entropy
    > 4.5 on tokens ≥ 20 chars). Append `secret_rejected` event (pattern name

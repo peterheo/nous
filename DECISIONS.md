@@ -21,6 +21,18 @@ audit; staleness is computed at read time.
 claim order deterministic for jobs enqueued in the same transaction. This closes the theoretical
 flake recorded in `M6_VERIFICATION.md`; job rows are never deleted, so rowid reuse cannot occur.
 
+Extraction gained three deterministic precision filters (§6.4 steps 0, 1a, 1b) after live validation
+showed Phi-4-mini storing transient chit-chat and laundering assistant-echoed values through
+verbatim question spans. Step 0 reuses the router's smalltalk heuristic to skip the model call
+entirely for turns that cannot contain a durable fact — this also means a bare secret pasted as an
+entire smalltalk turn is skipped rather than run through extraction (nothing stored, no
+`secret_rejected` event; the secret fixtures are sentence-wrapped accordingly). Step 1a rejects
+candidates whose containing user sentence is interrogative (question mark in or terminating the
+sentence, or an interrogative lead word); step 1b rejects values sharing no contentful token with
+their span. The §18.2 contract remains byte-verbatim; a fixed guidance addendum is appended after
+it rather than editing it. Filter quality is measured deterministically offline; live extraction
+precision remains a usage-time measurement for gate 2.
+
 ## M7
 
 The reusable golden evaluator lives in `harness.eval.golden` so it is importable under every pytest

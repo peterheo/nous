@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from harness.llm.client import LLMProvider, Message
 from harness.memory import secrets
+from harness.router.rules import decide
 from harness.store import events, memories, sessions
 from harness.store.db import Database, transaction
 
@@ -41,6 +43,94 @@ and corrections. Do not store guesses, transient statements, secrets,
 or claims that originate from the assistant rather than the user.
 Return only data matching the extraction schema."""
 
+# Appended after the verbatim §18.2 contract; deterministic-filter guidance
+# added in the post-M7 extraction-precision iteration (see DECISIONS.md).
+EXTRACTION_GUIDANCE = """Additional strict rules:
+- Greetings, thanks, acknowledgements, chit-chat, and requests to continue
+  are not durable memories; for such turns return {"memories": []}.
+- Never derive a memory from a question the user asks. Questions are not
+  statements of fact, even when the assistant answers them.
+- The value must restate information present in the user's own words in
+  the source span, not information introduced by the assistant.
+- When in doubt, return {"memories": []}. An empty result is correct for
+  most turns."""
+
+_OVERLAP_TOKEN = re.compile(r"[A-Za-z0-9]{3,}")
+_OVERLAP_STOPWORDS = {
+    "all",
+    "and",
+    "any",
+    "are",
+    "but",
+    "for",
+    "from",
+    "has",
+    "have",
+    "not",
+    "that",
+    "the",
+    "this",
+    "was",
+    "were",
+    "with",
+    "you",
+    "your",
+}
+_INTERROGATIVE_LEADS = {
+    "what",
+    "which",
+    "when",
+    "where",
+    "who",
+    "whom",
+    "whose",
+    "why",
+    "how",
+    "do",
+    "does",
+    "did",
+    "is",
+    "are",
+    "am",
+    "can",
+    "could",
+    "would",
+    "will",
+    "should",
+    "shall",
+}
+_SENTENCE_TERMINATORS = ".!?\n"
+
+
+def _span_sentence_is_question(content: str, span: str) -> bool:
+    """True when the user sentence containing the span is interrogative."""
+    if "?" in span:
+        return True
+    start = content.find(span)
+    if start < 0:
+        return False
+    for character in content[start + len(span) :]:
+        if character in _SENTENCE_TERMINATORS:
+            if character == "?":
+                return True
+            break
+    sentence_start = max(content.rfind(t, 0, start) for t in _SENTENCE_TERMINATORS) + 1
+    words = _OVERLAP_TOKEN.findall(content[sentence_start : start + len(span)])
+    return bool(words) and words[0].lower() in _INTERROGATIVE_LEADS
+
+
+def _value_overlaps_span(value: str, span: str) -> bool:
+    """True when the value restates at least one contentful span token."""
+    value_tokens = {
+        token.lower()
+        for token in _OVERLAP_TOKEN.findall(value)
+        if token.lower() not in _OVERLAP_STOPWORDS
+    }
+    if not value_tokens:
+        return True  # nothing contentful to anchor; other checks still apply
+    span_tokens = {token.lower() for token in _OVERLAP_TOKEN.findall(span)}
+    return bool(value_tokens & span_tokens)
+
 
 @dataclass(frozen=True, slots=True)
 class ExtractionResult:
@@ -51,6 +141,9 @@ class ExtractionResult:
     rejected_secret: int = 0
     rejected_tombstone: int = 0
     rejected_invalid: int = 0
+    rejected_interrogative: int = 0
+    rejected_no_overlap: int = 0
+    skipped_transient_turn: int = 0
 
 
 def _candidate(data: object) -> dict[str, str] | None:
@@ -98,8 +191,13 @@ async def extract_turn(
         user_turn_id=user_turn_id,
         assistant_turn_id=assistant_turn_id,
     )
+    # §6.4 step 0: the router's smalltalk heuristic (< 4 words, no noun-like
+    # token) marks turns that cannot contain a durable fact; skip the model
+    # call entirely rather than trust it to return an empty list.
+    if not decide(user_turn.content, None).use_retrieval:
+        return ExtractionResult(skipped_transient_turn=1)
     messages: list[Message] = [
-        {"role": "system", "content": EXTRACTION_PROMPT},
+        {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{EXTRACTION_GUIDANCE}"},
         {
             "role": "user",
             "content": (
@@ -124,6 +222,8 @@ async def extract_turn(
         "rejected_secret": 0,
         "rejected_tombstone": 0,
         "rejected_invalid": 0,
+        "rejected_interrogative": 0,
+        "rejected_no_overlap": 0,
     }
     for raw in raw_candidates:
         candidate = _candidate(raw)
@@ -134,6 +234,16 @@ async def extract_turn(
         # user half of the pair is authoritative provenance.
         if candidate["source_span"] not in user_turn.content:
             counts["rejected_non_verbatim"] += 1
+            continue
+        # §6.4 step 1a: a question is not a statement of fact — reject spans
+        # whose containing user sentence is interrogative.
+        if _span_sentence_is_question(user_turn.content, candidate["source_span"]):
+            counts["rejected_interrogative"] += 1
+            continue
+        # §6.4 step 1b: the value must restate the span, not the assistant's
+        # reply — reject values sharing no contentful token with their span.
+        if not _value_overlaps_span(candidate["value"], candidate["source_span"]):
+            counts["rejected_no_overlap"] += 1
             continue
         match = None
         for field in ("value", "source_span", "subject_key"):

@@ -142,7 +142,10 @@ SECRET_FIXTURES = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("pattern", "secret"), SECRET_FIXTURES)
 async def test_all_secret_fixtures_are_rejected_without_leaking(database, pattern, secret):
-    session, commit = _commit(database, secret)
+    # Sentence-wrapped so the §6.4 step-0 transient-turn filter does not
+    # skip extraction before the secret path is exercised; bare-secret
+    # turns are covered in test_extraction_precision.py.
+    session, commit = _commit(database, f"My credential value is {secret}")
     fake = FakeLLM()
     fake.add_structured(
         EXTRACTION_SCHEMA_NAME,
