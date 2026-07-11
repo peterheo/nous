@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+import sqlite_vec
 
 from harness.ids import utc_now
 
@@ -24,6 +27,9 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         connection.row_factory = sqlite3.Row
+        connection.enable_load_extension(True)
+        sqlite_vec.load(connection)
+        connection.enable_load_extension(False)
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA journal_mode=WAL")
         return connection
@@ -61,7 +67,28 @@ def _statements(sql: str) -> Iterator[str]:
         raise ValueError("incomplete SQL migration")
 
 
-def initialize(database: Database) -> None:
+def initialize_vector(database: Database, dimension: int) -> None:
+    """Create or validate the sqlite-vec memory index."""
+    if dimension <= 0:
+        raise ValueError("vector dimension must be positive")
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'"
+        ).fetchone()
+        if row is None:
+            connection.execute(
+                f"CREATE VIRTUAL TABLE memories_vec USING "  # noqa: S608 - validated integer
+                f"vec0(memory_id TEXT PRIMARY KEY, embedding float[{dimension}])"
+            )
+            return
+        match = re.search(r"embedding\s+float\[(\d+)\]", row["sql"], re.IGNORECASE)
+        if match is None or int(match.group(1)) != dimension:
+            raise ValueError(
+                f"memories_vec dimension does not match configured dimension {dimension}"
+            )
+
+
+def initialize(database: Database, *, vector_dimension: int = 768) -> None:
     """Apply every numbered migration exactly once, in filename order."""
     for migration in sorted(_MIGRATIONS.glob("*.sql")):
         version_text, separator, _name = migration.stem.partition("_")
@@ -85,3 +112,4 @@ def initialize(database: Database) -> None:
                 "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (version, utc_now()),
             )
+    initialize_vector(database, vector_dimension)

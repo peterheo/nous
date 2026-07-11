@@ -13,13 +13,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from harness.config import Settings, load
-from harness.context.assemble import append_tool_observation, assemble
+from harness.context.assemble import ContextItem, append_tool_observation, assemble
 from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
+from harness.memory import retrieval
 from harness.router.rules import decide
 from harness.store import events, sessions
-from harness.store.db import Database, initialize, transaction
+from harness.store.db import Database, initialize, initialize_vector, transaction
 from harness.tools.builtin import build_registry
 from harness.tools.gateway import ToolGateway
 
@@ -131,6 +132,8 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
             f"export {settings.server.bearer_token_env} before binding beyond localhost"
         )
 
+    initialize_vector(database, settings.embeddings.dimension)
+
     activity = ActivityTracker()
     worker = Worker(
         database,
@@ -138,6 +141,7 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         activity=activity,
         idle_seconds=settings.jobs.idle_seconds_before_p2,
         max_attempts=settings.jobs.max_attempts,
+        embedding_dimension=settings.embeddings.dimension,
     )
 
     @asynccontextmanager
@@ -189,11 +193,45 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
                 ) from error
 
         route = decide(request.message, session)
+        retrieved: list[ContextItem] = []
+        if route.use_retrieval:
+            try:
+                found = await asyncio.wait_for(
+                    retrieval.search(
+                        database,
+                        llm,
+                        queries=route.retrieval_queries,
+                        settings=settings.memory,
+                        token_budget=settings.context.retrieval,
+                    ),
+                    timeout=2.0,
+                )
+            except Exception as error:
+                with transaction(database) as connection:
+                    events.append(
+                        connection,
+                        trace_id=trace_id,
+                        session_id=session.session_id,
+                        event_type="degraded_retrieval",
+                        payload={
+                            "reason": "timeout" if isinstance(error, TimeoutError) else "error"
+                        },
+                    )
+            else:
+                retrieved = [
+                    ContextItem(
+                        "retrieved_memory",
+                        item.memory.memory_id,
+                        item.memory.value,
+                    )
+                    for item in found
+                ]
         messages = assemble(
             settings=settings.context,
             system_prompt=SYSTEM_PROMPT,
             tool_schemas=registry.schemas(route.candidate_tools),
             recent_turns=[{"role": turn.role, "content": turn.content} for turn in turns],
+            retrieved_memories=retrieved,
             current_request=request.message,
         )
 
@@ -239,7 +277,7 @@ _default_app: FastAPI | None = None
 def _build_default_app() -> FastAPI:
     settings = load()
     database = Database("harness.db")
-    initialize(database)
+    initialize(database, vector_dimension=settings.embeddings.dimension)
     return create_app(
         settings=settings,
         database=database,

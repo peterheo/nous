@@ -1,0 +1,236 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from harness.api.app import create_app
+from harness.config import (
+    EmbeddingSettings,
+    JobSettings,
+    MemorySettings,
+    Settings,
+)
+from harness.ids import new_id
+from harness.llm.fake import FakeLLM
+from harness.memory import retrieval
+from harness.memory.extraction import EXTRACTION_SCHEMA_NAME
+from harness.memory.retrieval import ScoredMemory, fuse_rankings, search, select_injected
+from harness.store import db, events, memories
+
+
+@pytest.fixture
+def database(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database, vector_dimension=8)
+    return database
+
+
+def _memory(
+    database,
+    *,
+    subject: str,
+    value: str,
+    source_type: str = "user_statement",
+):
+    result = memories.write_candidate(
+        database,
+        subject_key=subject,
+        value=value,
+        memory_type="semantic",
+        source_type=source_type,
+        confidence="explicit" if source_type == "user_statement" else "inferred",
+        source_span=value,
+        source_event_id=None,
+        trace_id=new_id("trace"),
+        session_id=None,
+    )
+    return result.memory
+
+
+def test_rrf_order_matches_hand_computed_fixture(database):
+    first = _memory(database, subject="a", value="alpha")
+    second = _memory(database, subject="b", value="beta")
+    third = _memory(database, subject="c", value="gamma")
+
+    fused = fuse_rankings(
+        [[first, second, third], [second, third, first]],
+        rrf_k=60,
+    )
+
+    assert [item.memory.memory_id for item in fused] == [
+        second.memory_id,
+        first.memory_id,
+        third.memory_id,
+    ]
+    assert fused[0].score == pytest.approx(1 / 62 + 1 / 61)
+    assert fused[1].score == pytest.approx(1 / 61 + 1 / 63)
+    assert fused[2].score == pytest.approx(1 / 63 + 1 / 62)
+
+
+def test_rrf_tie_breaks_by_source_trust_then_recency(database):
+    assistant = _memory(
+        database,
+        subject="assistant",
+        value="assistant claim",
+        source_type="assistant_claim",
+    )
+    user = _memory(database, subject="user", value="user statement")
+
+    fused = fuse_rankings([[assistant, user], [user, assistant]], rrf_k=60)
+
+    assert fused[0].score == fused[1].score
+    assert [item.memory.memory_id for item in fused] == [user.memory_id, assistant.memory_id]
+
+
+def test_filters_and_per_subject_dedup_keep_only_best_current_row(database):
+    base = _memory(database, subject="project", value="current")
+    other = _memory(database, subject="other", value="other")
+    duplicate_lower = replace(base, memory_id="mem_00000001", value="lower")
+    tombstoned = replace(
+        base,
+        memory_id="mem_00000002",
+        subject_key="deleted",
+        tombstoned=True,
+    )
+    superseded = replace(
+        base,
+        memory_id="mem_00000003",
+        subject_key="old",
+        valid_until="2026-01-01T00:00:00Z",
+    )
+    sensitive = replace(
+        base,
+        memory_id="mem_00000004",
+        subject_key="secret",
+        sensitivity="secret",
+    )
+
+    selected = select_injected(
+        [
+            ScoredMemory(tombstoned, 1.0),
+            ScoredMemory(superseded, 0.9),
+            ScoredMemory(sensitive, 0.8),
+            ScoredMemory(base, 0.7),
+            ScoredMemory(duplicate_lower, 0.6),
+            ScoredMemory(other, 0.5),
+        ],
+        token_budget=100,
+        max_injected=8,
+    )
+
+    assert [item.memory.memory_id for item in selected] == [base.memory_id, other.memory_id]
+
+
+@pytest.mark.asyncio
+async def test_zero_result_query_returns_empty_without_padding(database):
+    fake = FakeLLM(dimension=8)
+
+    result = await search(
+        database,
+        fake,
+        queries=["nothing is stored"],
+        settings=MemorySettings(),
+        token_budget=800,
+    )
+
+    assert result == []
+
+
+def test_zero_result_chat_injects_no_memory_block(database):
+    fake = FakeLLM(dimension=8)
+    fake.add_chat("Tell me my birthday", "I do not have that memory.")
+    settings = Settings(embeddings=EmbeddingSettings(dimension=8))
+    client = TestClient(create_app(settings=settings, database=database, llm=fake))
+
+    response = client.post("/chat", json={"session_id": None, "message": "Tell me my birthday"})
+
+    assert response.status_code == 200
+    assert not any(
+        message["content"].startswith("[RETRIEVED MEMORY") for message in fake.chat_calls[-1]
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [(RuntimeError("broken index"), "error"), (TimeoutError(), "timeout")],
+)
+def test_retrieval_failure_degrades_without_failing_chat(database, monkeypatch, failure, reason):
+    async def fail_search(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(retrieval, "search", fail_search)
+    fake = FakeLLM(dimension=8)
+    fake.add_chat("Recall my timezone please", "Memory is temporarily unavailable.")
+    settings = Settings(embeddings=EmbeddingSettings(dimension=8))
+    client = TestClient(create_app(settings=settings, database=database, llm=fake))
+
+    response = client.post(
+        "/chat", json={"session_id": None, "message": "Recall my timezone please"}
+    )
+
+    assert response.status_code == 200
+    degraded = [
+        event for event in events.list_events(database) if event.type == "degraded_retrieval"
+    ]
+    assert len(degraded) == 1
+    assert degraded[0].payload == {"reason": reason}
+    assert not any(
+        message["content"].startswith("[RETRIEVED MEMORY") for message in fake.chat_calls[-1]
+    )
+
+
+def test_fact_from_session_a_is_injected_for_paraphrased_probe_in_session_b(database):
+    settings = Settings(
+        embeddings=EmbeddingSettings(dimension=8),
+        jobs=JobSettings(idle_seconds_before_p2=0),
+        memory=MemorySettings(
+            retrieval_k_lexical=20,
+            retrieval_k_vector=20,
+            rrf_k=60,
+            max_injected=8,
+        ),
+    )
+    fake = FakeLLM(dimension=8)
+    fake.add_chat("I live in Lisbon", "Noted.")
+    fake.add_structured(
+        EXTRACTION_SCHEMA_NAME,
+        {
+            "memories": [
+                {
+                    "subject_key": "profile.home_city",
+                    "value": "The user lives in Lisbon",
+                    "type": "semantic",
+                    "confidence": "explicit",
+                    "source_span": "I live in Lisbon",
+                }
+            ]
+        },
+    )
+    fake.add_chat("Which city is my home?", "Your home city is Lisbon.")
+    app = create_app(settings=settings, database=database, llm=fake)
+    client = TestClient(app)
+
+    first = client.post("/chat", json={"session_id": None, "message": "I live in Lisbon"})
+    assert first.status_code == 200
+    assert asyncio.run(app.state.worker.run_once()) is True  # extract
+    assert asyncio.run(app.state.worker.run_once()) is True  # embed
+
+    probe = client.post(
+        "/chat",
+        json={"session_id": None, "message": "Which city is my home?"},
+    )
+
+    assert probe.status_code == 200
+    assert probe.json()["session_id"] != first.json()["session_id"]
+    assert probe.json()["response"] == "Your home city is Lisbon."
+    probe_messages = fake.chat_calls[-1]
+    retrieved = [
+        message["content"]
+        for message in probe_messages
+        if message["content"].startswith("[RETRIEVED MEMORY")
+    ]
+    assert len(retrieved) == 1
+    assert "The user lives in Lisbon" in retrieved[0]

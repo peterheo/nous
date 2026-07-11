@@ -1,4 +1,4 @@
-"""Idle-gated single-worker loop for M4 extraction jobs."""
+"""Idle-gated single-worker loop for background enrichment jobs."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import time
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.memory.extraction import extract_turn
-from harness.store import jobs
+from harness.store import jobs, memories
 from harness.store.db import Database
 
 
@@ -41,39 +41,52 @@ class Worker:
         activity: ActivityTracker,
         idle_seconds: float,
         max_attempts: int,
+        embedding_dimension: int = 768,
     ) -> None:
         self.database = database
         self.llm = llm
         self.activity = activity
         self.idle_seconds = idle_seconds
         self.max_attempts = max_attempts
+        self.embedding_dimension = embedding_dimension
 
     async def run_once(self) -> bool:
-        """Run at most one extraction job; return whether a job was claimed."""
+        """Run at most one supported job; return whether a job was claimed."""
         if not self.activity.can_run_p2(self.idle_seconds):
             return False
-        job = jobs.claim_next(self.database, kinds={"extract"})
+        job = jobs.claim_next(self.database, kinds={"extract", "embed"})
         if job is None:
             return False
         trace_id = str(job.payload.get("trace_id") or new_id("trace"))
         session_id_value = job.payload.get("session_id")
         session_id = str(session_id_value) if session_id_value is not None else None
         try:
-            if session_id is None:
-                raise ValueError("extract job has no session_id")
-            await extract_turn(
-                self.database,
-                self.llm,
-                user_turn_id=str(job.payload["user_turn_id"]),
-                assistant_turn_id=str(job.payload["assistant_turn_id"]),
-                trace_id=trace_id,
-                session_id=session_id,
-                source_event_id=(
-                    str(job.payload["source_event_id"])
-                    if job.payload.get("source_event_id") is not None
-                    else None
-                ),
-            )
+            if job.kind == "extract":
+                if session_id is None:
+                    raise ValueError("extract job has no session_id")
+                await extract_turn(
+                    self.database,
+                    self.llm,
+                    user_turn_id=str(job.payload["user_turn_id"]),
+                    assistant_turn_id=str(job.payload["assistant_turn_id"]),
+                    trace_id=trace_id,
+                    session_id=session_id,
+                    source_event_id=(
+                        str(job.payload["source_event_id"])
+                        if job.payload.get("source_event_id") is not None
+                        else None
+                    ),
+                )
+            else:
+                memory_id = str(job.payload["memory_id"])
+                memory = memories.get(self.database, memory_id)
+                embedding = await self.llm.embed(memory.value)
+                memories.write_embedding(
+                    self.database,
+                    memory_id,
+                    embedding,
+                    dimension=self.embedding_dimension,
+                )
         except asyncio.CancelledError:
             jobs.release(self.database, job.job_id)
             raise

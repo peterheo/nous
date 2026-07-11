@@ -1,5 +1,32 @@
 # Decisions
 
+## M5
+
+The sqlite-vec extension is loaded and immediately disabled for further extension loading on every
+new SQLite connection, because virtual-table operations require the extension on each connection.
+`memories_vec` remains a startup-created derived index rather than a numbered schema migration, as
+the normative specification requires. Startup reads its stored declaration and refuses a configured
+embedding dimension mismatch instead of silently operating against an incompatible index.
+
+RRF ranks are one-based: the first result contributes `1 / (rrf_k + 1)`. Every query contributes a
+separate lexical and vector ranking. Fused ties follow the specified source-type trust order, then
+newest `created_at`, with memory ID only as a final deterministic fallback. Hard filters run after
+fusion. Because no configurable sensitivity policy exists yet, M5 admits `personal` and `public`
+rows and excludes every other sensitivity label by default. Per-subject deduplication keeps the
+first—and therefore highest-ranked—eligible row.
+
+FTS input is built from Unicode word tokens quoted and joined with `OR`; raw user text is never
+passed to the FTS query grammar. When the next ranked memory would exceed the retrieval token
+budget, selection stops rather than skipping it and changing rank order. The context assembler may
+still drop an admitted memory if its trust/source envelope makes the rendered retrieval block exceed
+the separate context-block budget.
+
+Embedding jobs share the existing P2 idle gate and retry policy. A job reads the authoritative
+memory value, calls the embedding endpoint, and inserts only if the row is still current and
+non-tombstoned inside the write transaction; supersession therefore cannot resurrect a stale vector.
+Retrieval failures and the fixed two-second timeout emit only `{reason: error|timeout}` and continue
+with an empty result, without storing queries, exception text, or memory content in the event.
+
 ## M4
 
 Extraction records a candidate with `confidence="explicit"` as `source_type="user_statement"`.

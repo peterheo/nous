@@ -8,6 +8,8 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 
+import sqlite_vec
+
 from harness.ids import new_id, utc_now
 from harness.store import events, jobs
 from harness.store.db import Database, transaction
@@ -103,6 +105,76 @@ def search_fts(database: Database, query: str) -> list[str]:
             (query,),
         ).fetchall()
     return [row["memory_id"] for row in rows]
+
+
+def lexical_rank(database: Database, match_query: str, limit: int) -> list[Memory]:
+    """Return the raw top FTS ranking; policy filters run after fusion."""
+    if not match_query or limit <= 0:
+        return []
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid = f.rowid "
+            "WHERE memories_fts MATCH ? ORDER BY rank, m.memory_id LIMIT ?",
+            (match_query, limit),
+        ).fetchall()
+    return [_from_row(row) for row in rows]
+
+
+def vector_rank(database: Database, embedding: list[float], limit: int) -> list[Memory]:
+    """Return the raw sqlite-vec KNN ranking; policy filters run after fusion."""
+    if not embedding or limit <= 0:
+        return []
+    with closing(database.connect()) as connection:
+        hits = connection.execute(
+            "SELECT memory_id FROM memories_vec WHERE embedding MATCH ? AND k = ? "
+            "ORDER BY distance",
+            (sqlite_vec.serialize_float32(embedding), limit),
+        ).fetchall()
+        if not hits:
+            return []
+        ids = [row["memory_id"] for row in hits]
+        placeholders = ",".join("?" for _ in ids)
+        rows = connection.execute(
+            f"SELECT * FROM memories WHERE memory_id IN ({placeholders})",  # noqa: S608
+            ids,
+        ).fetchall()
+    by_id = {row["memory_id"]: _from_row(row) for row in rows}
+    return [by_id[memory_id] for memory_id in ids if memory_id in by_id]
+
+
+def write_embedding(
+    database: Database,
+    memory_id: str,
+    embedding: list[float],
+    *,
+    dimension: int,
+) -> bool:
+    """Write an embedding only while its memory remains current and valid."""
+    if len(embedding) != dimension:
+        raise ValueError(f"embedding has dimension {len(embedding)}, expected {dimension}")
+    with transaction(database) as connection:
+        current = connection.execute(
+            "SELECT 1 FROM memories WHERE memory_id = ? AND valid_until IS NULL AND tombstoned = 0",
+            (memory_id,),
+        ).fetchone()
+        if current is None:
+            return False
+        connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (memory_id,))
+        connection.execute(
+            "INSERT INTO memories_vec(memory_id, embedding) VALUES (?, ?)",
+            (memory_id, sqlite_vec.serialize_float32(embedding)),
+        )
+    return True
+
+
+def has_embedding(database: Database, memory_id: str) -> bool:
+    with closing(database.connect()) as connection:
+        return (
+            connection.execute(
+                "SELECT 1 FROM memories_vec WHERE memory_id = ?", (memory_id,)
+            ).fetchone()
+            is not None
+        )
 
 
 def record_tombstone(database: Database, subject_key: str, source_span: str) -> None:

@@ -1,5 +1,19 @@
 # Progress
 
+## M5 — Hybrid memory retrieval
+
+Implemented sqlite-vec extension loading on every store connection, startup creation and dimension
+validation of `memories_vec`, current-memory embedding writes, stale-memory suppression, and raw
+FTS/KNN rank access through the store boundary. Added hybrid retrieval with safe FTS query
+construction, one-based reciprocal-rank fusion across every lexical and vector list, source-trust
+and recency tie breaks, hard validity/sensitivity filters, per-subject deduplication, and token/count
+budgets with valid empty results. The idle worker now executes embed jobs, and `/chat` runs retrieval
+under a two-second deadline, injects labeled memory blocks, or records pattern-free
+`degraded_retrieval` events before continuing without memory. Eight M5 acceptance cases cover the
+hand-computed RRF fixture, trust ties, filters and deduplication, pure and chat-level zero results,
+error/timeout degradation, and cross-session paraphrased recall through extraction, seeded fake
+embeddings, sqlite-vec, and final context injection.
+
 ## M4 — Memory store + extraction
 
 Implemented provenance-first memory persistence with atomic supersession, FTS synchronization,

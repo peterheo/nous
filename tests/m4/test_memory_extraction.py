@@ -55,12 +55,7 @@ def test_supersession_is_atomic_and_updates_fts(database):
         session_id=None,
     )
     assert first.status == "written"
-    with db.transaction(database) as connection:
-        connection.execute("CREATE TABLE memories_vec (memory_id TEXT PRIMARY KEY, embedding BLOB)")
-        connection.execute(
-            "INSERT INTO memories_vec(memory_id, embedding) VALUES (?, ?)",
-            (first.memory.memory_id, b"vector"),
-        )
+    assert memories.write_embedding(database, first.memory.memory_id, [0.0] * 768, dimension=768)
 
     def crash_after_old_update(_connection):
         raise RuntimeError("injected supersession crash")
@@ -87,10 +82,7 @@ def test_supersession_is_atomic_and_updates_fts(database):
     assert memories.search_fts(database, "Boston") == [first.memory.memory_id]
     assert memories.search_fts(database, "New") == []
     assert [job.kind for job in jobs.list_all(database)] == ["embed"]
-    with db.transaction(database) as connection:
-        assert connection.execute(
-            "SELECT 1 FROM memories_vec WHERE memory_id = ?", (first.memory.memory_id,)
-        ).fetchone()
+    assert memories.has_embedding(database, first.memory.memory_id)
 
     second = memories.write_candidate(
         database,
@@ -109,13 +101,7 @@ def test_supersession_is_atomic_and_updates_fts(database):
     assert second.memory.supersedes == first.memory.memory_id
     assert old.valid_until is not None
     assert memories.search_fts(database, "New") == [second.memory.memory_id]
-    with db.transaction(database) as connection:
-        assert (
-            connection.execute(
-                "SELECT 1 FROM memories_vec WHERE memory_id = ?", (first.memory.memory_id,)
-            ).fetchone()
-            is None
-        )
+    assert not memories.has_embedding(database, first.memory.memory_id)
 
 
 @pytest.mark.asyncio
