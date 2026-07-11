@@ -4,14 +4,14 @@ port = 8321
 bearer_token_env = "HARNESS_TOKEN"
 
 [llm]
-base_url = "http://127.0.0.1:11434"
+base_url = "http://peter-sys:11235"
 model = "local"
 timeout_s = 120
 max_output_tokens_chat = 2048
 max_output_tokens_control = 300
 
 [embeddings]
-base_url = "http://127.0.0.1:11435"
+base_url = "http://peter-sys:8888"
 dimension = 768
 timeout_s = 30
 # nomic-embed-text-v1.5 task prefixes; leave empty for models without them.

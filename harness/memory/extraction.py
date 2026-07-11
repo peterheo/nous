@@ -52,6 +52,10 @@ EXTRACTION_GUIDANCE = """Additional strict rules:
   statements of fact, even when the assistant answers them.
 - The value must restate information present in the user's own words in
   the source span, not information introduced by the assistant.
+- subject_key is a stable dotted lowercase path naming the specific
+  subject, like profile.home_city, preference.tea, or project.codename.
+  Never use a generic key like "user" or "info"; restating the same
+  subject later must produce the same key.
 - When in doubt, return {"memories": []}. An empty result is correct for
   most turns."""
 

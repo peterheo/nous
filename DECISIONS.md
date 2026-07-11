@@ -1,5 +1,17 @@
 # Decisions
 
+## Phase 3 pre-gate test infrastructure
+
+`FakeLLM` now supports ordered structured-response queues per schema while retaining the
+repeatable single-response canning used by Phase 1–2 tests. A queued `StructuredOutputError`
+represents one failed call rather than a permanent schema failure, so future M9–M12 acceptance
+tests can exercise structured-output repair and then continue through multiple deterministic
+decision iterations. Once a scripted sequence is exhausted, the fake raises an assertion instead
+of falling back to a repeatable response; unexpected extra agent iterations should fail loudly.
+
+No Phase 3 runtime surface is included. `BUILD_SPEC_PHASE3.md` §0 still forbids the migration,
+task store/API, agent loop, scheduling changes, and write tool until all five entry gates pass.
+
 ## Post-M7 Phase 2 iteration (2026-07-11)
 
 The §5.1 deletion contract was amended after live validation showed a deleted fact persisting in
@@ -31,7 +43,10 @@ candidates whose containing user sentence is interrogative (question mark in or 
 sentence, or an interrogative lead word); step 1b rejects values sharing no contentful token with
 their span. The §18.2 contract remains byte-verbatim; a fixed guidance addendum is appended after
 it rather than editing it. Filter quality is measured deterministically offline; live extraction
-precision remains a usage-time measurement for gate 2.
+precision remains a usage-time measurement for gate 2. Addendum 2026-07-11 (Qwen3.6 spot check):
+the guidance now also mandates stable dotted subject-key paths (e.g. `profile.home_city`) after
+the live model produced a generic `user` key, which would have degraded per-subject supersession
+and dedup once multiple facts collided under one key. Verified live before corpus accumulation.
 
 Embedding calls now apply configurable model task prefixes (`[embeddings].query_prefix` /
 `document_prefix`, both empty by default; the deployed config sets nomic-embed-text-v1.5's

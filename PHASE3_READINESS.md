@@ -9,11 +9,11 @@ table below is all green, record it in `PHASE2_GATES.md` and M8 opens.
 
 | # | Gate | Status | What closes it |
 |---|---|---|---|
-| 1 | ≥ 90% recall on real golden set (≥ 50 user-stated facts) | **OPEN** — synthetic corpus passes 50/50; real corpus has 0 facts | Daily usage + corpus accumulation (below) |
-| 2 | ≤ 5% irrelevant/stale injected memories on sampled turns | **OPEN** — deterministic mitigations landed; 0 turns sampled | Sampling protocol (below) after the model switch |
+| 1 | ≥ 90% recall on real golden set (≥ 50 user-stated facts) | **OPEN** — synthetic corpus passes 50/50 (live, Qwen stack); real corpus has 0 facts | Daily usage + corpus accumulation (below) |
+| 2 | ≤ 5% irrelevant/stale injected memories on sampled turns | **OPEN** — deterministic mitigations landed; Qwen spot check clean; 0 turns sampled | Sampling protocol (below) |
 | 3 | Zero secrets in the memory store | **PASS** | Re-check trivially at gate time |
 | 4 | Deletion propagates within one consolidation cycle | **PASS** — §5.1 amendment + in-transaction digest scrub | — |
-| 5 | p95 latency within target, n ≥ 50 per mode | **OPEN** — n=5/n=2, measured on Phi-4-mini (now obsolete) | Scripted 50-turn replay per mode on Qwen3.6-27B |
+| 5 | p95 latency within target, n ≥ 50 per mode | **PASS 2026-07-11** — simple p50/p95 0.65/1.35 s, memory 0.52/0.72 s (n=50 each, Qwen3.6-27B on peter-sys) | — |
 
 ## Permitted now (BUILD_SPEC_PHASE3 §0)
 
@@ -27,8 +27,9 @@ table below is all green, record it in `PHASE2_GATES.md` and M8 opens.
    Qwen3.6-27B via `response_format json_schema` before building the loop
    on top of it. Scratch only — nothing committed.
 3. **Fake scripted-decision sequences** (`llm/fake.py`). Test
-   infrastructure with no runtime surface; permitted in spirit. Add a
-   DECISIONS.md note when it lands.
+   infrastructure with no runtime surface; **LANDED 2026-07-11**, including
+   ordered per-schema responses, one-call structured failures for repair
+   tests, exhaustion detection, and a `DECISIONS.md` note.
 
 **Not permitted:** committing any non-test Phase 3 runtime code —
 migration 0002, `harness/agent/*`, `store/tasks.py`, `tools/write.py`,
@@ -36,7 +37,15 @@ task endpoints, P1 scheduling.
 
 ## Path to the gate
 
-### Step 1 — Model switch (one session)
+### Step 1 — Model switch (one session) — **DONE 2026-07-11**
+
+Completed with the stack remote: Qwen3.6-27B-UD-Q4_K_XL on
+`peter-sys:11235` (`-c 16384`, no thinking leakage, `json_schema`
+verified), nomic f16 on `peter-sys:8888` (768-dim, norm 1.0, prefixes
+unchanged). Live smoke, live golden (50/50), and the extraction spot
+check all passed; subject-key guidance added and verified before corpus
+accumulation. Step 2 completed the same day (numbers in the table and in
+`PHASE2_GATES.md`). Original checklist kept below for reference.
 
 - Generation: Qwen3.6-27B on port 11434. Disable thinking mode explicitly
   (per model card; e.g. `--chat-template-kwargs '{"enable_thinking":

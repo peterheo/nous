@@ -108,16 +108,34 @@ wrinkle: a superseded pending candidate blocks further automatic
 consolidations until approved, even after a later user edit has replaced
 it.
 
-### 5. p95 latency within target — PASS (small sample)
+### 5. p95 latency within target — PASS (re-measured 2026-07-11, n = 50 per mode)
 
-| Mode | Target p50/p95 | Measured (n) |
+Production stack: Qwen3.6-27B-UD-Q4_K_XL on `peter-sys:11235`
+(`-c 16384`), nomic-embed-text-v1.5 **f16** on `peter-sys:8888`. Scripted
+replay through the harness API with P2 jobs parked and 10 pre-embedded
+memories seeded for the augmented mode.
+
+| Mode | Target p50/p95 | Measured (n = 50) |
 |---|---|---|
-| Simple assistant | ≤ 6 s / ≤ 12 s | p50 0.47 s, max 0.93 s (5) |
-| Memory-augmented | ≤ 15 s / ≤ 30 s | p50 0.60 s, max 0.83 s (2 probes) |
+| Simple assistant | ≤ 6 s / ≤ 12 s | p50 0.65 s, p95 1.35 s, max 3.09 s |
+| Memory-augmented | ≤ 15 s / ≤ 30 s | p50 0.52 s, p95 0.72 s, max 0.80 s |
 
-Samples are too small for a real p95, but the worst observation is 13×
-under the p95 target on this hardware. Latency is not the risk; re-measure
-once contexts grow (larger digests, summaries, more retrieval).
+All 50/50 memory-augmented answers were correctly grounded in the seeded
+memories — an end-to-end retrieval confirmation on the production stack as
+a side effect. (Augmented mode measuring faster than simple is expected:
+factual answers are short while smalltalk replies run longer, and the
+stable prefix caches well.) Re-measure when contexts grow toward the full
+budgets (large digests, summaries, long histories).
+
+Model-switch revalidation, same date: `pytest -q -m live` passed; live
+golden 50/50 (8.0 s total) through the remote embedder with task
+prefixes; extraction spot check on Qwen3.6 was clean — smalltalk skipped,
+facts stored with verbatim spans, and question/request turns produced
+zero candidates from the model itself. One issue found and fixed before
+corpus accumulation: generic subject keys (`user`) — the extraction
+guidance now mandates stable dotted subject-key paths, verified live
+(`profile.location`, `family.sister_name`, `preference.beverage`).
+Earlier Phi-4-mini live numbers in this file are historical.
 
 ## Model-quality findings (Phase 2 iteration backlog)
 
