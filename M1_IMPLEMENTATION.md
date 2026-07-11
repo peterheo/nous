@@ -157,9 +157,11 @@ there is no intermediate durable state for a recovery process to interpret.
   asserts that a missing configuration file raises instead of silently defaulting — together they
   prove the shipped file, not the built-in defaults, satisfies the specification.
 
-At completion, the complete repository test suite reported 69 passing tests, and
-`ruff check .` completed without violations. The available development virtual environment used
-Python 3.11 for this verification; project metadata requires the specified Python 3.12 runtime.
+The harness suite (`tests/m1/`, 7 tests) passes with `ruff check .` clean on Python 3.12, the
+runtime the project metadata specifies. Earlier revisions were verified on a Python 3.11
+environment that also collected the legacy suite (67–69 total passes); the legacy tests have
+since been relocated to `src/tests/` because they depend on packages outside the allowlist (see
+`DECISIONS.md`), so the default `pytest -q` run now covers exactly the harness.
 
 ## Repository Records
 
