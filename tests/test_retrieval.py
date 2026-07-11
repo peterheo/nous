@@ -1,6 +1,5 @@
 """Tests for Memory Retrieval components."""
 
-import pytest
 from src.memory.retriever import MemoryChunk
 
 

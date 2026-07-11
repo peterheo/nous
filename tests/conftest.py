@@ -1,8 +1,9 @@
 """Pytest configuration and fixtures."""
 
 import pytest
-from src.session.models import SessionState
+
 from src.executive.controller import ClassificationResult
+from src.session.models import SessionState
 
 
 @pytest.fixture

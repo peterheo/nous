@@ -1,6 +1,5 @@
 """Tests for Executive Controller classification parsing."""
 
-import pytest
 from src.executive.controller import ClassificationResult, ExecutiveController
 
 

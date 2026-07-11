@@ -76,12 +76,14 @@ class Settings(_Config):
 
 
 def load(path: str | Path = "config.toml") -> Settings:
-    """Load settings from TOML and resolve the configured bearer-token env var."""
+    """Load settings from TOML and resolve the configured bearer-token env var.
+
+    The file must exist: silently falling back to built-in defaults would hide
+    a missing or misplaced ``config.toml``.
+    """
     config_path = Path(path)
-    raw: dict[str, object] = {}
-    if config_path.exists():
-        with config_path.open("rb") as file:
-            raw = tomllib.load(file)
+    with config_path.open("rb") as file:
+        raw = tomllib.load(file)
 
     server = dict(raw.get("server", {}))
     token_env = str(server.get("bearer_token_env", "HARNESS_TOKEN"))

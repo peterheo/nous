@@ -1,8 +1,7 @@
 """Tests for Session State Manager."""
 
-import pytest
-from src.session.models import SessionState, TurnHistory
 from src.session.manager import SessionManager
+from src.session.models import SessionState
 
 
 def test_session_creation():

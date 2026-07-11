@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 from harness.config import estimate_tokens, load
 from harness.ids import new_id
 from harness.store import db, events, sessions
+
+CONFIG_TOML = Path(__file__).resolve().parents[2] / "config.toml"
 
 
 @pytest.fixture
@@ -41,16 +44,17 @@ def test_turn_commit_is_atomic_when_failure_is_injected(database):
     assert sessions.list_jobs(database) == []
 
 
-def test_version_conflict_retries_once_then_raises(database, monkeypatch):
+def test_version_conflict_retries_once_then_raises(database):
     session = sessions.create(database)
-    calls = 0
+    attempts = 0
 
-    def always_conflict(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-        raise sessions.VersionConflict(session.session_id)
-
-    monkeypatch.setattr(sessions, "_commit_turn_once", always_conflict)
+    def bump_version_inside_transaction(connection: sqlite3.Connection) -> None:
+        nonlocal attempts
+        attempts += 1
+        connection.execute(
+            "UPDATE sessions SET version = version + 1 WHERE session_id = ?",
+            (session.session_id,),
+        )
 
     with pytest.raises(sessions.VersionConflict):
         sessions.commit_turn(
@@ -60,9 +64,14 @@ def test_version_conflict_retries_once_then_raises(database, monkeypatch):
             user_content="hello",
             assistant_content="hi",
             trace_id=new_id("trace"),
+            after_turn_inserts=bump_version_inside_transaction,
         )
 
-    assert calls == 2
+    assert attempts == 2
+    assert sessions.list_turns(database, session.session_id) == []
+    assert sessions.get(database, session.session_id).version == session.version
+    assert events.list_events(database) == []
+    assert sessions.list_jobs(database) == []
 
 
 def test_stale_expected_version_is_reloaded_once(database):
@@ -122,7 +131,7 @@ def test_migration_is_idempotent_and_config_defaults_ship(database):
         journal_mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
         foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
 
-    settings = load("config.toml")
+    settings = load(CONFIG_TOML)
     assert [row[0] for row in versions] == [1]
     assert journal_mode == "wal"
     assert foreign_keys == 1
@@ -130,3 +139,8 @@ def test_migration_is_idempotent_and_config_defaults_ship(database):
     assert settings.context.total_budget == 24000
     assert estimate_tokens("") == 1
     assert estimate_tokens("12345678") == 2
+
+
+def test_missing_config_file_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load(tmp_path / "missing.toml")

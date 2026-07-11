@@ -48,6 +48,9 @@ class ThermalMonitor:
     def can_resume(self) -> bool:
         return self._current_state.temp_c <= self._thresholds.get("resume_temp", 80)
 
+    def is_warning(self) -> bool:
+        return self._current_state.temp_c >= self._thresholds.get("warning_temp", 83)
+
     def get_token_reduction(self) -> int:
         if self._current_state.temp_c >= self._thresholds.get("warning_temp", 83):
             return get_config().get("thermal.warning_token_reduction", 200)

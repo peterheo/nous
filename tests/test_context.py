@@ -1,8 +1,7 @@
 """Tests for Context Assembly."""
 
-import pytest
-from src.reasoning.context import ContextPackage
 from src.memory.retriever import MemoryChunk
+from src.reasoning.context import ContextPackage
 
 
 def test_context_build_basic():

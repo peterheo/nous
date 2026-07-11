@@ -5,17 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 
 from src.config import get_config
-from src.executive.controller import ClassificationResult
-from src.memory.retriever import MemoryChunk
 from src.observability.metrics import metrics
 from src.observability.tracer import tracer
 from src.reasoning.context import ContextPackage
 from src.session.manager import session_manager
-from src.session.models import SessionState
 
 
 @dataclass
@@ -28,6 +24,9 @@ class PipelineResult:
     memories_injected: int = 0
     transparency_note: str = ""
     trace_id: str = ""
+    reflection_cycles: int = 0
+    plan_steps: int = 0
+    thermal_downgraded: bool = False
 
 
 class Pipeline:
@@ -38,6 +37,9 @@ class Pipeline:
         self._retriever = None
         self._reasoning = None
         self._writer = None
+        self._planner = None
+        self._reflection = None
+        self._thermal = None
 
     def _get_executive(self):
         if self._executive is None:
@@ -62,6 +64,24 @@ class Pipeline:
             from src.memory.writer import get_memory_writer
             self._writer = get_memory_writer()
         return self._writer
+
+    def _get_planner(self):
+        if self._planner is None:
+            from src.planning.planner import get_planner
+            self._planner = get_planner()
+        return self._planner
+
+    def _get_reflection(self):
+        if self._reflection is None:
+            from src.reflection.evaluator import get_reflection
+            self._reflection = get_reflection()
+        return self._reflection
+
+    def _get_thermal(self):
+        if self._thermal is None:
+            from src.thermal.monitor import get_thermal_monitor
+            self._thermal = get_thermal_monitor()
+        return self._thermal
 
     async def process(self, user_message: str, session_id: str | None = None) -> PipelineResult:
         overall_start = time.monotonic()
@@ -122,13 +142,86 @@ class Pipeline:
                 output_cap=output_cap,
             )
             context = context.trim_to_budget()
-            prompt = context.build()
 
-        # Step 5: Primary reasoning
+        # Step 5: Planning (complex tier only)
+        plan_json = ""
+        plan_steps_count = 0
+        if tier == "complex":
+            with tracer.stage("planning"):
+                planner = self._get_planner()
+                plan_result = planner.plan(user_message, context.build())
+                plan_json = planner.to_json(plan_result)
+                plan_steps_count = len(plan_result.steps)
+                context.plan = plan_json
+                context = context.trim_to_budget()
+
+        # Step 6: Thermal check before reasoning
+        thermal_downgraded = False
+        final_output_cap = output_cap
+        try:
+            thermal = self._get_thermal()
+            if thermal.is_warning():
+                reduction = thermal.get_token_reduction()
+                final_output_cap = max(output_cap - reduction, 200)
+                tracer.logger.warning(json.dumps({
+                    "trace_id": trace_id,
+                    "stage": "thermal_warning",
+                    "temp_c": thermal.get_state().temp_c,
+                    "token_reduction": reduction,
+                }))
+            if thermal.should_downgrade() and tier == "complex":
+                tier = "standard"
+                caps = get_config().section("token_caps")
+                final_output_cap = caps.get("reasoning_standard", 800)
+                thermal_downgraded = True
+                tracer.logger.warning(json.dumps({
+                    "trace_id": trace_id,
+                    "stage": "thermal_downgrade",
+                    "from_tier": "complex",
+                    "to_tier": "standard",
+                    "temp_c": thermal.get_state().temp_c,
+                }))
+            context.output_cap = final_output_cap
+        except Exception as e:
+            tracer.logger.warning(json.dumps({
+                "trace_id": trace_id,
+                "stage": "thermal_check_failed",
+                "error": str(e),
+            }))
+
+        # Step 7: Build final prompt and reasoning
+        prompt = context.build()
+        reasoning_start = time.monotonic()
+
         with tracer.stage("reasoning"):
-            response, tokens_used = self._get_reasoning().generate(prompt, tier=tier)
+            reasoning = self._get_reasoning()
+            response, tokens_used = reasoning.generate(prompt, tier=tier)
 
-        # Step 6: Update session
+        # Step 8: Reflection (skip for simple tier)
+        with tracer.stage("reflection"):
+            if tier != "simple":
+                reflection = self._get_reflection()
+                latency_cfg = get_config().section("latency")
+                base_latency = latency_cfg.get(f"reasoning_{tier}", latency_cfg.get("reasoning_standard", 18000))
+
+                reflection_result = reflection.revision_loop(
+                    draft=response,
+                    context=prompt,
+                    plan=plan_json if plan_json else None,
+                    tier=tier,
+                    reasoning_model=reasoning,
+                    draft_start_time=reasoning_start,
+                    base_latency_ms=base_latency,
+                )
+                response = reflection_result.final_response
+                transparency_note = reflection_result.transparency_note
+                reflection_cycles = reflection_result.cycles_used
+                metrics.record_reflection(reflection_result.passed, reflection_cycles)
+            else:
+                transparency_note = ""
+                reflection_cycles = 0
+
+        # Step 9: Update session
         with tracer.stage("session_update"):
             session.add_turn(
                 summary=user_message[:100],
@@ -137,12 +230,13 @@ class Pipeline:
             )
             session_manager.update_session(session)
 
-        # Step 7: Async memory write
+        # Step 10: Async memory write
         with tracer.stage("memory_write"):
             asyncio.create_task(self._get_writer().flush())
 
         total_ms = (time.monotonic() - overall_start) * 1000
         metrics.record_latency(tier, total_ms)
+        metrics.record_token_utilization(tier, tokens_used, final_output_cap)
 
         return PipelineResult(
             response=response,
@@ -151,5 +245,9 @@ class Pipeline:
             latency_ms=round(total_ms, 1),
             tokens_used=tokens_used,
             memories_injected=len(memories),
+            transparency_note=transparency_note,
             trace_id=trace_id,
+            reflection_cycles=reflection_cycles,
+            plan_steps=plan_steps_count,
+            thermal_downgraded=thermal_downgraded,
         )

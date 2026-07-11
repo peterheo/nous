@@ -5,13 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from src.config import get_config
 from src.observability.metrics import metrics
-from src.pipeline import Pipeline, PipelineResult
+from src.pipeline import Pipeline
 
 
 @dataclass
@@ -34,6 +33,10 @@ class TestResult:
     latency_ms: float
     tokens_used: int
     memories_injected: int
+    reflection_cycles: int = 0
+    plan_steps: int = 0
+    thermal_downgraded: bool = False
+    transparency_note: str = ""
     error: str = ""
     response_preview: str = ""
 
@@ -73,6 +76,10 @@ class EvalRunner:
                 latency_ms=round(latency_ms, 1),
                 tokens_used=result.tokens_used,
                 memories_injected=result.memories_injected,
+                reflection_cycles=result.reflection_cycles,
+                plan_steps=result.plan_steps,
+                thermal_downgraded=result.thermal_downgraded,
+                transparency_note=result.transparency_note,
                 response_preview=response_preview,
             )
         except Exception as e:
@@ -121,6 +128,11 @@ class EvalRunner:
 
         errors = [r for r in self._results if r.error]
 
+        reflection_total = sum(1 for r in self._results if r.reflection_cycles > 0)
+        reflection_with_note = sum(1 for r in self._results if r.transparency_note)
+        plan_generated = sum(1 for r in self._results if r.plan_steps > 0)
+        thermal_downgrades = sum(1 for r in self._results if r.thermal_downgraded)
+
         return {
             "summary": {
                 "total": total,
@@ -129,6 +141,18 @@ class EvalRunner:
                 "pass_rate": round(passed / total, 3) if total > 0 else 0,
             },
             "tier_latency": tier_latency,
+            "phase2_metrics": {
+                "reflection_invoked": reflection_total,
+                "transparency_notes_issued": reflection_with_note,
+                "plans_generated": plan_generated,
+                "thermal_downgrades": thermal_downgrades,
+                "avg_reflection_cycles": round(
+                    sum(r.reflection_cycles for r in self._results) / max(reflection_total, 1), 2
+                ),
+                "avg_plan_steps": round(
+                    sum(r.plan_steps for r in self._results) / max(plan_generated, 1), 2
+                ),
+            },
             "errors": [{"id": r.case_id, "error": r.error} for r in errors],
             "metrics": metrics.report(),
         }

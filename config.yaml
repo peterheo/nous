@@ -19,6 +19,11 @@ models:
     name: "nomic-ai/nomic-embed-text-v1.5"
     device: "cpu"
     batch_size: 32
+  reflection:
+    path: "${MODEL_DIR}/Qwen3-8B-Instruct-Q4_K_M.gguf"
+    n_gpu_layers: 0
+    n_ctx: 4096
+    n_threads: 8
 
 # === Latency Budgets (ms) ===
 latency:

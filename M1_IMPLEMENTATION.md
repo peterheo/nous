@@ -1,0 +1,151 @@
+# M1 Implementation: Store and Turn Commit
+
+## Purpose
+
+Milestone M1 establishes the durable storage foundation for the local assistant. It implements
+configuration loading, identifiers and timestamps, SQLite initialization and migrations,
+append-only events, session persistence, and the atomic conversational turn commit required by
+`BUILD_SPEC.md`.
+
+The implementation lives under `harness/` and does not depend on the older `src/` architecture.
+
+## Summary of Changes
+
+### Project configuration
+
+`pyproject.toml` was updated to describe the local assistant harness, require Python 3.12, package
+the new `harness` namespace, and contain only dependencies from the build specification's
+allowlist. Ruff now targets Python 3.12.
+
+The pre-existing `src/` tree is excluded from Ruff because it belongs to an older architecture,
+contains features beyond the current build's stop lines, and had uncommitted user changes. It was
+left intact rather than destructively rewritten or deleted.
+
+### Runtime settings
+
+`config.toml` contains every default specified in `BUILD_SPEC.md`, including server, model,
+embedding, context-budget, memory, job, consolidation, and workspace settings.
+
+`harness/config.py` defines immutable Pydantic models for those sections and rejects unknown
+configuration fields. `load()` reads TOML with the Python standard library and resolves the bearer
+token from the configured environment-variable name. The token is excluded from model
+representations and serialization so it is not accidentally logged or persisted.
+
+The module also provides the required token estimate:
+
+```python
+estimate_tokens(text) = max(1, len(text) // 4)
+```
+
+This deliberately avoids an exact tokenizer dependency because the build specification treats the
+estimate as a safety margin and explicitly places exact tokenizer integration out of scope.
+
+### IDs and timestamps
+
+`harness/ids.py` provides two shared helpers:
+
+- `new_id(prefix)` returns lowercase IDs such as `sess_a3f91b02`, using
+  `secrets.token_hex(4)` as required.
+- `utc_now()` returns an ISO-8601 UTC timestamp ending in `Z`.
+
+Prefix validation prevents malformed or inconsistently cased IDs from entering persistent state.
+
+### SQLite database and migrations
+
+`harness/store/db.py` introduces a small `Database` value object and the public storage primitives:
+
+- Every connection enables `foreign_keys=ON` and WAL journal mode.
+- `transaction()` uses `BEGIN IMMEDIATE` and guarantees commit-or-rollback behavior.
+- `initialize()` discovers numbered SQL files, applies them in order, and records each applied
+  version in `schema_migrations`.
+- Migration files are executed statement by statement inside a single transaction.
+- Read and write connection lifetimes are explicitly closed.
+
+`harness/store/migrations/0001_init.sql` creates the complete initial schema from the build
+specification: sessions, turns, events, memories, tombstones, summaries, core memory, and jobs. It
+also creates the FTS5 memory table and insert, update, and delete triggers that keep it synchronized
+with `memories`.
+
+The sqlite-vec virtual table is intentionally not created in M1. Vector-table startup and embedding
+wiring belong to milestone M5.
+
+### Append-only events
+
+`harness/store/events.py` defines the typed `Event` representation and two public operations:
+
+- `append()` inserts an event using the caller's existing transaction. This is important because
+  state changes and their audit records must commit or roll back together.
+- `list_events()` returns events in authoritative `event_seq` order.
+
+SQLite's `AUTOINCREMENT` primary key provides a strictly increasing event sequence. Event payloads
+are serialized as compact, deterministically ordered JSON for stable inspection and tests.
+
+### Sessions and atomic turn commit
+
+`harness/store/sessions.py` implements typed session and turn records, session creation and lookup,
+turn listing, and the M1 transaction contract.
+
+A successful `commit_turn()` performs all of the following in one transaction:
+
+1. Loads the session state.
+2. Inserts the user turn.
+3. Inserts the assistant turn.
+4. Updates the session's turn count, latest committed turn, last-active timestamp, and optimistic
+   version.
+5. Appends a `turn_committed` event.
+6. Enqueues the background `extract` job for the committed turn pair.
+
+The session update includes `WHERE version = ?`. If no row is updated, the transaction is rolled
+back, the latest session version is reloaded, and the complete operation is retried once. A second
+conflict raises `VersionConflict`. This avoids partially committed turns while preventing an
+unbounded retry loop.
+
+Conversation `turn_count` counts committed user/assistant pairs. Rows in `turns` use consecutive
+role-level sequence numbers, so the first pair receives sequence numbers 1 and 2, the second pair 3
+and 4, and so on. `latest_committed_turn_id` points to the assistant row because that row represents
+the completed response visible at the end of the commit.
+
+An optional `after_turn_inserts` injection hook exists specifically for deterministic crash testing.
+It runs inside the transaction after both rows are inserted and before session state is updated. It
+is not part of normal runtime behavior.
+
+## Atomicity and Failure Behavior
+
+The transaction boundary ensures that a failure at any point leaves none of the turn commit's
+effects visible. In particular, an exception after the turn inserts rolls back:
+
+- both turn rows,
+- the session update,
+- the event, and
+- the extraction job.
+
+The caller therefore sees either the entire committed transition or the original session state;
+there is no intermediate durable state for a recovery process to interpret.
+
+## Acceptance Tests
+
+`tests/m1/test_store.py` covers the milestone's required behavior:
+
+- An injected failure between turn insertion and session update leaves no partial rows.
+- Persistent optimistic conflicts cause exactly one retry and then raise an error.
+- A stale expected version is reloaded once and can commit successfully.
+- Turn sequence numbers remain consecutive across commits.
+- Event sequence numbers are strictly increasing.
+- Migration initialization is idempotent.
+- WAL mode and foreign-key enforcement are active.
+- Shipped configuration defaults and token estimation match the specification.
+
+At completion, the complete repository test suite reported 67 passing tests, and
+`ruff check .` completed without violations. The available development virtual environment used
+Python 3.11 for this verification; project metadata requires the specified Python 3.12 runtime.
+
+## Repository Records
+
+`PROGRESS.md` records the completed milestone. `DECISIONS.md` documents why the legacy `src/` tree
+was retained and excluded from linting. No dependency deviation from the allowlist was introduced.
+
+The milestone implementation was committed as:
+
+```text
+c31e240 M1: add atomic store and turn commit
+```
