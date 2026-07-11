@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+from collections import defaultdict, deque
+from collections.abc import Iterable
 from typing import Any
 
 from harness.llm.client import Message, StructuredOutputError
@@ -16,6 +18,10 @@ class FakeLLM:
         self._chat_responses: list[tuple[str, str]] = []
         self._structured_responses: dict[str, dict[str, Any]] = {}
         self._structured_failures: set[str] = set()
+        self._structured_sequences: dict[str, deque[dict[str, Any] | StructuredOutputError]] = (
+            defaultdict(deque)
+        )
+        self._scripted_schema_names: set[str] = set()
         self.chat_calls: list[list[Message]] = []
         self.structured_calls: list[tuple[str, list[Message]]] = []
         self.embed_calls: list[str] = []
@@ -29,6 +35,28 @@ class FakeLLM:
     def fail_structured(self, schema_name: str) -> None:
         self._structured_failures.add(schema_name)
 
+    def add_structured_sequence(
+        self,
+        schema_name: str,
+        responses: Iterable[dict[str, Any] | StructuredOutputError],
+    ) -> None:
+        """Append ordered structured results for a multi-call agent test.
+
+        A ``StructuredOutputError`` scripts one failed call without making
+        every later call fail. Exhaustion raises instead of falling back to
+        legacy canning so unexpected extra decision iterations are visible.
+        """
+        self._scripted_schema_names.add(schema_name)
+        self._structured_sequences[schema_name].extend(responses)
+
+    def queue_structured(self, schema_name: str, response: dict[str, Any]) -> None:
+        """Append one successful response to a schema's ordered sequence."""
+        self.add_structured_sequence(schema_name, [response])
+
+    def queue_structured_failure(self, schema_name: str, message: str = "canned failure") -> None:
+        """Append one structured-output failure to a schema's ordered sequence."""
+        self.add_structured_sequence(schema_name, [StructuredOutputError(message)])
+
     async def chat(self, messages: list[Message]) -> str:
         self.chat_calls.append([dict(message) for message in messages])
         last = messages[-1]["content"]
@@ -41,6 +69,16 @@ class FakeLLM:
         self, messages: list[Message], *, schema_name: str, schema: dict[str, Any]
     ) -> dict[str, Any]:
         self.structured_calls.append((schema_name, [dict(m) for m in messages]))
+        if schema_name in self._scripted_schema_names:
+            sequence = self._structured_sequences[schema_name]
+            if not sequence:
+                raise AssertionError(
+                    f"scripted structured responses exhausted for schema {schema_name!r}"
+                )
+            response = sequence.popleft()
+            if isinstance(response, StructuredOutputError):
+                raise response
+            return response
         if schema_name in self._structured_failures:
             raise StructuredOutputError(f"canned failure for schema {schema_name!r}")
         if schema_name in self._structured_responses:
