@@ -1,5 +1,19 @@
 # Progress
 
+## M6 — Summaries, core memory, deletion, and management interfaces
+
+Implemented cumulative session-window summaries over oldest complete turn pairs with a deterministic
+300-token cap and no raw-turn deletion; versioned core-memory rebuilds with pinned-line preservation,
+line diffs, small-diff auto-application, large-diff review gating, approval, and direct user versions;
+and the full atomic memory deletion contract across content erasure, tombstones, FTS, sqlite-vec,
+events, and a queued core rebuild. Extended the idle worker to schedule and execute due summarize and
+consolidate jobs, and injected the served core digest plus latest cumulative session summary into
+chat context. Added authenticated memory list/search/create/edit/pin/delete and core get/edit/review/
+approve HTTP operations with a matching CLI, secret and budget enforcement, and user-edit embedding
+refresh. Seven M6 verification cases cover window rolling, raw-turn retention, pinned content,
+small/large diff serving, approval and user versions, deletion crash rollback and consolidation,
+HTTP management, and worker scheduling.
+
 ## M5 — Hybrid memory retrieval
 
 Implemented sqlite-vec extension loading on every store connection, startup creation and dimension

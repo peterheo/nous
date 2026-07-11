@@ -95,6 +95,24 @@ def list_current(database: Database) -> list[Memory]:
     return [_from_row(row) for row in rows]
 
 
+def search_current(database: Database, query: str | None = None) -> list[Memory]:
+    """List current memories, optionally using a literal substring search."""
+    with closing(database.connect()) as connection:
+        if query:
+            pattern = f"%{query}%"
+            rows = connection.execute(
+                "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
+                "AND (value LIKE ? OR subject_key LIKE ?) ORDER BY created_at DESC, memory_id",
+                (pattern, pattern),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
+                "ORDER BY created_at DESC, memory_id"
+            ).fetchall()
+    return [_from_row(row) for row in rows]
+
+
 def search_fts(database: Database, query: str) -> list[str]:
     with closing(database.connect()) as connection:
         rows = connection.execute(
@@ -186,6 +204,17 @@ def record_tombstone(database: Database, subject_key: str, source_span: str) -> 
         )
 
 
+def tombstone_exists(database: Database, subject_key: str, source_span: str) -> bool:
+    with closing(database.connect()) as connection:
+        return (
+            connection.execute(
+                "SELECT 1 FROM tombstones WHERE subject_key = ? AND source_span_hash = ?",
+                (subject_key, source_span_hash(source_span)),
+            ).fetchone()
+            is not None
+        )
+
+
 def _vector_table_exists(connection: sqlite3.Connection) -> bool:
     return (
         connection.execute(
@@ -247,6 +276,8 @@ def write_candidate(
     trace_id: str,
     session_id: str | None,
     pinned_by_user: bool = False,
+    allow_pinned_supersession: bool = False,
+    expected_current_id: str | None = None,
     after_old_update: InjectionHook | None = None,
 ) -> WriteResult:
     """Write, supersede, conflict, or suppress one candidate in one transaction."""
@@ -267,6 +298,10 @@ def write_candidate(
             (subject_key,),
         ).fetchone()
         old = _from_row(old_row) if old_row is not None else None
+        if expected_current_id is not None and (
+            old is None or old.memory_id != expected_current_id
+        ):
+            raise LookupError(expected_current_id)
         if (
             old is not None
             and old.value == value
@@ -275,7 +310,8 @@ def write_candidate(
         ):
             return WriteResult(status="duplicate", memory=old)
         if old is not None and (
-            old.pinned_by_user or _TRUST[old.source_type] > _TRUST[source_type]
+            (old.pinned_by_user and not allow_pinned_supersession)
+            or _TRUST[old.source_type] > _TRUST[source_type]
         ):
             reason = "pinned_existing" if old.pinned_by_user else "higher_trust_existing"
             events.append(
@@ -337,3 +373,89 @@ def write_candidate(
         memory=memory,
         embed_job_id=embed_job_id,
     )
+
+
+def update_pin(
+    database: Database,
+    memory_id: str,
+    pinned: bool,
+    *,
+    trace_id: str,
+) -> Memory:
+    with transaction(database) as connection:
+        updated = connection.execute(
+            "UPDATE memories SET pinned_by_user = ? WHERE memory_id = ? "
+            "AND valid_until IS NULL AND tombstoned = 0",
+            (int(pinned), memory_id),
+        )
+        if updated.rowcount != 1:
+            raise LookupError(memory_id)
+        events.append(
+            connection,
+            trace_id=trace_id,
+            event_type="memory_pin_changed",
+            payload={"memory_id": memory_id, "pinned": pinned},
+        )
+        row = connection.execute(
+            "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)
+        ).fetchone()
+    return _from_row(row)
+
+
+def delete(
+    database: Database,
+    memory_id: str,
+    *,
+    trace_id: str,
+    session_id: str | None = None,
+    after_record_update: InjectionHook | None = None,
+) -> None:
+    """Erase and tombstone a memory with all index changes in one transaction."""
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT rowid, * FROM memories WHERE memory_id = ? AND tombstoned = 0",
+            (memory_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(memory_id)
+        subject_key = row["subject_key"]
+        source_span = row["source_span"] or ""
+        connection.execute(
+            "UPDATE memories SET value = '', source_span = NULL, tombstoned = 1 "
+            "WHERE memory_id = ?",
+            (memory_id,),
+        )
+        if after_record_update is not None:
+            after_record_update(connection)
+        connection.execute(
+            "INSERT OR REPLACE INTO tombstones(subject_key, source_span_hash, deleted_at) "
+            "VALUES (?, ?, ?)",
+            (subject_key, source_span_hash(source_span), utc_now()),
+        )
+        # The update trigger inserted the blank new content row; remove that
+        # row explicitly so no FTS entry remains for a tombstoned memory.
+        connection.execute(
+            "INSERT INTO memories_fts(memories_fts, rowid, value, subject_key) "
+            "VALUES ('delete', ?, '', ?)",
+            (row["rowid"], subject_key),
+        )
+        if _vector_table_exists(connection):
+            connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (memory_id,))
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="memory_deleted",
+            payload={"memory_id": memory_id, "subject_key": subject_key},
+        )
+        active_consolidation = connection.execute(
+            "SELECT 1 FROM jobs WHERE kind = 'consolidate' "
+            "AND status IN ('queued', 'running') LIMIT 1"
+        ).fetchone()
+        if active_consolidation is None:
+            session_count = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            jobs.enqueue_in_transaction(
+                connection,
+                kind="consolidate",
+                payload={"reason": "memory_deleted", "session_count": session_count},
+            )

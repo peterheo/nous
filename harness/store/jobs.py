@@ -91,6 +91,77 @@ def list_all(database: Database) -> list[Job]:
     return [_from_row(row) for row in rows]
 
 
+def schedule_maintenance(
+    database: Database,
+    *,
+    recent_turn_budget: int,
+    consolidation_trigger_sessions: int,
+) -> int:
+    """Enqueue due summarize/consolidate work without creating duplicates."""
+    scheduled = 0
+    with transaction(database) as connection:
+        active_rows = connection.execute(
+            "SELECT kind, payload FROM jobs WHERE status IN ('queued', 'running') "
+            "AND kind IN ('summarize', 'consolidate')"
+        ).fetchall()
+        active_summary_sessions: set[str] = set()
+        consolidate_active = False
+        for row in active_rows:
+            payload = json.loads(row["payload"])
+            if row["kind"] == "summarize" and payload.get("session_id") is not None:
+                active_summary_sessions.add(str(payload["session_id"]))
+            elif row["kind"] == "consolidate":
+                consolidate_active = True
+
+        session_rows = connection.execute("SELECT session_id FROM sessions").fetchall()
+        for session_row in session_rows:
+            session_id = session_row["session_id"]
+            if session_id in active_summary_sessions:
+                continue
+            covered = connection.execute(
+                "SELECT COALESCE(MAX(covers_seq_end), 0) FROM summaries WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()[0]
+            unsummarized = connection.execute(
+                "SELECT COALESCE(SUM(token_estimate), 0) FROM turns "
+                "WHERE session_id = ? AND seq > ?",
+                (session_id, covered),
+            ).fetchone()[0]
+            if unsummarized > recent_turn_budget:
+                enqueue_in_transaction(
+                    connection,
+                    kind="summarize",
+                    payload={"session_id": session_id},
+                )
+                scheduled += 1
+
+        session_count = len(session_rows)
+        prior_rows = connection.execute(
+            "SELECT payload FROM jobs WHERE kind = 'consolidate' ORDER BY created_at DESC, "
+            "job_id DESC LIMIT 1"
+        ).fetchone()
+        prior_count = (
+            int(json.loads(prior_rows["payload"]).get("session_count", 0))
+            if prior_rows is not None
+            else 0
+        )
+        pending_core = connection.execute(
+            "SELECT 1 FROM core_memory WHERE pending_review = 1 LIMIT 1"
+        ).fetchone()
+        if (
+            not consolidate_active
+            and pending_core is None
+            and session_count - prior_count >= consolidation_trigger_sessions
+        ):
+            enqueue_in_transaction(
+                connection,
+                kind="consolidate",
+                payload={"session_count": session_count},
+            )
+            scheduled += 1
+    return scheduled
+
+
 def claim_next(database: Database, *, kinds: set[str]) -> Job | None:
     if not kinds:
         return None

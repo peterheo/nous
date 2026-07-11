@@ -6,20 +6,21 @@ import asyncio
 import hmac
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import asdict
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from harness.config import Settings, load
+from harness.config import Settings, estimate_tokens, load
 from harness.context.assemble import ContextItem, append_tool_observation, assemble
 from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
-from harness.memory import retrieval
+from harness.memory import retrieval, secrets
 from harness.router.rules import decide
-from harness.store import events, sessions
+from harness.store import core, events, memories, sessions, summaries
 from harness.store.db import Database, initialize, initialize_vector, transaction
 from harness.tools.builtin import build_registry
 from harness.tools.gateway import ToolGateway
@@ -113,6 +114,68 @@ class ChatResponse(BaseModel):
     trace_id: str
 
 
+class MemoryCreate(BaseModel):
+    subject_key: str
+    value: str
+    type: str = "semantic"
+    pinned_by_user: bool = False
+
+
+class MemoryPatch(BaseModel):
+    value: str | None = None
+    pinned_by_user: bool | None = None
+
+
+class MemoryResponse(BaseModel):
+    memory_id: str
+    type: str
+    subject_key: str
+    value: str
+    source_type: str
+    source_event_id: str | None
+    source_span: str | None
+    confidence: str
+    valid_from: str
+    valid_until: str | None
+    supersedes: str | None
+    pinned_by_user: bool
+    sensitivity: str
+    retention_policy: str
+    tombstoned: bool
+    created_at: str
+
+
+class CorePut(BaseModel):
+    content: str
+
+
+class CoreResponse(BaseModel):
+    version: int
+    content: str
+    diff: str | None
+    created_by: str
+    pending_review: bool
+    created_at: str
+
+
+def _memory_response(memory: memories.Memory) -> MemoryResponse:
+    return MemoryResponse(**asdict(memory))
+
+
+def _core_response(value: core.CoreMemory) -> CoreResponse:
+    return CoreResponse(**asdict(value))
+
+
+def _record_secret_rejection(database: Database, pattern: str) -> None:
+    with transaction(database) as connection:
+        events.append(
+            connection,
+            trace_id=new_id("trace"),
+            event_type="secret_rejected",
+            payload={"pattern": pattern},
+        )
+
+
 def _bearer_dependency(settings: Settings):
     async def require_bearer(request: Request) -> None:
         if settings.server.host == "127.0.0.1":
@@ -142,6 +205,10 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         idle_seconds=settings.jobs.idle_seconds_before_p2,
         max_attempts=settings.jobs.max_attempts,
         embedding_dimension=settings.embeddings.dimension,
+        recent_turn_budget=settings.context.recent_turns,
+        consolidation_trigger_sessions=settings.consolidation.trigger_after_sessions,
+        core_memory_budget=settings.context.core_memory,
+        large_diff_fraction=settings.consolidation.large_diff_fraction,
     )
 
     @asynccontextmanager
@@ -178,6 +245,113 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/memory", response_model=list[MemoryResponse])
+    async def list_memory(q: str | None = None) -> list[MemoryResponse]:
+        return [_memory_response(memory) for memory in memories.search_current(database, q)]
+
+    @app.post("/memory", response_model=MemoryResponse)
+    async def create_memory(request: MemoryCreate) -> MemoryResponse:
+        if request.type != "semantic":
+            raise HTTPException(status_code=422, detail="M6 accepts semantic memories only")
+        match = secrets.check(request.value) or secrets.check(request.subject_key)
+        if match is not None:
+            _record_secret_rejection(database, match.pattern)
+            raise HTTPException(status_code=400, detail="memory rejected by secret policy")
+        result = memories.write_candidate(
+            database,
+            subject_key=request.subject_key,
+            value=request.value,
+            memory_type=request.type,
+            source_type="user_statement",
+            confidence="explicit",
+            source_span=request.value,
+            source_event_id=None,
+            trace_id=new_id("trace"),
+            session_id=None,
+            pinned_by_user=request.pinned_by_user,
+        )
+        if result.status == "conflict" or result.memory is None:
+            raise HTTPException(status_code=409, detail=result.status)
+        return _memory_response(result.memory)
+
+    @app.patch("/memory/{memory_id}", response_model=MemoryResponse)
+    async def patch_memory(memory_id: str, request: MemoryPatch) -> MemoryResponse:
+        try:
+            old = memories.get(database, memory_id)
+            if request.value is not None and request.value != old.value:
+                match = secrets.check(request.value)
+                if match is not None:
+                    _record_secret_rejection(database, match.pattern)
+                    raise HTTPException(status_code=400, detail="memory rejected by secret policy")
+                result = memories.write_candidate(
+                    database,
+                    subject_key=old.subject_key,
+                    value=request.value,
+                    memory_type=old.type,
+                    source_type="user_statement",
+                    confidence="explicit",
+                    source_span=request.value,
+                    source_event_id=None,
+                    trace_id=new_id("trace"),
+                    session_id=None,
+                    pinned_by_user=(
+                        request.pinned_by_user
+                        if request.pinned_by_user is not None
+                        else old.pinned_by_user
+                    ),
+                    allow_pinned_supersession=True,
+                    expected_current_id=memory_id,
+                )
+                if result.memory is None:
+                    raise HTTPException(status_code=409, detail=result.status)
+                return _memory_response(result.memory)
+            if request.pinned_by_user is None:
+                return _memory_response(old)
+            return _memory_response(
+                memories.update_pin(
+                    database,
+                    memory_id,
+                    request.pinned_by_user,
+                    trace_id=new_id("trace"),
+                )
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+
+    @app.delete("/memory/{memory_id}", status_code=204)
+    async def delete_memory(memory_id: str) -> None:
+        try:
+            memories.delete(database, memory_id, trace_id=new_id("trace"))
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+
+    @app.get("/core-memory", response_model=CoreResponse | None)
+    async def get_core_memory() -> CoreResponse | None:
+        value = core.served(database)
+        return _core_response(value) if value else None
+
+    @app.get("/core-memory/pending", response_model=CoreResponse | None)
+    async def get_pending_core_memory() -> CoreResponse | None:
+        value = core.pending(database)
+        return _core_response(value) if value else None
+
+    @app.put("/core-memory", response_model=CoreResponse)
+    async def put_core_memory(request: CorePut) -> CoreResponse:
+        match = secrets.check(request.content)
+        if match is not None:
+            _record_secret_rejection(database, match.pattern)
+            raise HTTPException(status_code=400, detail="core memory rejected by secret policy")
+        if estimate_tokens(request.content) > settings.context.core_memory:
+            raise HTTPException(status_code=422, detail="core memory exceeds token budget")
+        return _core_response(core.user_edit(database, request.content, trace_id=new_id("trace")))
+
+    @app.post("/core-memory/approve", response_model=CoreResponse)
+    async def approve_core_memory() -> CoreResponse:
+        try:
+            return _core_response(core.approve(database, trace_id=new_id("trace")))
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="no pending core memory") from error
+
     @app.post("/chat", response_model=ChatResponse)
     async def chat(request: ChatRequest):
         trace_id = new_id("trace")
@@ -193,6 +367,8 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
                 ) from error
 
         route = decide(request.message, session)
+        core_value = core.served(database)
+        summary_value = summaries.latest(database, session.session_id)
         retrieved: list[ContextItem] = []
         if route.use_retrieval:
             try:
@@ -230,6 +406,20 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
             settings=settings.context,
             system_prompt=SYSTEM_PROMPT,
             tool_schemas=registry.schemas(route.candidate_tools),
+            core_memory=(
+                ContextItem("core_memory", f"core_{core_value.version}", core_value.content)
+                if core_value
+                else None
+            ),
+            session_summary=(
+                ContextItem(
+                    "session_summary",
+                    summary_value.summary_id,
+                    summary_value.content,
+                )
+                if summary_value
+                else None
+            ),
             recent_turns=[{"role": turn.role, "content": turn.content} for turn in turns],
             retrieved_memories=retrieved,
             current_request=request.message,

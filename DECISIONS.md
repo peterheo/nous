@@ -1,5 +1,41 @@
 # Decisions
 
+## M6
+
+Each session-summary row covers only the newly overflowed raw sequence range, but its content is
+cumulative: the summarizer receives the prior summary and the next oldest complete user/assistant
+turn pairs. The latest row is therefore the single session-summary block served to chat. Model output
+is hard-capped at 1,200 characters, which is at most 300 tokens under the normative estimator; raw
+turns are never modified or removed.
+
+Core-digest changed fraction is line based. A `SequenceMatcher` counts unchanged lines and divides
+the unmatched portion by the larger of the old/new line counts. The first generated digest applies
+automatically because no prior version exists. Later candidates above the configured threshold are
+stored with `pending_review=1`; all reads and chat assembly continue serving the newest non-pending
+version until approval. User edits always create a new non-pending `created_by="user"` version.
+Pinned memory values are split into verbatim lines and placed first; generated lines are admitted
+whole until the core budget. If pinned lines alone exceed the cap, consolidation fails for bounded
+worker retry rather than silently truncating a user pin. Model-generated summaries and core digests
+pass through the secret detector before persistence and emit pattern-only rejection events.
+
+Maintenance jobs are discovered only while the P2 idle gate is open. Summary work is queued when
+unsummarized turn tokens exceed the recent-turn budget. Consolidation uses the session count recorded
+in the latest consolidation-job payload and is queued after the configured number of new sessions;
+an outstanding review candidate blocks another automatic consolidation. This requires no new schema
+state. Deletion also queues a consolidation in the same transaction (unless one is already active),
+so a stale core line is marked for rebuild without weakening deletion atomicity.
+
+Memory deletion updates the record first so the existing FTS update trigger removes the original
+text, then explicitly deletes the blank replacement row inserted by that trigger. Record erasure,
+tombstone hash, FTS deletion, vector deletion, `memory_deleted` event, and consolidation enqueue all
+share one transaction. Literal substring matching is used for the inspection API's `q` parameter;
+hybrid semantic retrieval remains the chat-specific M5 path.
+
+The specified `GET /core-memory` continues returning only the actively served version. An additional
+`GET /core-memory/pending` endpoint exposes the held candidate and line diff for CLI review without
+changing serving semantics. User-supplied memory/core writes are checked by the same secret detector;
+rejections emit pattern-only events, and direct core edits are rejected above the configured cap.
+
 ## M5
 
 The sqlite-vec extension is loaded and immediately disabled for further extension loading on every

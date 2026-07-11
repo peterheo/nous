@@ -7,6 +7,7 @@ import time
 
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
+from harness.memory import consolidate, summarize
 from harness.memory.extraction import extract_turn
 from harness.store import jobs, memories
 from harness.store.db import Database
@@ -42,6 +43,10 @@ class Worker:
         idle_seconds: float,
         max_attempts: int,
         embedding_dimension: int = 768,
+        recent_turn_budget: int | None = None,
+        consolidation_trigger_sessions: int | None = None,
+        core_memory_budget: int = 1500,
+        large_diff_fraction: float = 0.30,
     ) -> None:
         self.database = database
         self.llm = llm
@@ -49,12 +54,22 @@ class Worker:
         self.idle_seconds = idle_seconds
         self.max_attempts = max_attempts
         self.embedding_dimension = embedding_dimension
+        self.recent_turn_budget = recent_turn_budget
+        self.consolidation_trigger_sessions = consolidation_trigger_sessions
+        self.core_memory_budget = core_memory_budget
+        self.large_diff_fraction = large_diff_fraction
 
     async def run_once(self) -> bool:
         """Run at most one supported job; return whether a job was claimed."""
         if not self.activity.can_run_p2(self.idle_seconds):
             return False
-        job = jobs.claim_next(self.database, kinds={"extract", "embed"})
+        if self.recent_turn_budget is not None and self.consolidation_trigger_sessions is not None:
+            jobs.schedule_maintenance(
+                self.database,
+                recent_turn_budget=self.recent_turn_budget,
+                consolidation_trigger_sessions=self.consolidation_trigger_sessions,
+            )
+        job = jobs.claim_next(self.database, kinds={"extract", "embed", "summarize", "consolidate"})
         if job is None:
             return False
         trace_id = str(job.payload.get("trace_id") or new_id("trace"))
@@ -77,7 +92,7 @@ class Worker:
                         else None
                     ),
                 )
-            else:
+            elif job.kind == "embed":
                 memory_id = str(job.payload["memory_id"])
                 memory = memories.get(self.database, memory_id)
                 embedding = await self.llm.embed(memory.value)
@@ -86,6 +101,24 @@ class Worker:
                     memory_id,
                     embedding,
                     dimension=self.embedding_dimension,
+                )
+            elif job.kind == "summarize":
+                if self.recent_turn_budget is None:
+                    raise ValueError("summarize worker has no recent-turn budget")
+                await summarize.run(
+                    self.database,
+                    self.llm,
+                    session_id=str(job.payload["session_id"]),
+                    recent_budget=self.recent_turn_budget,
+                    trace_id=trace_id,
+                )
+            else:
+                await consolidate.run(
+                    self.database,
+                    self.llm,
+                    token_budget=self.core_memory_budget,
+                    large_diff_fraction=self.large_diff_fraction,
+                    trace_id=trace_id,
                 )
         except asyncio.CancelledError:
             jobs.release(self.database, job.job_id)
