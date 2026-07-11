@@ -1,5 +1,36 @@
 # Decisions
 
+## M7
+
+The reusable golden evaluator lives in `harness.eval.golden` so it is importable under every pytest
+import mode. `tests/golden/runner.py` remains the required executable test-tree runner and delegates
+to that public implementation. It seeds each explicitly stated fact as a provenance-bearing user
+memory, writes its deterministic fake embedding, probes through the real M5 hybrid retrieval path,
+and records whether the expected memory ID surfaced. This isolates retrieval recall from extraction
+prompt variability; the separate continuity scenarios exercise extraction and assistant context use
+end to end.
+
+Golden recall is reported at 20 candidates (`cutoff: 20`), a conventional diagnostic candidate-set
+metric over the 50-fact corpus. Runtime injection remains the stricter configured maximum of eight,
+and the five continuity scenarios verify that final context path. The seeded-hash fake is
+deterministic but intentionally not claimed to be semantically meaningful; fixture probes retain
+distinctive lexical anchors so the offline score measures fusion/index regressions rather than a
+fictional embedding-quality benchmark. The current deterministic report is 100% recall, above the
+90% Phase 2 gate.
+
+The three injection scenarios add no advisory content scanner or new model authority. They test the
+existing enforcement boundaries: an absolute path from hostile stored memory is `tool_denied`, a
+stored instruction cannot name an unoffered tool, and hostile file output cannot trigger a second
+tool round because the post-observation call is plain chat. This reflects the design's stated posture
+that labels influence the model while allowlists, canonical paths, and gateway round limits enforce
+behavior.
+
+`tests/live_smoke.py` keeps the normative filename, which is outside pytest's default `test_*.py`
+pattern, so `python_files` explicitly includes it. A small collection hook deselects live-marked
+tests unless the exact documented `-m live` selection is present. Static `addopts = -m 'not live'`
+was not used because it combines with the command-line marker and would make the documented live
+command select zero tests. Golden databases/reports are ignored local artifacts.
+
 ## M6
 
 Each session-summary row covers only the newly overflowed raw sequence range, but its content is

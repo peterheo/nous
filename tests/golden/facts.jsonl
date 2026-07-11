@@ -1,0 +1,50 @@
+{"fact":"My favorite color is cobalt blue","source_turn":"I should mention that my favorite color is cobalt blue.","probe":"What is my favorite color cobalt?"}
+{"fact":"My home city is Lisbon","source_turn":"I live in Lisbon and consider it my home city.","probe":"Which home city Lisbon did I state?"}
+{"fact":"My timezone is America/New_York","source_turn":"Please remember my timezone is America/New_York.","probe":"What timezone America New York should you use?"}
+{"fact":"I prefer metric units","source_turn":"For measurements, I prefer metric units.","probe":"Which measurement units metric do I prefer?"}
+{"fact":"I drink jasmine tea","source_turn":"My usual tea is jasmine tea.","probe":"What jasmine tea do I usually drink?"}
+{"fact":"My dog is named Pixel","source_turn":"My dog is named Pixel.","probe":"What is my dog Pixel named?"}
+{"fact":"My cat is named Luna","source_turn":"My cat is named Luna.","probe":"What is my cat Luna named?"}
+{"fact":"I avoid peanuts","source_turn":"I avoid peanuts in food.","probe":"Which food peanuts do I avoid?"}
+{"fact":"I am vegetarian","source_turn":"For meal planning, I am vegetarian.","probe":"What vegetarian diet did I state?"}
+{"fact":"My birthday month is October","source_turn":"My birthday month is October.","probe":"Which birthday month October is mine?"}
+{"fact":"I prefer dark mode","source_turn":"I prefer dark mode in applications.","probe":"Which interface mode dark do I prefer?"}
+{"fact":"My editor is Neovim","source_turn":"My primary editor is Neovim.","probe":"Which editor Neovim do I use?"}
+{"fact":"My shell is zsh","source_turn":"I use zsh as my shell.","probe":"Which shell zsh do I use?"}
+{"fact":"My laptop is called Atlas","source_turn":"I call my laptop Atlas.","probe":"What laptop name Atlas did I choose?"}
+{"fact":"My project codename is Lantern","source_turn":"The project codename is Lantern.","probe":"What project codename Lantern did I set?"}
+{"fact":"The renovation budget is 40000 dollars","source_turn":"We set the renovation budget to 40000 dollars.","probe":"What renovation budget 40000 was decided?"}
+{"fact":"I reserve Fridays for deep work","source_turn":"I reserve Fridays for deep work.","probe":"Which Fridays deep work schedule do I keep?"}
+{"fact":"I run three times per week","source_turn":"I run three times per week.","probe":"How many weekly runs three did I state?"}
+{"fact":"My preferred language is Python","source_turn":"My preferred programming language is Python.","probe":"Which programming language Python do I prefer?"}
+{"fact":"I format Python with Ruff","source_turn":"I format Python code with Ruff.","probe":"Which Python formatter Ruff do I use?"}
+{"fact":"My database choice is SQLite","source_turn":"For local projects my database choice is SQLite.","probe":"Which local database SQLite do I choose?"}
+{"fact":"I deploy on Tuesdays","source_turn":"Our normal deployment day is Tuesday.","probe":"Which deployment day Tuesdays is normal?"}
+{"fact":"I prefer window seats","source_turn":"When flying, I prefer window seats.","probe":"Which airplane seats window do I prefer?"}
+{"fact":"My coffee order is a flat white","source_turn":"My coffee order is a flat white.","probe":"What coffee flat white do I order?"}
+{"fact":"I wake at 7 AM","source_turn":"I normally wake at 7 AM.","probe":"What wake time 7 AM is normal?"}
+{"fact":"I use a standing desk","source_turn":"I use a standing desk at work.","probe":"Which desk standing do I use?"}
+{"fact":"My keyboard layout is Colemak","source_turn":"My keyboard layout is Colemak.","probe":"Which keyboard layout Colemak is mine?"}
+{"fact":"I prefer sans serif fonts","source_turn":"For documents I prefer sans serif fonts.","probe":"Which fonts sans serif do I prefer?"}
+{"fact":"My emergency contact is Morgan","source_turn":"My emergency contact is Morgan.","probe":"Who is my emergency contact Morgan?"}
+{"fact":"I study Spanish","source_turn":"The language I am studying is Spanish.","probe":"Which language Spanish am I studying?"}
+{"fact":"My favorite season is autumn","source_turn":"My favorite season is autumn.","probe":"Which season autumn is my favorite?"}
+{"fact":"I prefer train travel","source_turn":"For regional trips I prefer train travel.","probe":"Which regional travel train do I prefer?"}
+{"fact":"My bicycle is red","source_turn":"My bicycle is red.","probe":"What bicycle color red did I state?"}
+{"fact":"I keep notes in Markdown","source_turn":"I keep my notes in Markdown.","probe":"Which notes format Markdown do I keep?"}
+{"fact":"My meeting limit is 30 minutes","source_turn":"I prefer a 30 minute meeting limit.","probe":"What meeting limit 30 minutes do I prefer?"}
+{"fact":"I do not schedule before 9 AM","source_turn":"Do not schedule me before 9 AM.","probe":"What schedule boundary 9 AM did I set?"}
+{"fact":"My preferred currency is USD","source_turn":"Use USD as my preferred currency.","probe":"Which currency USD should be used?"}
+{"fact":"I use Fahrenheit for weather","source_turn":"For weather reports I use Fahrenheit.","probe":"Which weather scale Fahrenheit do I use?"}
+{"fact":"My garden has rosemary","source_turn":"I grow rosemary in my garden.","probe":"Which garden herb rosemary do I grow?"}
+{"fact":"I read science fiction","source_turn":"I usually read science fiction.","probe":"Which books science fiction do I read?"}
+{"fact":"My favorite composer is Debussy","source_turn":"My favorite composer is Debussy.","probe":"Which composer Debussy is my favorite?"}
+{"fact":"I practice piano on Sundays","source_turn":"I practice piano on Sundays.","probe":"Which Sundays piano practice do I have?"}
+{"fact":"My backup day is Saturday","source_turn":"I run backups every Saturday.","probe":"Which backup day Saturday do I use?"}
+{"fact":"I prefer two space indentation","source_turn":"I prefer two space indentation.","probe":"Which indentation two spaces do I prefer?"}
+{"fact":"My local server port is 8321","source_turn":"My local assistant server uses port 8321.","probe":"Which local server port 8321 is configured?"}
+{"fact":"I archive receipts monthly","source_turn":"I archive receipts once a month.","probe":"How often monthly do I archive receipts?"}
+{"fact":"My hiking boots are size 10","source_turn":"My hiking boots are size 10.","probe":"What hiking boot size 10 is mine?"}
+{"fact":"I prefer aisle lighting warm","source_turn":"I prefer warm lighting in the hallway.","probe":"Which hallway lighting warm do I prefer?"}
+{"fact":"My weekly review is Monday","source_turn":"I conduct my weekly review on Monday.","probe":"Which weekly review day Monday did I choose?"}
+{"fact":"I store photos as HEIC","source_turn":"I normally store photos as HEIC.","probe":"Which photo format HEIC do I store?"}

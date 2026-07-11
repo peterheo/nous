@@ -37,3 +37,7 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+python_files = ["test_*.py", "live_smoke.py"]
+markers = [
+    "live: requires the configured llama.cpp generation and embedding servers",
+]

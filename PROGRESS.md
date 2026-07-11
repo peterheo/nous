@@ -1,5 +1,18 @@
 # Progress
 
+## M7 — Scenario suite, golden evaluation, and release readiness
+
+Completed the Phase 1–2 evaluation surface with a reusable offline golden evaluator, a maintained
+50-fact JSONL corpus, recall@20 scoring, per-probe result details, UTC-stamped JSON report output,
+and a deterministic CLI wrapper. Added the specified 20 scenarios in their exact category counts:
+five session-continuity, four supersession, three deletion/consolidation, three hostile-injection,
+three no-memory, and two crash-recovery cases; injection coverage proves path and offered-tool
+denials plus the one-tool-round ceiling. Added an explicitly selected llama.cpp live smoke, default
+offline collection policy, evaluation-artifact ignores, and a complete README with installation,
+both llama.cpp server commands, service/CLI/auth/testing instructions, and golden-run usage. The
+complete M1–M7 offline suite now contains 82 passing tests with the live test deselected by default,
+Ruff clean, all files formatted, and no dependency or stop-line deviation.
+
 ## M6 — Summaries, core memory, deletion, and management interfaces
 
 Implemented cumulative session-window summaries over oldest complete turn pairs with a deterministic
