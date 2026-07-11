@@ -1,0 +1,93 @@
+# Phase 3 Readiness — Status and Path to the Entry Gate
+
+Status as of 2026-07-11. This is the operating plan between now and M8.
+Authority: `BUILD_SPEC_PHASE3.md` §0 (entry gate), `PHASE2_GATES.md`
+(measurements of record). Update this file as items close; when the gate
+table below is all green, record it in `PHASE2_GATES.md` and M8 opens.
+
+## Gate status
+
+| # | Gate | Status | What closes it |
+|---|---|---|---|
+| 1 | ≥ 90% recall on real golden set (≥ 50 user-stated facts) | **OPEN** — synthetic corpus passes 50/50; real corpus has 0 facts | Daily usage + corpus accumulation (below) |
+| 2 | ≤ 5% irrelevant/stale injected memories on sampled turns | **OPEN** — deterministic mitigations landed; 0 turns sampled | Sampling protocol (below) after the model switch |
+| 3 | Zero secrets in the memory store | **PASS** | Re-check trivially at gate time |
+| 4 | Deletion propagates within one consolidation cycle | **PASS** — §5.1 amendment + in-transaction digest scrub | — |
+| 5 | p95 latency within target, n ≥ 50 per mode | **OPEN** — n=5/n=2, measured on Phi-4-mini (now obsolete) | Scripted 50-turn replay per mode on Qwen3.6-27B |
+
+## Permitted now (BUILD_SPEC_PHASE3 §0)
+
+1. **M8–M12 acceptance tests.** Explicitly allowed ahead of the gate.
+   Substantial and fully specifiable against the fake today: task
+   state-machine transitions, plan-validation rejections, the
+   crash/checkpoint kill matrix, confirmation binding, the 13 agent
+   scenarios.
+2. **Plan-production prototyping in scratch.** M9's plan schema is the
+   least-proven assumption in the Phase 3 spec. Throw real goals at
+   Qwen3.6-27B via `response_format json_schema` before building the loop
+   on top of it. Scratch only — nothing committed.
+3. **Fake scripted-decision sequences** (`llm/fake.py`). Test
+   infrastructure with no runtime surface; permitted in spirit. Add a
+   DECISIONS.md note when it lands.
+
+**Not permitted:** committing any non-test Phase 3 runtime code —
+migration 0002, `harness/agent/*`, `store/tasks.py`, `tools/write.py`,
+task endpoints, P1 scheduling.
+
+## Path to the gate
+
+### Step 1 — Model switch (one session)
+
+- Generation: Qwen3.6-27B on port 11434. Disable thinking mode explicitly
+  (per model card; e.g. `--chat-template-kwargs '{"enable_thinking":
+  false}'`) — do not rely on the json_schema grammar to suppress it. Use
+  `-c 16384` if unified memory allows; Q4_K_M needs roughly 16 GB plus KV
+  cache.
+- Embeddings: switch to `nomic-embed-text-v1.5.f16.gguf` (same 768
+  dimensions — no schema change; eliminates quantization as the ordering
+  suspect). A different embedding model (1024-dim) is a deliberate
+  migration — only if the real corpus shows recall@8 misses.
+- Update `[llm] model` in `config.toml`; re-run `pytest -q -m live`, the
+  live golden run, and a short extraction-precision spot check (the
+  deterministic filters kill the known junk patterns; a 27B may fail in
+  new ways worth eyeballing before corpus accumulation starts).
+
+### Step 2 — Gate 5: latency (one session, after step 1)
+
+Scripted replay against the live stack: ≥ 50 simple-assistant turns and
+≥ 50 memory-augmented turns (seed enough memories that retrieval actually
+injects). Record p50/p95 per mode in `PHASE2_GATES.md`. Targets: ≤ 6/12 s
+simple, ≤ 15/30 s memory-augmented.
+
+### Step 3 — Gates 1 and 2: real usage (1–2 weeks, in parallel with tests)
+
+- Use the assistant daily for real conversations.
+- **Corpus:** every time you state a durable fact, append a line to a
+  personal `tests/golden/facts_user.jsonl` (same `{fact, source_turn,
+  probe}` shape; write the probe as a natural paraphrase, not a keyword
+  echo). Keep it out of the synthetic file so the two scores stay
+  distinguishable. Gate 1 runs the golden evaluator against this file on
+  the live stack once it holds ≥ 50 facts.
+- **Sampling:** at the end of each day, review that day's retrieval-on
+  turns (the events log has every injected memory ID per trace). Judge
+  each injected memory relevant / irrelevant / stale; keep a running
+  tally in `PHASE2_GATES.md`. Gate 2 needs ≥ 5% headroom over a sample
+  of at least ~40 injections to mean anything.
+- Delete and pin things as you naturally would — this exercises gate 3
+  and 4 behavior under the new model as a side effect.
+
+### Step 4 — Close
+
+When all five gates are green with numbers recorded in
+`PHASE2_GATES.md`, note the date there and in this file, then begin M8
+per `BUILD_SPEC_PHASE3.md` §8 — acceptance tests first, as always.
+
+## Standing cautions
+
+- The gates are the product: live validation already caught a design flaw
+  (deletion-vs-review) and extraction failures that offline tests could
+  not see. Phase 3 adds an agent loop and filesystem writes on top of
+  this layer — do not weaken the gate to get there sooner.
+- A model swap invalidates live measurements, not the offline suite. If
+  the generation or embedding model changes again mid-accumulation,
+  restart the gate-2 sample tally (the corpus itself keeps).
