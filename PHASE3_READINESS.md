@@ -95,13 +95,17 @@ change or contexts grow toward the full budgets.
 All commands from the repo root, with the harness running for chat:
 
 ```bash
-.venv/bin/python -m harness.cli.chat          # use it normally
-# when you state a durable fact, append to tests/golden/facts_user.jsonl:
-#   {"fact": "...", "source_turn": "...", "probe": "natural paraphrase"}
-.venv/bin/python -m harness.eval.review       # evenings: r/i/s per injection
-.venv/bin/python -m harness.eval.gates        # refresh the PHASE2_GATES auto block
-.venv/bin/python -m harness.eval.gates --live # once the corpus exists: + fresh recall
+.venv/bin/python -m harness.cli.chat            # use it normally
+.venv/bin/python -m harness.eval.corpus harvest # evenings: turn stored facts into
+                                                # corpus lines; YOU author each probe
+.venv/bin/python -m harness.eval.review         # evenings: r/i/s per injection
+.venv/bin/python -m harness.eval.gates          # refresh the PHASE2_GATES auto block
+.venv/bin/python -m harness.eval.gates --live   # once the corpus exists: + fresh recall
 ```
+
+(`corpus add` appends a fully manual line; `corpus count` shows progress
+toward 50. Harvest drafts the fact from the stored memory and resolves
+the source turn automatically, but never writes a probe for you.)
 
 Recording is automatic; the two human inputs are the corpus lines
 (probes must be honestly yours) and the r/i/s verdicts. Verdict logs and

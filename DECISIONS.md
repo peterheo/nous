@@ -18,6 +18,13 @@ block appended to `PHASE2_GATES.md`; `--live` re-runs the golden evaluation firs
 and reports default under `data/`, which is gitignored — measurement artifacts and personal
 verdicts stay out of history; the gates file records the summarized numbers.
 
+`corpus harvest` automates gate-1 bookkeeping only: it resolves each stored memory's originating
+user turn through its source event, drafts the corpus `fact` from the stored value (editable
+before acceptance), deduplicates via a harvested-IDs log under `data/`, and appends validated
+JSONL. The probe is deliberately never generated — a model-authored paraphrase would convert the
+recall gate into a self-test — and `golden.*` subject keys are excluded so evaluator seeds can
+never be harvested. Skipped candidates are logged as done and not re-presented.
+
 ## Phase 3 pre-gate test infrastructure
 
 `FakeLLM` now supports ordered structured-response queues per schema while retaining the
