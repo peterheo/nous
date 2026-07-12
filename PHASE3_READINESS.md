@@ -15,6 +15,47 @@ table below is all green, record it in `PHASE2_GATES.md` and M8 opens.
 | 4 | Deletion propagates within one consolidation cycle | **PASS** — §5.1 amendment + in-transaction digest scrub | — |
 | 5 | p95 latency within target, n ≥ 50 per mode | **PASS 2026-07-11** — simple p50/p95 0.65/1.35 s, memory 0.52/0.72 s (n=50 each, Qwen3.6-27B on peter-sys) | — |
 
+## Why the corpus and sampling gate Phase 3
+
+Recorded so the rationale outlives the conversation that produced it.
+
+**What the corpus is.** Each `facts_user.jsonl` line is a permanent test
+case: the golden runner seeds the fact, embeds it, and fires the probe
+through the real production retrieval path (FTS, vector KNN, RRF,
+filters, dedup, budget), checking the right memory returns. Recall is
+the fraction of your facts recovered when asked the way you actually
+ask. Per design §15.1 it re-runs after every change to extraction,
+retrieval, embeddings, or models — it is the standing regression
+instrument for the product's core property, not a one-time gate check.
+
+**Why real facts when the synthetic corpus already scores 100%.** The
+synthetic set proves the machinery (indexes, fusion, filters). It cannot
+prove the product, because its facts and probes were co-written with
+convenient lexical overlap. The real corpus carries the properties that
+break retrieval in practice: your phrasing, your topic distribution,
+probes written from how recall actually fails ("what do I call my
+sibling", not the fact restated), subjects that collide, facts that
+change. 90% there predicts behavior; 100% on synthetic predicts only
+"not broken". This is also why probes are never model-generated — a
+model-authored paraphrase converts the gate into a self-test.
+
+**Why this gates Phase 3 specifically.** Phase 3 changes what a memory
+error costs. In chat, a missed or stale injection is a wrong answer you
+notice and shrug at. The agent loop consumes the same memory as ground
+truth for action: the core digest and retrieved facts sit in every
+planning context, and plans execute against the filesystem. Confirmation
+gates protect against *unauthorized* actions — not against a confidently
+authorized action premised on a fact memory got wrong. An agent that
+mis-remembers doesn't answer wrong; it does wrong. Gates 1 and 2 are the
+measured evidence that recall is true and injection is clean under real
+use, before the memory layer gets hands.
+
+**The corpus outlives the gate.** Phase 4's sophistication ledger keys
+off it: the reranker's attribution test reads the golden report's
+per-probe results, and any future embedding or memory-framework decision
+is settled A/B against the same facts. Every probe written this week is
+a question the project can ask forever.
+
 ## Permitted now (BUILD_SPEC_PHASE3 §0)
 
 1. **M8–M12 acceptance tests.** Explicitly allowed ahead of the gate.
