@@ -146,7 +146,11 @@ All commands from the repo root, with the harness running for chat:
 
 (`corpus add` appends a fully manual line; `corpus count` shows progress
 toward 50. Harvest drafts the fact from the stored memory and resolves
-the source turn automatically, but never writes a probe for you.)
+the source turn automatically. Probes are user-authored by default;
+since 2026-07-13 they may be assistant-authored at the user's election —
+each line records `probe_author`, and the standing obligation is to skim
+assistant-authored probes and reword any that don't sound like you. The
+gate-1 record must state the authorship mix.)
 
 Recording is automatic; the two human inputs are the corpus lines
 (probes must be honestly yours) and the r/i/s verdicts. Verdict logs and

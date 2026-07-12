@@ -78,6 +78,15 @@ JSONL. The probe is deliberately never generated — a model-authored paraphrase
 recall gate into a self-test — and `golden.*` subject keys are excluded so evaluator seeds can
 never be harvested. Skipped candidates are logged as done and not re-presented.
 
+Amendment 2026-07-13, at the user's election: probe authoring friction was blocking corpus
+growth, so probes MAY be assistant-authored. The integrity mechanism shifts from authorship to
+provenance plus review: every corpus line now carries `probe_author` ("user" when absent, for
+pre-amendment lines), assistant-authored probes are written first-person in the user's voice
+avoiding lexical echo, and the user is expected to skim and reword any probe that does not sound
+like them. When gate 1 is measured, the recall number MUST note the probe-authorship mix — a
+corpus of mostly assistant-authored probes is a weaker instrument, and the gate record says so
+rather than hiding it.
+
 ## Phase 3 pre-gate test infrastructure
 
 `FakeLLM` now supports ordered structured-response queues per schema while retaining the

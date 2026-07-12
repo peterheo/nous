@@ -58,8 +58,16 @@ def record_harvest(path: str | Path, memory_id: str, status: str) -> None:
         )
 
 
-def append_corpus_line(path: str | Path, *, fact: str, source_turn: str, probe: str) -> None:
-    """Append one validated corpus line; loudly reject empty fields."""
+def append_corpus_line(
+    path: str | Path, *, fact: str, source_turn: str, probe: str, probe_author: str = "user"
+) -> None:
+    """Append one validated corpus line; loudly reject empty fields.
+
+    ``probe_author`` records provenance: gate-1 recall over assistant-authored
+    probes is a weaker instrument than over user-authored ones, and the
+    corpus must never hide which is which. The golden loader ignores the
+    extra field.
+    """
     for name, value in (("fact", fact), ("source_turn", source_turn), ("probe", probe)):
         if not value.strip():
             raise ValueError(f"corpus line has an empty {name}")
@@ -68,7 +76,12 @@ def append_corpus_line(path: str | Path, *, fact: str, source_turn: str, probe: 
     with file.open("a", encoding="utf-8") as sink:
         sink.write(
             json.dumps(
-                {"fact": fact.strip(), "source_turn": source_turn.strip(), "probe": probe.strip()},
+                {
+                    "fact": fact.strip(),
+                    "probe": probe.strip(),
+                    "probe_author": probe_author,
+                    "source_turn": source_turn.strip(),
+                },
                 ensure_ascii=False,
                 separators=(",", ":"),
                 sort_keys=True,
