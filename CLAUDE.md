@@ -11,8 +11,11 @@ verified (M1–M7). Phase 3 (bounded agent loop) is specified in
 1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
 2. `BUILD_SPEC_PHASE3.md` — normative for Phase 3 work only; its entry
    gate governs whether any Phase 3 code may be written.
-3. `cognitive_agent_harness_design_v5.md` — rationale and background only.
-4. This file — working conventions.
+3. `BUILD_SPEC_PHASE4.md` — normative for Phase 4 work only; double-gated:
+   its §0 entry gate governs Part I, and each Part II item additionally
+   requires its §7 metric trigger recorded before any code.
+4. `cognitive_agent_harness_design_v5.md` — rationale and background only.
+5. This file — working conventions.
 
 ## Workflow
 - Follow BUILD_SPEC milestones M1→M7 strictly in order. A milestone is done
@@ -41,9 +44,11 @@ verified (M1–M7). Phase 3 (bounded agent loop) is specified in
   record only the pattern name.
 - Structured LLM output only via `response_format json_schema`; never parse
   JSON out of free text.
-- Respect the stop lines in BUILD_SPEC §9 and BUILD_SPEC_PHASE3 §9. Do not
-  build ahead of the spec; Phase 3 items stay forbidden until its entry
-  gate passes.
+- Respect the stop lines in BUILD_SPEC §9, BUILD_SPEC_PHASE3 §9, and
+  BUILD_SPEC_PHASE4 §9. Do not build ahead of the spec; Phase 3 items stay
+  forbidden until its entry gate passes, Phase 4 Part I until its gate
+  passes, and Phase 4 Part II items until their metric triggers are
+  recorded per its §7.1 protocol.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 

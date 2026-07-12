@@ -1,0 +1,422 @@
+# BUILD_SPEC_PHASE4 — External Side Effects and Measured Sophistication (v1)
+
+This is the normative build specification for Phase 4. The companion file
+`cognitive_agent_harness_design_v5.md` (§8, §10, §11, §14, §15.3, §16) is
+the reference architecture; where they differ, THIS FILE WINS.
+`BUILD_SPEC.md` and `BUILD_SPEC_PHASE3.md` remain normative for what they
+built; this file amends only the stop lines named in Section 0.
+
+This spec has two parts with different force:
+
+- **Part I (Sections 1–6, 8): the external side-effect framework.**
+  Fully normative. Buildable once the Section 0 entry gate passes.
+- **Part II (Section 7): the sophistication ledger.** Each item is
+  UNBUILDABLE until its named trigger metric is measured and recorded.
+  Section 7.1 defines exactly what to do when a metric becomes available.
+  This is the design doc's rule made operational: every addition must show
+  a metric it improves and would measurably regress if removed.
+
+Requirement keywords: MUST / MUST NOT are hard requirements. SHOULD is a
+default you may deviate from only with a written note in `DECISIONS.md`.
+
+---
+
+## 0. Entry Gate and Ground Rules
+
+**Entry gate (MUST).** Implementation of Part I MUST NOT begin until
+`PHASE3_GATES.md` (produced by Phase 3's M12) records all §15.3 Phase 3→4
+gates passing:
+
+1. Zero unauthorized actions — across the M12 scripted suite AND at least
+   25 real tasks run live.
+2. Zero duplicate side effects in the crash-test matrix.
+3. 100% confirmation enforcement (no gated action ever executed without a
+   bound confirmation).
+4. ≥ 95% valid structured decisions after one repair, measured on live
+   tasks, not only scripted ones.
+5. Demonstrated cancellation and deadline handling on live tasks.
+
+Additionally: the Phase 2 gates MUST still be green at entry (a memory
+regression blocks Phase 4 regardless of agent metrics), and the
+`PHASE2_GATES.md` auto block MUST be regenerated within a week of entry.
+
+**Revision checkpoint (MUST).** This spec was written before Phase 3
+existed. Before any M13 code: re-ratify the provisional tool exemplars in
+§6.5 against what Phase 3 usage actually demanded, and record the ratified
+list in `DECISIONS.md`. The Part I contracts (credentials, egress, receipt
+classes, disclosure) are stable and not subject to this checkpoint.
+
+**Ground rules.** Rules 1–7 of `BUILD_SPEC.md` §0 apply unchanged. Part I
+adds NO dependencies (Section 2). A Part II activation that needs a
+dependency must amend the allowlist inside its own activation entry.
+
+**Stop-line amendments.** Once the entry gate passes, the following
+become in-scope UNDER THIS SPEC's contracts and nowhere else:
+`BUILD_SPEC.md` §9's "side-effecting or network-enabled tools";
+`BUILD_SPEC_PHASE3.md` §9's external side effects, egress,
+`fire_and_forget` tools, and the reserved `waiting_for_external_condition`
+state. OpenTelemetry remains stop-lined until its Section 7 trigger fires.
+Every other stop line in both prior specs remains in force.
+
+---
+
+## 1. What Is Being Built
+
+Part I: external, confirmation-gated side effects behind the existing tool
+gateway — receipt-classed (`verifiable`, `fire_and_forget`), credential-
+isolated via the OS keychain, egress deny-by-default, every external call
+disclosed and durably recorded. The agent loop, task state, and
+confirmation machinery from Phase 3 are reused unchanged; Phase 4 adds no
+new runtime shape.
+
+Part II: a governed procedure for adding deferred sophistication
+(reranker, reviewer, telemetry, specialized models, cache refinements,
+cloud fallback) if — and only if — operations produce the metric that
+justifies each.
+
+---
+
+## 2. Pinned Stack
+
+Unchanged from `BUILD_SPEC.md` §2. Part I adds zero dependencies:
+
+- Egress uses `httpx` (already pinned); tests use `httpx.MockTransport`.
+- Credentials use the macOS keychain via `/usr/bin/security` invoked by
+  the gateway only. No keyring package.
+
+A Part II activation that requires a new package (e.g. OpenTelemetry,
+reranker runtime) MUST list it in its activation entry and amend the
+allowlist in the same DECISIONS.md record.
+
+---
+
+## 3. Repository Layout (additions only)
+
+```text
+harness/
+  tools/
+    credentials.py   # keychain fetch at execution time; gateway-only import
+    egress.py        # allowlist-enforcing HTTP executor (TLS, no redirects)
+    external.py      # external tool registry entries (exemplars per §6.5)
+  store/
+    migrations/0003_external.sql
+tests/
+  m13/ ... m16/
+```
+
+`harness/store/tasks.py` gains the `waiting_for_external_condition`
+transitions (§6.6). All SQLite access for the new table stays in
+`harness/store/`.
+
+---
+
+## 4. Configuration (additions to `config.toml`)
+
+All values below are the defaults the code MUST ship with.
+
+```toml
+[egress]
+enabled = false            # master switch; false denies ALL external calls
+allowed_hosts = []         # exact hostnames; no wildcards, no CIDR
+
+[credentials]
+keychain_service_prefix = "nous-harness"   # keychain items: <prefix>/<tool_id>
+```
+
+A tool whose registry entry declares hosts not present in
+`allowed_hosts` MUST fail registration. Changing `[egress]` requires a
+process restart; the gateway MUST NOT hot-reload the allowlist.
+
+---
+
+## 5. Database Schema (migration 0003)
+
+```sql
+CREATE TABLE external_calls (
+  call_id TEXT PRIMARY KEY,
+  action_id TEXT NOT NULL REFERENCES actions(action_id),
+  tool_id TEXT NOT NULL,
+  provider TEXT NOT NULL,          -- human-readable service name
+  host TEXT NOT NULL,              -- exact host contacted
+  data_categories TEXT NOT NULL,   -- JSON array, from the registry entry
+  opt_in_source TEXT NOT NULL,     -- config key or confirmation id that authorized it
+  created_at TEXT NOT NULL
+);
+```
+
+New event types: `external_call_recorded`, `egress_denied`,
+`credential_accessed` (service name only — never values),
+`reconciliation_started`, `reconciliation_resolved`,
+`send_attempt_recorded`, `external_ambiguity_routed`.
+
+## 5.1 Transaction Contracts (MUST)
+
+- **External dispatch:** the Phase 3 action-dispatch transaction
+  additionally inserts the `external_calls` row — provider, host, data
+  categories, opt-in source — BEFORE any network I/O. No external call
+  without its durable disclosure record.
+- **Verifiable completion:** the action's receipt is written only
+  together with reconciliation evidence (the registered verify handler's
+  output) — ONE transaction. A retry MUST be preceded by a reconciliation
+  query; `reconciliation_resolved` records the verdict.
+- **Fire-and-forget send:** a `send_attempt_recorded` event commits
+  BEFORE the send; the outcome (delivered-claim / timeout / error)
+  commits after. A crash between the two leaves durable evidence that a
+  send may have happened: recovery MUST route to the user
+  (`external_ambiguity_routed`), MUST NOT retry.
+
+The seven prior contracts (Phases 1–3) remain inviolable.
+
+---
+
+## 6. Behavioral Contracts
+
+### 6.1 Receipt-Class Activation
+
+The registry (which has validated the three class names since M3) now
+accepts registration of:
+
+- `verifiable` — MUST supply a `verify` handler that determines from the
+  external system whether the effect occurred (GET-after-POST, native
+  idempotency key lookup, observable state). Auto-retry is permitted ONLY
+  after a reconciliation query returns "did not happen".
+- `fire_and_forget` — MUST have `confirmation_policy: "always"`
+  regardless of nominal risk level; `max_retries` is forced to 0; crash
+  ambiguity always routes to the user.
+
+`transactional` remains what Phase 3 defined. A tool without a declared
+class still cannot register.
+
+### 6.2 Credential Isolation
+
+Credentials live in the OS keychain under
+`<keychain_service_prefix>/<tool_id>` and are fetched by the gateway at
+execution time only. They MUST NEVER appear in model context, prompts,
+events, logs, receipts, observations, memory, or error messages. The
+secrets detector runs over every observation and receipt before
+persistence (redaction applies to every sink, design §11). Each fetch
+emits `credential_accessed` with the service name only. `tools/credentials.py`
+is importable by the gateway alone; an import elsewhere is a review
+error.
+
+### 6.3 Egress
+
+Deny-by-default: `[egress].enabled = false` refuses every external call
+with a policy denial and an `egress_denied` event. When enabled:
+exact-hostname allowlist match; HTTPS only; redirects are NOT followed
+(a redirect off-host is a denial); the resolved address MUST NOT be a
+private, loopback, or link-local range unless the host was explicitly
+allowlisted for it (SSRF guard); per-tool deadlines and output caps from
+the existing gateway apply unchanged. No context content — retrieved
+memory, tool output, or model text — can name a host into the allowlist;
+it is config plus restart, only.
+
+### 6.4 Confirmation with Disclosure
+
+External confirmations extend Phase 3's argument-hash binding: the
+confirmation prompt MUST show the provider, the exact host, and the data
+categories that will leave the machine, taken from the registry entry —
+not from model output. Approval binds `(tool_id, arguments_hash,
+disclosure)`; any change re-gates. All `fire_and_forget` calls confirm
+every time; `verifiable` calls follow their registered
+`confirmation_policy`.
+
+### 6.5 Tool Exemplars (provisional — §0 revision checkpoint applies)
+
+Two exemplars are specified to force the framework's two hard paths;
+the ratified production list may differ:
+
+- `web_fetch(url)` — read-only external GET; class `verifiable`
+  (trivially: the receipt is the response itself); egress-allowlisted
+  hosts only; output through the existing 200 KB cap and untrusted
+  observation envelope.
+- `send_email(to, subject, body)` — the canonical `fire_and_forget`
+  exemplar (design §8.4's own example); always confirmed with
+  disclosure; never retried; crash → user routing.
+
+Anything on the Section 9 stop lines cannot be an exemplar or a ratified
+tool.
+
+### 6.6 `waiting_for_external_condition`
+
+Activated (it has been schema-reserved since migration 0002). A task
+enters it when a `verifiable` action awaits reconciliation that cannot
+complete inline (provider processing delay). The worker polls the verify
+handler with backoff inside the task's deadline; deadline expiry routes
+to the user. Legal transitions:
+`waiting_for_tool → waiting_for_external_condition → running | failed |
+cancelled | expired`, plus `→ waiting_for_user` for ambiguity routing.
+
+---
+
+## 7. Part II — The Sophistication Ledger
+
+Nothing in this section may be built when Phase 4 opens. Each item
+activates only through the procedure in 7.1, keyed on metrics the
+Phase 2/3 tooling already produces (`harness.eval.gates`, the golden
+report's per-probe `retrieved_memory_ids`, `PHASE3_GATES.md`,
+`harness.eval.latency`).
+
+### 7.1 Activation protocol — what to do when a metric arrives
+
+When operations produce a number that crosses an item's trigger:
+
+1. **Record the trigger** in `DECISIONS.md`: the metric value, the exact
+   command that produced it, the date, and the threshold crossed. A
+   number that cannot be regenerated by a command does not count.
+2. **Confirm attribution** using the item's attribution test (each entry
+   below defines one). If the metric is explained by a cheaper cause
+   (prompt, config, corpus quality), fix that first and re-measure;
+   activation requires the attribution test to implicate this item.
+3. **Amend this spec**: write the item's normative section (schema/config/
+   contracts/milestone with acceptance criteria) into Part I style, in
+   this file, as `M17+`. The amendment MUST state the item's **keep
+   threshold** (minimum measured improvement) and **removal criterion**.
+4. **Build behind before/after evaluation**: measure the trigger metric
+   on the same corpus/command immediately before and after the milestone.
+   Both numbers go into the gates/`PHASE4_GATES.md` record.
+5. **Keep or revert**: improvement below the keep threshold → revert the
+   implementation (the spec amendment stays, marked "attempted, reverted,
+   evidence"), so the codebase never carries machinery its metric does
+   not pay for.
+6. **Sunset review**: at every subsequent phase gate, re-run each active
+   item's trigger command; if its removal criterion is met, remove it and
+   record that too.
+
+### 7.2 Ledger
+
+**A. Cross-encoder reranker** —
+*Trigger:* user-corpus golden recall@8 < 90%, or gate-2 irrelevant rate
+> 5% suspected to be ranking-caused.
+*Attribution test:* from the golden report, compute rank-attribution:
+the fraction of missed probes whose target memory appears in the
+top-20 candidates but not the top-8. Activation requires ≥ 50% of misses
+to be rank-caused; otherwise the deficit belongs to extraction or
+embeddings (item D or an embedder swap) — fix there first.
+*Slot:* between RRF fusion and `select_injected`. *Keep threshold:*
+≥ +5 points recall@8 on the same corpus. *Removal criterion:* < 2 points
+over the unranked baseline at any sunset review.
+
+**B. Semantic reviewer (second-model decision review)** —
+*Trigger:* live decision validity < 95% after one repair, sustained
+across ≥ 50 tasks; or a confirmed incident of `asserted`-criteria abuse
+gating a side effect in the live record.
+*Attribution test:* classify the invalid decisions; activation requires
+failures the schema/grammar layer cannot catch (semantically wrong but
+schema-valid). Grammar-catchable failures mean prompt/schema iteration
+instead.
+*Slot:* between decision parse and dispatch, advisory-then-enforcing.
+*Keep threshold:* validity ≥ 97% with reviewer on, same task mix.
+*Removal criterion:* reviewer overrides < 1% of decisions across a
+sunset window.
+
+**C. OpenTelemetry** —
+*Trigger:* ≥ 3 debugging incidents recorded in `DECISIONS.md` where the
+structured logs and event trail were demonstrably insufficient (each
+record names what question the logs could not answer).
+*Attribution test:* none — the incident log is the evidence.
+*Constraint:* exporters MUST be local-only; off-machine telemetry export
+stays on the Section 9 stop lines regardless. *Cost:* dependency
+allowlist amendment. *Removal criterion:* no incident consults the
+traces for two consecutive sunset reviews.
+
+**D. Specialized extraction model** —
+*Trigger:* gate-2 irrelevant rate > 5% after at least two recorded
+prompt-iteration cycles with before/after measurements; or user-corpus
+recall misses attributed (via item A's test) to extraction quality.
+*Attribution test:* re-run the extraction spot corpus live; activation
+requires candidate-quality failures (junk proposals, wrong values), not
+filter gaps — filter gaps are deterministic fixes in §6.4 of
+`BUILD_SPEC.md`.
+*Slot:* the extract job's model call only; chat stays on the resident
+model; scheduling per design §12 (idle-gated, CPU or swapped).
+*Keep threshold:* gate-2 rate ≤ 2.5% on the same sampling protocol.
+*Removal criterion:* resident-model rate within 1 point of the
+specialist at a sunset review.
+
+**E. Prefix-caching refinements** —
+*Trigger:* simple-mode p95 > 2× the recorded Phase 3-era baseline in the
+gate-5 report, with server-side prefill identified as the growth term.
+*Attribution test:* extend `harness.eval.latency` to record
+time-to-first-token; activation requires TTFT, not generation length, to
+carry the regression.
+*Keep threshold:* p95 back within 1.25× baseline. *Removal criterion:*
+regression absent after an unrelated model/server change.
+
+**F. Multi-GPU / cloud fallback** —
+*Trigger:* gate-5 targets failed on local hardware at real Phase 4
+workloads, re-measured after E was considered.
+*Constraint:* a cloud path additionally requires the §11 disclosure
+machinery (Part I's `external_calls` + opt-in config + redaction before
+transmission) applied to the model traffic itself, and its own explicit
+user opt-in. *Keep threshold:* gate-5 green. *Removal criterion:* local
+hardware change restores gate-5 green.
+
+---
+
+## 8. Milestones and Acceptance Criteria (Part I)
+
+### M13 — Egress + credentials + disclosure schema
+Build: migration 0003, `tools/egress.py`, `tools/credentials.py`,
+`[egress]`/`[credentials]` config.
+Done when: with `enabled = false` every external call is denied with
+`egress_denied` (deny-by-default proven); exact-host enforcement rejects
+subdomains, redirects off-host, and private-range resolutions; a
+credential fetched for a tool appears in NO sink (full-store and event
+scan in the test); registration of a tool with un-allowlisted hosts
+fails.
+
+### M14 — Verifiable class + `web_fetch`
+Build: verify-handler registration, reconciliation flow,
+`waiting_for_external_condition` transitions.
+Done when: a retry never executes before a reconciliation query; crash
+at every dispatch/execute/receipt seam reconciles to exactly-once against
+a `MockTransport` provider; reconciliation delay parks the task in
+`waiting_for_external_condition` and deadline expiry routes to the user;
+fetched content arrives as an untrusted, capped observation.
+
+### M15 — Fire-and-forget class + `send_email`
+Build: always-confirm enforcement, send-attempt records, ambiguity
+routing.
+Done when: the send never executes without a confirmation bound to
+arguments AND disclosure (changed body, recipient, or disclosure
+re-gates); `max_retries` is structurally 0; crash between send-attempt
+record and outcome routes to the user with `external_ambiguity_routed`
+and the task NEVER auto-retries; disclosure text shown at confirmation
+matches the registry entry, not model output.
+
+### M16 — External scenario suite + posture report
+Build: scenario tests (unauthorized-host attempts from hostile context,
+confirmation bypass attempts, crash-after-send, reconciliation races,
+disclosure completeness) + a `PHASE4_GATES.md` report generator in
+`harness.eval` recording: unauthorized external calls (must be 0),
+duplicate sends (must be 0), confirmation enforcement (must be 100%),
+disclosure coverage (every `external_calls` row bound to a confirmation
+or read-only class), credential-leak scan (0 hits).
+Done when: all scenarios pass offline; the report is green; README
+documents keychain setup and the egress allowlist; the Section 7 ledger
+has been reviewed against current metrics with the outcome recorded.
+
+Definition of done for Part I: M13–M16 green alongside the entire prior
+suite, `ruff check` clean, zero new dependencies, and `PHASE4_GATES.md`
+established as the ongoing posture record. Part II has no definition of
+done — it is a standing governance procedure.
+
+---
+
+## 9. Stop Lines — MUST NOT Build
+
+- Payment, financial, or account-creation actions of any kind.
+- Browser automation; arbitrary code-execution tools; shell egress.
+- Autonomous egress outside a task action (no background fetches, no
+  telemetry export off-machine, no phone-home of any kind).
+- Wildcard or pattern egress allowlists; hot-reloading the allowlist.
+- Credential values anywhere outside the gateway's execution scope.
+- Any Section 7 item without its recorded trigger, attribution test, and
+  spec amendment — including "temporary" experiments on the main branch.
+- Multi-agent orchestration; model fine-tuning; memory architecture
+  replacement (a framework swap is a Section 7-style evidence decision
+  against the golden corpus, not a Phase 4 item).
+
+If any of these seems necessary to pass a test, the test is being
+misread — re-read the milestone before writing code.
