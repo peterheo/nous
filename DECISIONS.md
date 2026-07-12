@@ -1,5 +1,18 @@
 # Decisions
 
+## Extraction output budget (2026-07-12)
+
+Found in first real usage: `chat_structured` sized every structured call with
+`max_output_tokens_control = 300`, a budget meant for one small control/decision object. A
+fact-dense turn (a get-to-know-me message yielding seven candidates) produced more than 300
+tokens of grammar-constrained JSON, llama.cpp truncated mid-document, both attempts failed
+parsing, and the extract job died — silently losing every fact in the turn. `chat_structured`
+now accepts an optional `max_output_tokens`; extraction passes `EXTRACTION_MAX_OUTPUT_TOKENS`
+(900, sized for ~15 candidates) while control calls keep the tight 300 default, which remains
+right for the Phase 3 decision schema. The dead turn was re-extracted successfully after the
+fix (7 facts recovered); the dead job row stays as the historical record. No config change:
+the constant lives beside the schema it serves.
+
 ## Gate-measurement tooling (2026-07-11)
 
 `turn_committed` events now carry an optional `injected_memory_ids` list (rank order, IDs only —

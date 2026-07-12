@@ -20,7 +20,12 @@ class LLMProvider(Protocol):
     async def chat(self, messages: list[Message]) -> str: ...
 
     async def chat_structured(
-        self, messages: list[Message], *, schema_name: str, schema: dict[str, Any]
+        self,
+        messages: list[Message],
+        *,
+        schema_name: str,
+        schema: dict[str, Any],
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]: ...
 
     async def embed(self, text: str) -> list[float]: ...
@@ -45,12 +50,20 @@ class LLMClient:
         return data["choices"][0]["message"]["content"]
 
     async def chat_structured(
-        self, messages: list[Message], *, schema_name: str, schema: dict[str, Any]
+        self,
+        messages: list[Message],
+        *,
+        schema_name: str,
+        schema: dict[str, Any],
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
         payload = {
             "model": self._llm.model,
             "messages": messages,
-            "max_tokens": self._llm.max_output_tokens_control,
+            # The control default is sized for one small decision object;
+            # list-producing schemas (extraction) pass their own budget so
+            # truncation cannot corrupt the constrained JSON mid-document.
+            "max_tokens": max_output_tokens or self._llm.max_output_tokens_control,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "schema": schema, "strict": True},

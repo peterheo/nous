@@ -24,6 +24,7 @@ class FakeLLM:
         self._scripted_schema_names: set[str] = set()
         self.chat_calls: list[list[Message]] = []
         self.structured_calls: list[tuple[str, list[Message]]] = []
+        self.structured_max_tokens: list[int | None] = []
         self.embed_calls: list[str] = []
 
     def add_chat(self, last_message_substring: str, response: str) -> None:
@@ -66,9 +67,15 @@ class FakeLLM:
         raise AssertionError(f"no canned chat response matches last message: {last!r}")
 
     async def chat_structured(
-        self, messages: list[Message], *, schema_name: str, schema: dict[str, Any]
+        self,
+        messages: list[Message],
+        *,
+        schema_name: str,
+        schema: dict[str, Any],
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
         self.structured_calls.append((schema_name, [dict(m) for m in messages]))
+        self.structured_max_tokens.append(max_output_tokens)
         if schema_name in self._scripted_schema_names:
             sequence = self._structured_sequences[schema_name]
             if not sequence:

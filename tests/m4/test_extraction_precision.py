@@ -8,6 +8,7 @@ from harness.ids import new_id
 from harness.llm.fake import FakeLLM
 from harness.memory.extraction import (
     EXTRACTION_GUIDANCE,
+    EXTRACTION_MAX_OUTPUT_TOKENS,
     EXTRACTION_PROMPT,
     EXTRACTION_SCHEMA_NAME,
     extract_turn,
@@ -171,3 +172,6 @@ async def test_declarative_fact_still_extracts_and_prompt_carries_guidance(datab
     system_prompt = fake.structured_calls[0][1][0]["content"]
     assert system_prompt.startswith(EXTRACTION_PROMPT)
     assert EXTRACTION_GUIDANCE in system_prompt
+    # Extraction must request its own output budget: the 300-token control
+    # default truncates fact-dense turns mid-JSON (observed live).
+    assert fake.structured_max_tokens == [EXTRACTION_MAX_OUTPUT_TOKENS]

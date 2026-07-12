@@ -13,6 +13,10 @@ from harness.store import events, memories, sessions
 from harness.store.db import Database, transaction
 
 EXTRACTION_SCHEMA_NAME = "memory_extraction"
+# Extraction emits a LIST of memories; the 300-token control default
+# truncates fact-dense turns mid-JSON (observed live: dead extract job on a
+# multi-fact turn). Sized for ~15 candidates. See DECISIONS.md 2026-07-12.
+EXTRACTION_MAX_OUTPUT_TOKENS = 900
 EXTRACTION_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -213,6 +217,7 @@ async def extract_turn(
         messages,
         schema_name=EXTRACTION_SCHEMA_NAME,
         schema=EXTRACTION_SCHEMA,
+        max_output_tokens=EXTRACTION_MAX_OUTPUT_TOKENS,
     )
     raw_candidates = response.get("memories", [])
     if not isinstance(raw_candidates, list):
