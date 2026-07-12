@@ -1,5 +1,32 @@
 # Decisions
 
+## Embedder migration and the fusion fix (2026-07-12)
+
+The gate-2 escalation replaced nomic-embed-text-v1.5 with Qwen3-Embedding-0.6B f16 (1024-dim,
+`--pooling last` on the server — the first deployment ran mean pooling, caught by a behavioral
+test: appending one word left the vector at 0.989 cosine, the mean-pooling signature; correct
+last-token pooling turned an 0.036 related/unrelated gap into 0.30). Query instruction chosen by
+A/B against the 89 labeled injection judgments: the domain instruction ("Given a question about
+the user, retrieve the stored personal fact that answers it") beat the canonical web-search
+instruction on relevant-pair scores and threshold behavior; documents take no prefix per the
+model's convention. `config.toml` carries dimension 1024 and the new prefixes; the CODE defaults
+remain the §4 spec values, and the M1 config test now distinguishes code defaults (binding) from
+deployed config (deployment state). `harness.cli.reembed` + `db.rebuild_vector` make the
+documented swap procedure repeatable; 34 memories re-embedded.
+
+The migration exposed a second, independent defect: `_fts_query` OR-joined every token including
+function words, so queries like "what is my job" lexically matched nearly every memory ("my",
+"is"), and RRF handed those junk matches enough rank credit to bury the vector ordering —
+measured directly as fused top-1 2/8 versus vector-only 8/8 on the paraphrase suite. The FTS
+query now drops tokens under 3 chars and a fixed stopword set; an all-stopword query simply has
+no lexical arm. After both fixes: fused paraphrase 8/8 top-1, live golden 50/50. The historical
+2/8 ordering weakness recorded under gate 1 was these two defects stacked, not embedding quality
+alone.
+
+A relevance floor (§6.3 amendment) remains deliberately deferred: the old labels' 3 relevant
+pairs are a thin, biased sample from the broken embedder's injections. Gate-2 judgments recorded
+from this date forward form the fresh window; the floor threshold will be derived from those.
+
 ## Deterministic structured decoding (2026-07-12)
 
 Found in first real usage: `chat_structured` sent no `temperature`, so structured calls ran at

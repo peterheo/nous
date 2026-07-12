@@ -69,6 +69,20 @@ decision rests on the combined evidence, not this sample alone.
 The cumulative tally is permanently weighted by this era; post-migration
 measurement uses a dated window, recorded here when it starts.
 
+**Migration executed 2026-07-12.** Qwen3-Embedding-0.6B f16, 1024-dim,
+last pooling (first deployment ran mean pooling — caught behaviorally and
+corrected), domain instruction prefix chosen by A/B against the 89
+labels; 34 memories re-embedded via the new `harness.cli.reembed`. The
+migration also exposed that `_fts_query`'s stopword flood was
+independently corrupting fusion (fused top-1 2/8 vs vector-only 8/8);
+fixed with token filtering. Post-fix verification: paraphrase suite
+**8/8 top-1, 8/8 recall@8** (was 2/8 top-1 across both embedders), live
+golden **50/50**. The relevance floor stays deferred until a fresh
+judgment window on the new stack accumulates (~40+ verdicts from
+2026-07-12 onward); the old 3-relevant-pair sample is too thin and too
+biased to set a threshold. **Gate-2 verdicts recorded from 2026-07-12
+constitute the measurement window.**
+
 **Follow-up 2026-07-11:** §6.4 gained three deterministic filters (steps
 0/1a/1b): smalltalk turns skip extraction entirely, interrogative source
 sentences are rejected, and values sharing no contentful token with their

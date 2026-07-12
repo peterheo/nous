@@ -18,6 +18,89 @@ _SOURCE_TRUST = {
 }
 _ALLOWED_SENSITIVITY = {"public", "personal"}
 _QUERY_TOKEN = re.compile(r"\w+", re.UNICODE)
+# Function words never carry retrieval signal, but OR-joined they lexically
+# match nearly every stored memory ("my", "is", ...), and RRF then hands
+# those junk matches enough rank credit to bury the vector ordering
+# (measured 2026-07-12: fused top-1 2/8 vs vector-only 8/8 on the
+# paraphrase suite). Tokens under 3 chars are dropped by length; this set
+# covers the longer ones.
+_QUERY_STOPWORDS = {
+    "about",
+    "again",
+    "all",
+    "and",
+    "any",
+    "are",
+    "been",
+    "being",
+    "both",
+    "but",
+    "can",
+    "could",
+    "did",
+    "does",
+    "each",
+    "for",
+    "from",
+    "had",
+    "has",
+    "have",
+    "her",
+    "here",
+    "hers",
+    "him",
+    "his",
+    "how",
+    "into",
+    "just",
+    "may",
+    "might",
+    "mine",
+    "more",
+    "most",
+    "must",
+    "nor",
+    "not",
+    "once",
+    "only",
+    "our",
+    "ours",
+    "over",
+    "own",
+    "same",
+    "shall",
+    "she",
+    "should",
+    "some",
+    "such",
+    "than",
+    "that",
+    "the",
+    "their",
+    "them",
+    "then",
+    "there",
+    "they",
+    "this",
+    "too",
+    "under",
+    "very",
+    "was",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "whom",
+    "why",
+    "will",
+    "with",
+    "would",
+    "you",
+    "your",
+    "yours",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +169,13 @@ def select_injected(
 
 
 def _fts_query(query: str) -> str:
-    tokens = list(dict.fromkeys(_QUERY_TOKEN.findall(query)))
+    tokens = [
+        token
+        for token in dict.fromkeys(_QUERY_TOKEN.findall(query))
+        if len(token) >= 3 and token.lower() not in _QUERY_STOPWORDS
+    ]
+    # All-stopword queries produce no lexical arm at all; the vector arm
+    # still runs, and an empty ranking is harmless in fusion.
     return " OR ".join(f'"{token}"' for token in tokens)
 
 

@@ -207,3 +207,16 @@ def test_gates_block_marks_passing_measurements():
     assert "Gate 2 (PASS)" in block
     assert "Gate 3 (OPEN): 1 secret-pattern hits" in block
     assert "Gate 5 (PASS)" in block
+
+
+def test_rebuild_vector_replaces_dimension_and_old_rows(database):
+    memory = _write_memory(database, "profile.city", "Lives in Lisbon")
+    assert memories.write_embedding(database, memory.memory_id, [0.0] * 8, dimension=8)
+
+    db.rebuild_vector(database, 4)
+
+    assert not memories.has_embedding(database, memory.memory_id)
+    db.initialize_vector(database, 4)  # validates: new dimension in place
+    with pytest.raises(ValueError, match="does not match"):
+        db.initialize_vector(database, 8)
+    assert memories.write_embedding(database, memory.memory_id, [0.0] * 4, dimension=4)

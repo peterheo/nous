@@ -77,3 +77,12 @@ def test_worker_embed_job_prefixes_documents_and_chat_prefixes_queries(database)
     assert all(
         call.startswith(("search_query: ", "search_document: ")) for call in fake.embed_calls
     )
+
+
+def test_fts_query_drops_stopwords_and_short_tokens():
+    from harness.memory.retrieval import _fts_query
+
+    assert _fts_query("what is my job") == '"job"'
+    assert _fts_query("Which city do I live in?") == '"city" OR "live"'
+    assert _fts_query("what is my") == ""
+    assert _fts_query("jasmine tea preference") == '"jasmine" OR "tea" OR "preference"'

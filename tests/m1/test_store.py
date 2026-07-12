@@ -135,8 +135,15 @@ def test_migration_is_idempotent_and_config_defaults_ship(database):
     assert [row[0] for row in versions] == [1]
     assert journal_mode == "wal"
     assert foreign_keys == 1
-    assert settings.embeddings.dimension == 768
-    assert settings.context.total_budget == 24000
+    # §4's "defaults the code MUST ship with" binds the CODE defaults; the
+    # deployed config.toml is deployment state and may legitimately differ
+    # (e.g. the 2026-07-12 embedder migration set dimension = 1024 there).
+    from harness.config import EmbeddingSettings, Settings
+
+    assert EmbeddingSettings().dimension == 768
+    assert Settings().context.total_budget == 24000
+    assert settings.context.total_budget == 24000  # deployed value, still default
+    assert settings.embeddings.dimension > 0  # deployed config parses and validates
     assert estimate_tokens("") == 1
     assert estimate_tokens("12345678") == 2
 

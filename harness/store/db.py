@@ -88,6 +88,17 @@ def initialize_vector(database: Database, dimension: int) -> None:
             )
 
 
+def rebuild_vector(database: Database, dimension: int) -> None:
+    """Drop and recreate the vector index for a new embedding dimension.
+
+    Vectors are derived state: after an embedding-model change, drop the
+    index and re-embed every current memory (see ``harness.cli.reembed``).
+    """
+    with transaction(database) as connection:
+        connection.execute("DROP TABLE IF EXISTS memories_vec")
+    initialize_vector(database, dimension)
+
+
 def initialize(database: Database, *, vector_dimension: int = 768) -> None:
     """Apply every numbered migration exactly once, in filename order."""
     for migration in sorted(_MIGRATIONS.glob("*.sql")):
