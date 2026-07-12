@@ -61,12 +61,13 @@ accumulation. Step 2 completed the same day (numbers in the table and in
   deterministic filters kill the known junk patterns; a 27B may fail in
   new ways worth eyeballing before corpus accumulation starts).
 
-### Step 2 — Gate 5: latency (one session, after step 1)
+### Step 2 — Gate 5: latency — **DONE 2026-07-11**
 
-Scripted replay against the live stack: ≥ 50 simple-assistant turns and
-≥ 50 memory-augmented turns (seed enough memories that retrieval actually
-injects). Record p50/p95 per mode in `PHASE2_GATES.md`. Targets: ≤ 6/12 s
-simple, ≤ 15/30 s memory-augmented.
+Measured at n = 50 per mode on the peter-sys stack: simple p50/p95
+0.65/1.35 s, memory-augmented 0.52/0.72 s, all augmented answers grounded
+in seeded memories. Numbers in `PHASE2_GATES.md` (narrative and auto
+block). Re-measure with `python -m harness.eval.latency` if the models
+change or contexts grow toward the full budgets.
 
 ### Step 3 — Gates 1 and 2: real usage (1–2 weeks, in parallel with tests)
 
@@ -88,6 +89,24 @@ simple, ≤ 15/30 s memory-augmented.
   judged injections.
 - Delete and pin things as you naturally would — this exercises gate 3
   and 4 behavior under the new model as a side effect.
+
+### Daily workflow (recording the metrics)
+
+All commands from the repo root, with the harness running for chat:
+
+```bash
+.venv/bin/python -m harness.cli.chat          # use it normally
+# when you state a durable fact, append to tests/golden/facts_user.jsonl:
+#   {"fact": "...", "source_turn": "...", "probe": "natural paraphrase"}
+.venv/bin/python -m harness.eval.review       # evenings: r/i/s per injection
+.venv/bin/python -m harness.eval.gates        # refresh the PHASE2_GATES auto block
+.venv/bin/python -m harness.eval.gates --live # once the corpus exists: + fresh recall
+```
+
+Recording is automatic; the two human inputs are the corpus lines
+(probes must be honestly yours) and the r/i/s verdicts. Verdict logs and
+reports live under `data/` (gitignored); the summarized numbers land in
+the auto block. Five PASSes in that block = the entry gate is satisfied.
 
 ### Step 4 — Close
 
