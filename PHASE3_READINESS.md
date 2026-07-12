@@ -77,11 +77,15 @@ simple, ≤ 15/30 s memory-augmented.
   echo). Keep it out of the synthetic file so the two scores stay
   distinguishable. Gate 1 runs the golden evaluator against this file on
   the live stack once it holds ≥ 50 facts.
-- **Sampling:** at the end of each day, review that day's retrieval-on
-  turns (the events log has every injected memory ID per trace). Judge
-  each injected memory relevant / irrelevant / stale; keep a running
-  tally in `PHASE2_GATES.md`. Gate 2 needs ≥ 5% headroom over a sample
-  of at least ~40 injections to mean anything.
+- **Sampling (tooling landed 2026-07-11):** at the end of each day run
+  `python -m harness.eval.review` — it walks that day's injected
+  memories (recorded on `turn_committed` events) and takes r/i/s
+  keystrokes; verdicts append to `data/injection_judgments.jsonl`. Then
+  `python -m harness.eval.gates` refreshes the auto block in
+  `PHASE2_GATES.md` (add `--live` to also re-run the golden evaluation
+  once the corpus exists; `python -m harness.eval.latency` re-measures
+  gate 5). Gate 2 needs the irrelevant rate ≤ 5% over at least ~40
+  judged injections.
 - Delete and pin things as you naturally would — this exercises gate 3
   and 4 behavior under the new model as a side effect.
 

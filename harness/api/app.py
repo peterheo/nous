@@ -446,6 +446,7 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
                 user_content=request.message,
                 assistant_content=reply,
                 trace_id=trace_id,
+                injected_memory_ids=[item.source_id for item in retrieved],
             )
         except Exception:  # §6.1: any storage failure → 500 + trace_id, nothing partial
             return JSONResponse(

@@ -113,6 +113,20 @@ def search_current(database: Database, query: str | None = None) -> list[Memory]
     return [_from_row(row) for row in rows]
 
 
+def scan_text_fields(database: Database) -> list[tuple[str, str, str, str]]:
+    """Every row's (memory_id, value, source_span, subject_key), including
+    superseded and tombstoned rows — for the zero-secrets gate sweep."""
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT memory_id, value, source_span, subject_key FROM memories "
+            "ORDER BY created_at, memory_id"
+        ).fetchall()
+    return [
+        (row["memory_id"], row["value"], row["source_span"] or "", row["subject_key"])
+        for row in rows
+    ]
+
+
 def search_fts(database: Database, query: str) -> list[str]:
     with closing(database.connect()) as connection:
         rows = connection.execute(

@@ -207,6 +207,7 @@ def _commit_turn_once(
     assistant_content: str,
     trace_id: str,
     after_turn_inserts: InjectionHook | None,
+    injected_memory_ids: list[str] | None,
 ) -> TurnCommit:
     now = utc_now()
     user_turn_id = new_id("turn")
@@ -251,15 +252,20 @@ def _commit_turn_once(
         if updated.rowcount != 1:
             raise VersionConflict(session_id)
 
+        payload: dict[str, Any] = {
+            "assistant_turn_id": assistant_turn_id,
+            "user_turn_id": user_turn_id,
+        }
+        if injected_memory_ids:
+            # IDs only, in injection rank order — the gate-2 review tooling
+            # reads these; memory content never enters the event log here.
+            payload["injected_memory_ids"] = list(injected_memory_ids)
         event = events.append(
             connection,
             trace_id=trace_id,
             session_id=session_id,
             event_type="turn_committed",
-            payload={
-                "assistant_turn_id": assistant_turn_id,
-                "user_turn_id": user_turn_id,
-            },
+            payload=payload,
         )
         job_id = jobs.enqueue_in_transaction(
             connection,
@@ -296,6 +302,7 @@ def commit_turn(
     assistant_content: str,
     trace_id: str,
     after_turn_inserts: InjectionHook | None = None,
+    injected_memory_ids: list[str] | None = None,
 ) -> TurnCommit:
     """Commit a turn pair and its derived state atomically, retrying one conflict."""
     version = expected_version
@@ -309,6 +316,7 @@ def commit_turn(
                 assistant_content=assistant_content,
                 trace_id=trace_id,
                 after_turn_inserts=after_turn_inserts,
+                injected_memory_ids=injected_memory_ids,
             )
         except VersionConflict:
             if attempt == 1:

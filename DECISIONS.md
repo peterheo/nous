@@ -1,5 +1,23 @@
 # Decisions
 
+## Gate-measurement tooling (2026-07-11)
+
+`turn_committed` events now carry an optional `injected_memory_ids` list (rank order, IDs only —
+never content) when retrieval injected memories into that turn; the key is absent otherwise. This
+is the recording the gate-2 review requires: without it, nothing durable said which memories a
+turn actually received. The set recorded is post-selection; in the rare budget-margin case the
+assembler may drop an admitted memory after recording, slightly overcounting. The list rides in
+the existing turn-commit transaction, so the §5.1 contract is unchanged in shape.
+
+Measurement tooling lives in `harness.eval` beside the golden evaluator: `review` (interactive
+gate-2 verdicts appended to a JSONL log; judgments stay human), `latency` (gate-5 replay through
+the API; memory-mode messages are the user corpus's probe fields so they hit real stored facts),
+and `gates` (aggregates corpus size, golden report, verdict tally, a full-store secrets sweep via
+a new `memories.scan_text_fields`, and the latency report into an idempotent marker-delimited
+block appended to `PHASE2_GATES.md`; `--live` re-runs the golden evaluation first). Verdict logs
+and reports default under `data/`, which is gitignored — measurement artifacts and personal
+verdicts stay out of history; the gates file records the summarized numbers.
+
 ## Phase 3 pre-gate test infrastructure
 
 `FakeLLM` now supports ordered structured-response queues per schema while retaining the
