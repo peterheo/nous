@@ -1,5 +1,18 @@
 # Decisions
 
+## Deterministic structured decoding (2026-07-12)
+
+Found in first real usage: `chat_structured` sent no `temperature`, so structured calls ran at
+the server's sampling default (~0.8) and extraction was stochastic — the same fact-bearing turn
+wrote memories on one run and nothing on another (reproduced live), and repeated runs keyed the
+same fact under drifting subject keys (`schedule.busy_evenings` vs `schedule.busy_nights`),
+which per-subject dedup and supersession cannot connect. Structured calls now decode greedily
+(`temperature: 0`): extraction, and later the Phase 3 plan/decision calls, are judgments whose
+outcome should be a function of the input. Plain chat deliberately keeps the server default —
+conversation may be creative; judgment may not. A deterministic re-extraction sweep over all
+committed turns recovered facts the stochastic passes had missed; pre-existing key-drift twins
+are left to normal user review/deletion rather than automated merging.
+
 ## Extraction output budget (2026-07-12)
 
 Found in first real usage: `chat_structured` sized every structured call with

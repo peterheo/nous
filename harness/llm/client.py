@@ -60,6 +60,13 @@ class LLMClient:
         payload = {
             "model": self._llm.model,
             "messages": messages,
+            # Structured calls are decisions, not prose: greedy decoding so
+            # the same turn always yields the same candidates. Left unset,
+            # the server default (~0.8) made extraction stochastic — the
+            # same fact-bearing turn stored facts on one run and nothing on
+            # the next (observed live 2026-07-12). Plain chat keeps the
+            # server default; conversation may be creative, judgment not.
+            "temperature": 0,
             # The control default is sized for one small decision object;
             # list-producing schemas (extraction) pass their own budget so
             # truncation cannot corrupt the constrained JSON mid-document.
