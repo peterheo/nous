@@ -1,5 +1,20 @@
 # Decisions
 
+## Conditional tool clause in the system prompt (2026-07-13)
+
+Live sessions showed the model answering action requests ("set a reminder",
+"find a restaurant") with simulated tool-call scaffolding — fake
+`Action: create_calendar_event` blocks in plain text that nothing parses or
+executes. Cause: the §6.2 prompt said "If you need a tool, request it as a
+structured action" unconditionally, but tools are only offered on turns that
+mention files or paths, so on every other turn the instruction dangled and
+the model role-played it. §6.2 is amended: the base prompt drops the tool
+sentence, and exactly one clause is appended per turn — the structured-action
+instruction when tools are offered, or "No tools are available this turn...
+say that plainly; never describe or simulate performing an action" when not.
+Reminders/scheduling arrive with Phase 3 tasks and external search with
+Phase 4; until then the honest answer is a refusal, not theater.
+
 ## Context blocks were invisible to the model: template-safe assembly (2026-07-13)
 
 Found from one live symptom: the user's birthday was retrieved, admitted by

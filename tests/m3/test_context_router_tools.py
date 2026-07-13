@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from harness.api.app import CONTROL_SCHEMA_NAME, SYSTEM_PROMPT, create_app
+from harness.api.app import (
+    CONTROL_SCHEMA_NAME,
+    NO_TOOLS_CLAUSE,
+    SYSTEM_PROMPT,
+    TOOLS_OFFERED_CLAUSE,
+    create_app,
+)
 from harness.config import ContextSettings, Settings, WorkspaceSettings
 from harness.context.assemble import ContextItem, assemble
 from harness.llm.fake import FakeLLM
@@ -173,6 +179,34 @@ def test_router_is_rules_only_and_offers_tools_only_for_file_requests():
 
     search_request = decide("Search files for release_date", None)
     assert search_request.candidate_tools == ["search_files"]
+
+
+def test_tool_clause_matches_the_offer(database, tmp_path):
+    # With no offered tools the prompt must demand a plain refusal instead of
+    # the structured-action instruction — the unconditional wording made the
+    # model emit fake "Action:" blocks for capabilities that do not exist.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "note.txt").write_text("content", encoding="utf-8")
+    settings = Settings(workspace=WorkspaceSettings(root=workspace))
+    fake = FakeLLM()
+    fake.add_chat("Please set a reminder for tomorrow", "I cannot set reminders yet.")
+    fake.add_structured(CONTROL_SCHEMA_NAME, {"action": "respond", "response": "done"})
+    client = TestClient(create_app(settings=settings, database=database, llm=fake))
+
+    no_tools = client.post(
+        "/chat", json={"session_id": None, "message": "Please set a reminder for tomorrow"}
+    )
+    offered = client.post("/chat", json={"session_id": None, "message": "Read note.txt for me"})
+
+    assert no_tools.status_code == 200
+    plain_prompt = fake.chat_calls[0][0]["content"]
+    assert plain_prompt == f"{SYSTEM_PROMPT}\n{NO_TOOLS_CLAUSE}"
+
+    assert offered.status_code == 200
+    control_prompt = fake.structured_calls[0][1][0]["content"]
+    assert TOOLS_OFFERED_CLAUSE in control_prompt
+    assert NO_TOOLS_CLAUSE not in control_prompt
 
 
 @pytest.mark.asyncio
