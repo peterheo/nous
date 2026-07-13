@@ -52,6 +52,8 @@ class MemorySettings(_Config):
     retrieval_k_vector: int = Field(default=20, gt=0)
     rrf_k: int = Field(default=60, gt=0)
     max_injected: int = Field(default=8, ge=0)
+    max_vector_distance: float | None = Field(default=None, gt=0)
+    relevance_judge_enabled: bool = False
 
 
 class JobSettings(_Config):

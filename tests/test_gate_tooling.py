@@ -18,7 +18,8 @@ from harness.eval.gates import (
     splice,
 )
 from harness.eval.latency import summarize
-from harness.eval.review import load_judged_pairs, pending_reviews, tally
+from harness.eval.relevance import LabeledDistance, recommend_threshold
+from harness.eval.review import load_judged_pairs, load_window, pending_reviews, tally
 from harness.ids import new_id
 from harness.llm.fake import FakeLLM
 from harness.memory import retrieval
@@ -132,6 +133,52 @@ def test_judgment_tally_and_pair_loading(tmp_path):
     assert result["judged"] == 3
     assert result["irrelevant_rate"] == pytest.approx(1 / 3)
     assert tally(tmp_path / "missing.jsonl")["judged"] == 0
+
+
+def test_judgment_window_filters_old_verdicts_and_events(database, tmp_path):
+    path = tmp_path / "judgments.jsonl"
+    path.write_text(
+        "\n".join(
+            json.dumps(line)
+            for line in [
+                {
+                    "event_id": "evt_old",
+                    "memory_id": "mem_old",
+                    "judged_at": "2026-07-12T00:00:00Z",
+                    "verdict": "irrelevant",
+                },
+                {
+                    "event_id": "evt_new",
+                    "memory_id": "mem_new",
+                    "judged_at": "2026-07-13T00:00:01Z",
+                    "verdict": "relevant",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    window = tmp_path / "window.json"
+    window.write_text('{"started_at":"2026-07-13T00:00:00Z"}\n', encoding="utf-8")
+
+    assert load_window(window) == "2026-07-13T00:00:00Z"
+    assert tally(path, since=load_window(window))["judged"] == 1
+
+
+def test_relevance_threshold_requires_labeled_separation():
+    separated = recommend_threshold(
+        [
+            LabeledDistance(0.2, "relevant"),
+            LabeledDistance(0.3, "relevant"),
+            LabeledDistance(0.9, "irrelevant"),
+        ]
+    )
+    assert separated is not None
+    assert separated["threshold"] == 0.3
+    assert (
+        recommend_threshold([LabeledDistance(0.1, "irrelevant"), LabeledDistance(0.2, "relevant")])
+        is None
+    )
 
 
 def test_latency_summary_percentiles():

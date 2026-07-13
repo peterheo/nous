@@ -1,5 +1,18 @@
 # Progress
 
+## Post-M7 — Gate-2 relevance admission (2026-07-13)
+
+Calibrated raw vector distance against all 225 labeled injections and rejected
+an absolute threshold after relevant/irrelevant ranges overlapped completely.
+Added an optional distance floor plus deployed schema-constrained binary
+admission using the resident generation model, disabled retrieval for pure
+assertions without suppressing their extraction, and added timestamped Gate-2
+review windows that preserve historical verdicts. Corrected duplicate-fact
+golden scoring and eight fact/probe mismatches with explicit assistant
+provenance. Live recall passes 50/54 (92.6%); isolated n=50-per-mode latency
+passes at p95 3.22 s simple and 6.18 s memory. The new Gate-2 judgment window
+is open and needs at least 40 real post-fix verdicts.
+
 ## Post-M7 — Phase 2 gate iteration (2026-07-11)
 
 Closed the deletion-vs-review tension found in live validation by amending the §5.1 deletion

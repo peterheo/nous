@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 
@@ -102,6 +103,71 @@ _QUERY_STOPWORDS = {
     "yours",
 }
 
+RELEVANCE_SCHEMA_NAME = "memory_relevance"
+
+
+def _relevance_schema(memory_ids: list[str]) -> dict[str, object]:
+    return {
+        "type": "object",
+        "properties": {
+            "relevant_memory_ids": {
+                "type": "array",
+                "items": {"type": "string", "enum": memory_ids},
+                "uniqueItems": True,
+            }
+        },
+        "required": ["relevant_memory_ids"],
+        "additionalProperties": False,
+    }
+
+
+async def judge_relevance(
+    llm: LLMProvider, *, queries: list[str], candidates: list[ScoredMemory]
+) -> list[ScoredMemory]:
+    """Use the resident model as a binary admission gate; preserve fused order."""
+    if not candidates:
+        return []
+    memory_ids = [item.memory.memory_id for item in candidates]
+    payload = {
+        "queries": queries,
+        "candidates": [
+            {
+                "memory_id": item.memory.memory_id,
+                "subject_key": item.memory.subject_key,
+                "value": item.memory.value,
+            }
+            for item in candidates
+        ],
+    }
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Select memories for the user's current request. For a personal recall question "
+                "(who/what/where/when/why/how about me, my people, preferences, history, or "
+                "plans), include every candidate that plausibly supplies the requested answer; "
+                "terse values such as 'Capital One', 'wife', or 'good food' are valid answers, "
+                "and recall should favor inclusion when uncertain. For advice, recommendations, "
+                "or general questions, include only facts that materially constrain or "
+                "personalize the answer, not facts merely about the same person or broad topic. "
+                "If the user only states or corrects facts without asking for help, select "
+                "nothing. Examples: 'Where do I work?' selects 'Capital One'; 'Why did I build "
+                "you?' selects 'to help manage my life'; 'Where should I travel from Falls "
+                "Church?' selects 'Lives in Falls Church' but not 'Wife is named Sarah'; 'I work "
+                "at Capital One' selects nothing. An empty list is correct when no memory is "
+                "needed. Return only the required JSON object."
+            ),
+        },
+        {"role": "user", "content": json.dumps(payload, separators=(",", ":"))},
+    ]
+    result = await llm.chat_structured(
+        messages,
+        schema_name=RELEVANCE_SCHEMA_NAME,
+        schema=_relevance_schema(memory_ids),
+    )
+    admitted = set(result.get("relevant_memory_ids", []))
+    return [item for item in candidates if item.memory.memory_id in admitted]
+
 
 @dataclass(frozen=True, slots=True)
 class ScoredMemory:
@@ -190,6 +256,7 @@ async def search(
 ) -> list[ScoredMemory]:
     """Run FTS and vector rankings for every query, then fuse and budget them."""
     rankings: list[list[memories.Memory]] = []
+    admitted_by_distance: set[str] = set()
     for query in queries:
         if not query.strip():
             continue
@@ -199,10 +266,22 @@ async def search(
         )
         # The prefix is an embedding-model task marker; it never reaches FTS.
         embedding = await llm.embed(f"{query_prefix}{query}")
-        rankings.append(memories.vector_rank(database, embedding, settings.retrieval_k_vector))
+        vector_matches = memories.vector_matches(database, embedding, settings.retrieval_k_vector)
+        rankings.append([match.memory for match in vector_matches])
+        admitted_by_distance.update(
+            match.memory.memory_id
+            for match in vector_matches
+            if settings.max_vector_distance is None
+            or match.distance <= settings.max_vector_distance
+        )
     fused = fuse_rankings(rankings, rrf_k=settings.rrf_k)
-    return select_injected(
+    if settings.max_vector_distance is not None:
+        fused = [item for item in fused if item.memory.memory_id in admitted_by_distance]
+    selected = select_injected(
         fused,
         token_budget=token_budget,
         max_injected=settings.max_injected,
     )
+    if settings.relevance_judge_enabled:
+        return await judge_relevance(llm, queries=queries, candidates=selected)
+    return selected

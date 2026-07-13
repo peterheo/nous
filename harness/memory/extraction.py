@@ -8,7 +8,7 @@ from typing import Any
 
 from harness.llm.client import LLMProvider, Message
 from harness.memory import secrets
-from harness.router.rules import decide
+from harness.router.rules import is_transient_smalltalk
 from harness.store import events, memories, sessions
 from harness.store.db import Database, transaction
 
@@ -202,7 +202,7 @@ async def extract_turn(
     # §6.4 step 0: the router's smalltalk heuristic (< 4 words, no noun-like
     # token) marks turns that cannot contain a durable fact; skip the model
     # call entirely rather than trust it to return an empty list.
-    if not decide(user_turn.content, None).use_retrieval:
+    if is_transient_smalltalk(user_turn.content):
         return ExtractionResult(skipped_transient_turn=1)
     messages: list[Message] = [
         {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{EXTRACTION_GUIDANCE}"},

@@ -137,6 +137,10 @@ def test_router_is_rules_only_and_offers_tools_only_for_file_requests():
     assert factual.candidate_tools == []
     assert factual.retrieval_queries == ["What city hosts the marathon?"]
 
+    assertion = decide("My employer is Capital One.", None)
+    assert assertion.use_retrieval is False
+    assert assertion.retrieval_queries == []
+
     file_request = decide("Read notes/today.txt", None)
     assert file_request.candidate_tools == ["read_file"]
 

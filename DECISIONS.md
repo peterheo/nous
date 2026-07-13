@@ -1,5 +1,30 @@
 # Decisions
 
+## Gate-2 relevance admission (2026-07-13)
+
+The 225 human-labeled injection pairs proved that an absolute vector-distance
+floor is not viable on the deployed Qwen3 embedding stack: relevant L2
+distances span 0.950–1.222 and irrelevant distances 0.913–1.304, with no
+cutoff satisfying the 5% precision limit. Closest-per-turn selection was also
+74.2% irrelevant. `harness.eval.relevance` records this calibration instead
+of inventing a threshold.
+
+The measured precision problem activates the design's post-fusion admission
+escape hatch without adding a model or dependency. Fused candidates now pass
+through one schema-constrained binary admission call to the already resident
+generation model; it can return only offered IDs, cannot reorder them, and
+may return none. Retrieval routing also skips pure assertions, which still
+flow through the independently restored extraction smalltalk prefilter. The
+deployed flag is explicit and code defaults remain off.
+
+Live golden evaluation with admission enabled passes 50/54 (92.6%) at the
+specified recall@20 cutoff. Duplicate equal-valued corpus facts now score as
+equivalent answers rather than arbitrary seeded row IDs, and eight mismatched
+probes were corrected and marked assistant-authored. Fresh latency with 54
+seeded memories passes at simple p50/p95 0.60/3.22 s and memory p50/p95
+3.08/6.18 s (n=50 each). Historical Gate-2 judgments remain immutable; the
+post-fix window begins at the timestamp in `data/gate2_window.json`.
+
 ## Embedder migration and the fusion fix (2026-07-12)
 
 The gate-2 escalation replaced nomic-embed-text-v1.5 with Qwen3-Embedding-0.6B f16 (1024-dim,

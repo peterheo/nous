@@ -17,7 +17,14 @@ from harness.ids import new_id
 from harness.llm.fake import FakeLLM
 from harness.memory import retrieval
 from harness.memory.extraction import EXTRACTION_SCHEMA_NAME
-from harness.memory.retrieval import ScoredMemory, fuse_rankings, search, select_injected
+from harness.memory.retrieval import (
+    RELEVANCE_SCHEMA_NAME,
+    ScoredMemory,
+    fuse_rankings,
+    judge_relevance,
+    search,
+    select_injected,
+)
 from harness.store import db, events, memories
 
 
@@ -137,6 +144,46 @@ async def test_zero_result_query_returns_empty_without_padding(database):
     )
 
     assert result == []
+
+
+@pytest.mark.asyncio
+async def test_vector_distance_floor_rejects_unrelated_nearest_neighbor(database):
+    near = _memory(database, subject="near", value="near fact")
+    far = _memory(database, subject="far", value="far fact")
+    memories.write_embedding(database, near.memory_id, [1.0] + [0.0] * 7, dimension=8)
+    memories.write_embedding(database, far.memory_id, [0.0, 1.0] + [0.0] * 6, dimension=8)
+
+    fake = FakeLLM(dimension=8)
+
+    async def query_embedding(_text):
+        return [1.0] + [0.0] * 7
+
+    fake.embed = query_embedding
+    result = await search(
+        database,
+        fake,
+        queries=["fact"],
+        settings=MemorySettings(max_vector_distance=0.5),
+        token_budget=800,
+    )
+
+    assert [item.memory.memory_id for item in result] == [near.memory_id]
+
+
+@pytest.mark.asyncio
+async def test_relevance_judge_preserves_fused_order_and_allows_empty(database):
+    first = _memory(database, subject="first", value="first fact")
+    second = _memory(database, subject="second", value="second fact")
+    candidates = [ScoredMemory(first, 1.0), ScoredMemory(second, 0.9)]
+    fake = FakeLLM(dimension=8)
+    fake.add_structured(RELEVANCE_SCHEMA_NAME, {"relevant_memory_ids": [second.memory_id]})
+
+    selected = await judge_relevance(fake, queries=["What matters?"], candidates=candidates)
+
+    assert [item.memory.memory_id for item in selected] == [second.memory_id]
+    schema_name, messages = fake.structured_calls[-1]
+    assert schema_name == RELEVANCE_SCHEMA_NAME
+    assert "An empty list is correct" in messages[0]["content"]
 
 
 def test_zero_result_chat_injects_no_memory_block(database):

@@ -63,6 +63,7 @@ def test_worker_embed_job_prefixes_documents_and_chat_prefixes_queries(database)
             ]
         },
     )
+    fake.add_chat("Where do I live?", "Lisbon.")
     app = create_app(settings=settings, database=database, llm=fake)
     client = TestClient(app)
 
@@ -70,6 +71,9 @@ def test_worker_embed_job_prefixes_documents_and_chat_prefixes_queries(database)
     assert response.status_code == 200
     assert asyncio.run(app.state.worker.run_once()) is True  # extract
     assert asyncio.run(app.state.worker.run_once()) is True  # embed
+
+    probe = client.post("/chat", json={"session_id": None, "message": "Where do I live?"})
+    assert probe.status_code == 200
 
     assert "search_document: The user lives in Lisbon" in fake.embed_calls
     assert any(call.startswith("search_query: ") for call in fake.embed_calls)

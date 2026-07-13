@@ -26,7 +26,7 @@ from pathlib import Path
 from harness.config import load
 from harness.eval.golden import run as run_golden
 from harness.eval.latency import TARGETS_S
-from harness.eval.review import tally
+from harness.eval.review import load_window, tally
 from harness.ids import utc_now
 from harness.llm.client import LLMClient
 from harness.memory import secrets
@@ -95,7 +95,12 @@ def render_block(
     gate2_ok: bool | None = None
     if judged:
         gate2_ok = judged >= JUDGED_MINIMUM and rate <= IRRELEVANT_LIMIT
-    gate2_detail = (
+    window_detail = (
+        f"window since {judgments['window_started_at']}; "
+        if judgments.get("window_started_at")
+        else ""
+    )
+    gate2_detail = window_detail + (
         f"{judged} judged (minimum {JUDGED_MINIMUM}): {judgments['relevant']} relevant, "
         f"{judgments['irrelevant']} irrelevant/stale ({rate:.1%}, limit {IRRELEVANT_LIMIT:.0%}), "
         f"{judgments['skipped']} skipped"
@@ -151,6 +156,7 @@ async def _live_golden(facts_path: Path, report_path: Path) -> dict[str, object]
         client,
         facts_path=facts_path,
         report_path=report_path,
+        settings=settings.memory.model_copy(update={"max_injected": 20}),
         embedding_dimension=settings.embeddings.dimension,
         query_prefix=settings.embeddings.query_prefix,
         document_prefix=settings.embeddings.document_prefix,
@@ -163,6 +169,7 @@ def main() -> None:
     parser.add_argument("--gates-file", default="PHASE2_GATES.md")
     parser.add_argument("--facts", default="tests/golden/facts_user.jsonl")
     parser.add_argument("--judgments", default="data/injection_judgments.jsonl")
+    parser.add_argument("--judgment-window", default="data/gate2_window.json")
     parser.add_argument("--golden-report", default="data/golden-user-report.json")
     parser.add_argument("--latency-report", default="data/latency-report.json")
     parser.add_argument(
@@ -188,10 +195,14 @@ def main() -> None:
         json.loads(latency_path.read_text(encoding="utf-8")) if latency_path.exists() else None
     )
 
+    window_started_at = load_window(args.judgment_window)
     block = render_block(
         corpus_count=corpus_count,
         golden=golden,
-        judgments=tally(args.judgments),
+        judgments={
+            "window_started_at": window_started_at,
+            **tally(args.judgments, since=window_started_at),
+        },
         secret_hits=secrets_sweep(db.Database(args.database)),
         latency=latency,
     )

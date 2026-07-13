@@ -161,6 +161,8 @@ retrieval_k_lexical = 20
 retrieval_k_vector = 20
 rrf_k = 60
 max_injected = 8
+# max_vector_distance omitted by default; set only after L2 calibration
+relevance_judge_enabled = false  # deployed true only after labeled calibration
 
 [jobs]
 idle_seconds_before_p2 = 10
@@ -332,9 +334,10 @@ Pipeline (synchronous):
 1. Load session + recent turns (transactionally).
 2. `router.rules.decide(message, session)` → `{use_retrieval: bool,
    candidate_tools: list[str], retrieval_queries: list[str]}`. Rules only —
-   no LLM call. Defaults: retrieval ON unless the message is < 4 words and
-   contains no noun tokens; tools offered only when the message references
-   files/paths.
+   no LLM call. Retrieval runs for questions and explicit request openers;
+   pure assertions go directly to chat and still remain eligible for the
+   independent extraction job. Tools are offered only when the message
+   references files/paths.
 3. If retrieval: `memory.retrieval.search(queries, budget)` (see 6.3).
 4. `context.assemble()` in EXACTLY this block order:
    `[system+tool schemas] [core memory] [session summary] [recent turns]
@@ -381,6 +384,17 @@ memory context. If memory is absent, say so rather than guess.
    then recency.
 6. Take rows until `max_injected` or token budget reached. Zero rows is a
    valid result and MUST NOT be padded.
+7. When `max_vector_distance` is set, exclude every candidate whose raw
+   vector L2 distance exceeds it before budgeting. When
+   `relevance_judge_enabled`, pass the budgeted candidates through one
+   schema-constrained binary admission call to the existing resident model;
+   it may only return offered memory IDs, preserves fused order, and may
+   return an empty list. It does not rescore or reorder candidates.
+
+(Amendment 2026-07-13: Gate-2 labels proved that nearest-neighbor rank and
+absolute distance could not separate relevance. The optional distance floor
+remains available for future calibrated stacks; the deployed configuration
+uses binary admission. See `DECISIONS.md` and `PHASE2_GATES.md`.)
 
 ### 6.4 Extraction Job (P2)
 

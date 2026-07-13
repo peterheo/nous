@@ -51,6 +51,12 @@ class WriteResult:
     embed_job_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class VectorMatch:
+    memory: Memory
+    distance: float
+
+
 def _from_row(row: sqlite3.Row) -> Memory:
     return Memory(
         memory_id=row["memory_id"],
@@ -154,11 +160,16 @@ def lexical_rank(database: Database, match_query: str, limit: int) -> list[Memor
 
 def vector_rank(database: Database, embedding: list[float], limit: int) -> list[Memory]:
     """Return the raw sqlite-vec KNN ranking; policy filters run after fusion."""
+    return [match.memory for match in vector_matches(database, embedding, limit)]
+
+
+def vector_matches(database: Database, embedding: list[float], limit: int) -> list[VectorMatch]:
+    """Return raw KNN memories with their L2 distance, nearest first."""
     if not embedding or limit <= 0:
         return []
     with closing(database.connect()) as connection:
         hits = connection.execute(
-            "SELECT memory_id FROM memories_vec WHERE embedding MATCH ? AND k = ? "
+            "SELECT memory_id, distance FROM memories_vec WHERE embedding MATCH ? AND k = ? "
             "ORDER BY distance",
             (sqlite_vec.serialize_float32(embedding), limit),
         ).fetchall()
@@ -171,7 +182,11 @@ def vector_rank(database: Database, embedding: list[float], limit: int) -> list[
             ids,
         ).fetchall()
     by_id = {row["memory_id"]: _from_row(row) for row in rows}
-    return [by_id[memory_id] for memory_id in ids if memory_id in by_id]
+    return [
+        VectorMatch(by_id[row["memory_id"]], float(row["distance"]))
+        for row in hits
+        if row["memory_id"] in by_id
+    ]
 
 
 def write_embedding(

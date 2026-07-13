@@ -33,6 +33,10 @@ retrieval_k_lexical = 20
 retrieval_k_vector = 20
 rrf_k = 60
 max_injected = 8
+# Absolute vector distance did not separate the labeled relevant and
+# irrelevant pairs. The resident generation model therefore performs a
+# schema-constrained binary admission pass over the fused candidates.
+relevance_judge_enabled = true
 
 [jobs]
 idle_seconds_before_p2 = 10

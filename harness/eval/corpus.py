@@ -127,7 +127,9 @@ def _add(facts_path: str | Path) -> None:
     _count(facts_path)
 
 
-def _harvest(database_path: str, facts_path: str, harvested_path: str) -> None:
+def _harvest(
+    database_path: str, facts_path: str, harvested_path: str, probe_author: str = "user"
+) -> None:
     database = db.Database(database_path)
     pending = candidates(database, load_harvested(harvested_path))
     if not pending:
@@ -155,7 +157,13 @@ def _harvest(database_path: str, facts_path: str, harvested_path: str) -> None:
             if probe.lower() == "q":
                 _count(facts_path)
                 return
-        append_corpus_line(facts_path, fact=fact, source_turn=candidate.source_turn, probe=probe)
+        append_corpus_line(
+            facts_path,
+            fact=fact,
+            source_turn=candidate.source_turn,
+            probe=probe,
+            probe_author=probe_author,
+        )
         record_harvest(harvested_path, memory.memory_id, "accepted")
     _count(facts_path)
 
@@ -166,6 +174,12 @@ def main() -> None:
     parser.add_argument("--database", default="harness.db")
     parser.add_argument("--facts", default="tests/golden/facts_user.jsonl")
     parser.add_argument("--harvested", default="data/corpus_harvested.jsonl")
+    parser.add_argument(
+        "--probe-author",
+        choices=("user", "assistant"),
+        default="user",
+        help="record who authored harvest probes (default: user)",
+    )
     args = parser.parse_args()
 
     if args.command == "count":
@@ -173,7 +187,7 @@ def main() -> None:
     elif args.command == "add":
         _add(args.facts)
     else:
-        _harvest(args.database, args.facts, args.harvested)
+        _harvest(args.database, args.facts, args.harvested, args.probe_author)
 
 
 if __name__ == "__main__":

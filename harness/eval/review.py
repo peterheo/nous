@@ -21,6 +21,14 @@ from harness.store import db, events, memories, sessions
 _VERDICTS = {"r": "relevant", "i": "irrelevant", "s": "skipped"}
 
 
+def load_window(path: str | Path) -> str | None:
+    file = Path(path)
+    if not file.exists():
+        return None
+    started_at = str(json.loads(file.read_text(encoding="utf-8"))["started_at"])
+    return started_at or None
+
+
 def load_judged_pairs(path: str | Path) -> set[tuple[str, str]]:
     """Return the (event_id, memory_id) pairs that already have a verdict."""
     judged: set[tuple[str, str]] = set()
@@ -35,7 +43,7 @@ def load_judged_pairs(path: str | Path) -> set[tuple[str, str]]:
     return judged
 
 
-def tally(path: str | Path) -> dict[str, object]:
+def tally(path: str | Path, *, since: str | None = None) -> dict[str, object]:
     """Summarize verdicts: counts, judged total, and the irrelevant rate."""
     counts = {"relevant": 0, "irrelevant": 0, "skipped": 0}
     file = Path(path)
@@ -43,7 +51,10 @@ def tally(path: str | Path) -> dict[str, object]:
         for line in file.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
-            verdict = str(json.loads(line)["verdict"])
+            judgment = json.loads(line)
+            if since is not None and str(judgment.get("judged_at", "")) < since:
+                continue
+            verdict = str(judgment["verdict"])
             if verdict in counts:
                 counts[verdict] += 1
     judged = counts["relevant"] + counts["irrelevant"]
@@ -52,12 +63,14 @@ def tally(path: str | Path) -> dict[str, object]:
 
 
 def pending_reviews(
-    database: db.Database, judged: set[tuple[str, str]]
+    database: db.Database, judged: set[tuple[str, str]], *, since: str | None = None
 ) -> list[tuple[object, str, list[str]]]:
     """Return (event, user_turn_content, unjudged_memory_ids) per injection turn."""
     pending = []
     for event in events.list_events(database):
         if event.type != "turn_committed":
+            continue
+        if since is not None and event.created_at < since:
             continue
         memory_ids = event.payload.get("injected_memory_ids") or []
         unjudged = [mid for mid in memory_ids if (event.event_id, mid) not in judged]
@@ -77,19 +90,26 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Review injected memories for gate 2.")
     parser.add_argument("--database", default="harness.db")
     parser.add_argument("--judgments", default="data/injection_judgments.jsonl")
+    parser.add_argument("--window", default="data/gate2_window.json")
+    parser.add_argument("--all-history", action="store_true")
     parser.add_argument("--summary", action="store_true", help="print the tally and exit")
     args = parser.parse_args()
 
+    since = None if args.all_history else load_window(args.window)
     if args.summary:
-        print(json.dumps(tally(args.judgments), indent=2))
+        print(
+            json.dumps({"window_started_at": since, **tally(args.judgments, since=since)}, indent=2)
+        )
         return
 
     database = db.Database(args.database)
     judged = load_judged_pairs(args.judgments)
-    pending = pending_reviews(database, judged)
+    pending = pending_reviews(database, judged, since=since)
     if not pending:
         print("nothing to review")
-        print(json.dumps(tally(args.judgments), indent=2))
+        print(
+            json.dumps({"window_started_at": since, **tally(args.judgments, since=since)}, indent=2)
+        )
         return
 
     judgments_path = Path(args.judgments)
@@ -111,7 +131,7 @@ def main() -> None:
                 while True:
                     answer = input(f"  injected {label!r} -> ").strip().lower()
                     if answer == "q":
-                        print(json.dumps(tally(args.judgments), indent=2))
+                        print(json.dumps(tally(args.judgments, since=since), indent=2))
                         return
                     if answer in _VERDICTS:
                         break
@@ -130,7 +150,7 @@ def main() -> None:
                     + "\n"
                 )
                 sink.flush()
-    print(json.dumps(tally(args.judgments), indent=2))
+    print(json.dumps(tally(args.judgments, since=since), indent=2))
 
 
 if __name__ == "__main__":

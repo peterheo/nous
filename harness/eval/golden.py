@@ -57,6 +57,7 @@ async def run(
     # stricter configured maximum (8 by default) after task-specific ranking.
     memory_settings = settings or MemorySettings(max_injected=20)
     memory_ids: list[str] = []
+    ids_by_fact: dict[str, set[str]] = {}
     for index, item in enumerate(facts):
         written = memories.write_candidate(
             database,
@@ -80,6 +81,7 @@ async def run(
             dimension=embedding_dimension,
         )
         memory_ids.append(written.memory.memory_id)
+        ids_by_fact.setdefault(item.fact.casefold().strip(), set()).add(written.memory.memory_id)
 
     results: list[dict[str, object]] = []
     recalled = 0
@@ -93,7 +95,11 @@ async def run(
             query_prefix=query_prefix,
         )
         retrieved_ids = [result.memory.memory_id for result in found]
-        hit = memory_ids[index] in retrieved_ids
+        # Repeated real facts are equivalent answers even though seeding gives
+        # each corpus line its own memory ID. Score the fact, not an arbitrary
+        # duplicate row identity.
+        acceptable_ids = ids_by_fact[item.fact.casefold().strip()]
+        hit = bool(acceptable_ids.intersection(retrieved_ids))
         recalled += int(hit)
         results.append(
             {
