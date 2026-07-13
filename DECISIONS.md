@@ -1,5 +1,43 @@
 # Decisions
 
+## Context blocks were invisible to the model: template-safe assembly (2026-07-13)
+
+Found from one live symptom: the user's birthday was retrieved, admitted by
+the relevance judge, and recorded as injected, yet the model answered "I
+don't have that in my memory." Replaying the exact assembled context
+reproduced the denial; rendering it through the generation server's
+`/apply-template` showed why — **the Qwen3.6 chat template renders only the
+first two system messages and silently drops every later one.** The
+assembled layout put core memory in the surviving slot and every retrieved
+memory (and any summary or tool-observation block) in dropped slots, so
+since the 2026-07-11 model switch no retrieved memory ever reached the model
+in a session that had a core digest or any history. Apparent successes
+("your wife is Sarah") were answered from the core digest. Nothing could
+catch it offline: the fake LLM sees the message list, never the rendered
+template, and the one live grounding eval used the exact shape that
+survives (fresh session, no digest, one memory block).
+
+`assemble()` now guarantees a template-safety invariant: exactly one
+system-role message at index 0 (prompt + tool schemas + core + summary) and
+a user-role context message carrying retrieved-memory/tool-observation
+blocks immediately before the current request (verified: the template
+renders consecutive user messages intact). The §6.1 block order is
+unchanged as a property of the concatenated content — the byte-exact m3
+test asserts the same joined string as before — and budgets/admission are
+untouched. BUILD_SPEC §6.4 step 4 is amended accordingly, and a live test
+now pushes a fully populated assembled context through `/apply-template`
+and fails if any block's sentinel is missing, so the next model or template
+swap cannot eat context silently. Gate-2 verdicts are unaffected (they
+label what retrieval selected, which didn't change); the gate-5 latency
+numbers stand (same model calls, message boundaries only).
+
+A second, smaller defect surfaced once blocks became visible: injected
+memories carried only the bare value, and an unlabeled "South Korea" next
+to "What country was I born in?" is ambiguous to a model instructed never
+to guess — measured live at 4/6 correct recalls versus 6/6 with the
+subject key attached. Injected blocks now render as
+`subject_key: value`.
+
 ## Gate-2 relevance admission (2026-07-13)
 
 The 225 human-labeled injection pairs proved that an absolute vector-distance

@@ -1,4 +1,14 @@
-"""Build model messages in the normative cache-aware block order."""
+"""Build model messages in the normative cache-aware block order.
+
+Template-safety invariant: the assembled list contains exactly one
+system-role message, at index 0. Chat templates are free to drop or
+reorder additional system messages — the deployed Qwen3.6 template
+renders only the first two and silently discards the rest (measured via
+llama.cpp `/apply-template`, 2026-07-13), which made every retrieved
+memory invisible to the model. Static blocks therefore merge into the
+leading system message and per-turn context blocks travel in a
+user-role message directly before the current request.
+"""
 
 from __future__ import annotations
 
@@ -30,6 +40,9 @@ _LABELS: dict[ContextKind, tuple[str, str]] = {
 
 
 def _render(item: ContextItem) -> Message:
+    # Role here is provisional: rendered blocks are re-homed into the single
+    # leading system message or the pre-request context message at the end
+    # of assemble(), never emitted as standalone system messages.
     label, trust = _LABELS[item.kind]
     return {
         "role": "system",
@@ -132,15 +145,25 @@ def assemble(
         if newest_first:
             admitted[name].reverse()
 
-    return [
-        system_message,
-        *admitted["core"],
-        *admitted["summary"],
-        *admitted["turns"],
-        *admitted["retrieval"],
-        *admitted["observations"],
-        request_message,
+    # Re-home the admitted blocks into template-safe roles while keeping the
+    # §6.1 content order byte-identical under concatenation: static blocks
+    # join the one leading system message; retrieval and observations ride a
+    # user-role context message immediately before the current request.
+    system_parts = [
+        system_message["content"],
+        *(message["content"] for message in admitted["core"]),
+        *(message["content"] for message in admitted["summary"]),
     ]
+    context_parts = [
+        *(message["content"] for message in admitted["retrieval"]),
+        *(message["content"] for message in admitted["observations"]),
+    ]
+    messages: list[Message] = [{"role": "system", "content": "\n\n".join(system_parts)}]
+    messages.extend(admitted["turns"])
+    if context_parts:
+        messages.append({"role": "user", "content": "\n\n".join(context_parts)})
+    messages.append(request_message)
+    return messages
 
 
 def append_tool_observation(

@@ -1,5 +1,20 @@
 # Progress
 
+## Post-M7 — Template-safe context assembly (2026-07-13)
+
+Diagnosed a live report ("it said it has no memory of my birthday, but the
+fact was injected") to its root cause: the Qwen3.6 chat template renders only
+the first two system messages and silently drops the rest, so every retrieved
+memory since the 2026-07-11 model switch was invisible to the model in any
+session with a core digest or history — while all offline tests and the one
+live grounding eval passed on the shapes that happen to survive. `assemble()`
+now emits exactly one system message (prompt + tool schemas + core + summary)
+and carries retrieved-memory/tool-observation blocks in a user-role message
+before the current request, preserving the §6.1 concatenated block order
+byte-for-byte. BUILD_SPEC §6.4 amended; a new live test renders the fully
+populated context through `/apply-template` and fails if any block sentinel
+is dropped; end-to-end birthday recall verified against the live stack.
+
 ## Post-M7 — Gate-2 relevance admission (2026-07-13)
 
 Calibrated raw vector distance against all 225 labeled injections and rejected

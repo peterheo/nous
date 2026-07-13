@@ -41,20 +41,16 @@ def test_context_block_order_is_byte_exact():
     assert messages == [
         {
             "role": "system",
-            "content": 'SYSTEM\n\n[TOOL SCHEMAS]\n[{"input_schema":{"type":"object"},"tool_id":"read_file"}]',
-        },
-        {
-            "role": "system",
-            "content": "[CORE MEMORY trust=pinned_core source_id=core_v1]\nCORE",
-        },
-        {
-            "role": "system",
-            "content": "[SESSION SUMMARY trust=session_summary source_id=sum_1]\nSUMMARY",
+            "content": (
+                'SYSTEM\n\n[TOOL SCHEMAS]\n[{"input_schema":{"type":"object"},"tool_id":"read_file"}]'
+                "\n\n[CORE MEMORY trust=pinned_core source_id=core_v1]\nCORE"
+                "\n\n[SESSION SUMMARY trust=session_summary source_id=sum_1]\nSUMMARY"
+            ),
         },
         {"role": "user", "content": "OLD USER"},
         {"role": "assistant", "content": "OLD ASSISTANT"},
         {
-            "role": "system",
+            "role": "user",
             "content": "[RETRIEVED MEMORY trust=retrieved_memory source_id=mem_1]\nMEMORY",
         },
         {"role": "user", "content": "CURRENT"},
@@ -67,6 +63,37 @@ def test_context_block_order_is_byte_exact():
         "\n\n[RETRIEVED MEMORY trust=retrieved_memory source_id=mem_1]\nMEMORY"
         "\n\nCURRENT"
     )
+
+
+def test_assembled_context_is_template_safe():
+    # The deployed Qwen3.6 chat template silently drops every system message
+    # after the first two; llama.cpp offers no error. The harness therefore
+    # guarantees exactly one system message, at index 0, and carries per-turn
+    # context blocks in user-role messages the template must render.
+    messages = assemble(
+        settings=ContextSettings(total_budget=10_000, current_request_reserved=0),
+        system_prompt="SYSTEM",
+        core_memory=ContextItem("core_memory", "core_v1", "CORE"),
+        session_summary=ContextItem("session_summary", "sum_1", "SUMMARY"),
+        recent_turns=[
+            {"role": "user", "content": "OLD USER"},
+            {"role": "assistant", "content": "OLD ASSISTANT"},
+        ],
+        retrieved_memories=[
+            ContextItem("retrieved_memory", "mem_1", "FIRST"),
+            ContextItem("retrieved_memory", "mem_2", "SECOND"),
+        ],
+        tool_observations=[ContextItem("tool_observation", "tool_1", "OBSERVED")],
+        current_request="CURRENT",
+    )
+
+    assert messages[0]["role"] == "system"
+    assert sum(message["role"] == "system" for message in messages) == 1
+    bundle = messages[-2]
+    assert bundle["role"] == "user"
+    assert bundle["content"].startswith("[RETRIEVED MEMORY")
+    for sentinel in ("FIRST", "SECOND", "OBSERVED"):
+        assert sentinel in bundle["content"]
 
 
 def test_overflow_drops_low_priority_blocks_and_never_current_request():

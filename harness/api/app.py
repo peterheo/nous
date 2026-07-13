@@ -396,11 +396,15 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
                         },
                     )
             else:
+                # The subject key travels with the value: a bare value like
+                # "South Korea" or "July 16, 1996" is ambiguous next to the
+                # question, and the model is instructed not to guess
+                # (measured live: bare 4/6 vs keyed 6/6 correct recalls).
                 retrieved = [
                     ContextItem(
                         "retrieved_memory",
                         item.memory.memory_id,
-                        item.memory.value,
+                        f"{item.memory.subject_key}: {item.memory.value}",
                     )
                     for item in found
                 ]

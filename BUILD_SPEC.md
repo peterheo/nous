@@ -344,6 +344,19 @@ Pipeline (synchronous):
    [retrieved memories] [current request]`. Apply budgets from config; on
    overflow, drop blocks in the priority order of design doc §6.2. MUST NOT
    truncate the current request.
+
+   (Amendment 2026-07-13 — template safety.) The block order is normative
+   over the CONCATENATED content, not over message boundaries. The
+   assembled list MUST contain exactly one system-role message, at index
+   0, holding the system prompt, tool schemas, core memory, and session
+   summary; retrieved memories and tool observations MUST travel in a
+   user-role message immediately before the current request. Rationale:
+   chat templates may silently drop system messages beyond the first —
+   the deployed Qwen3.6 template renders only the first two (measured via
+   llama.cpp `/apply-template`), which made every retrieved-memory block
+   invisible to the model in real sessions while all offline tests
+   passed. A live test MUST render a fully populated assembled context
+   through the serving template and assert every block survives.
 5. Call LLM. If `candidate_tools` is non-empty, request structured output
    with schema `{"action": "respond"|"call_tool", "tool_id"?, "arguments"?,
    "response"?}`; otherwise plain chat.

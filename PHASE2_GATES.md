@@ -182,6 +182,16 @@ factual answers are short while smalltalk replies run longer, and the
 stable prefix caches well.) Re-measure when contexts grow toward the full
 budgets (large digests, summaries, long histories).
 
+**Grounding caveat resolved 2026-07-13:** that grounding evidence was
+narrower than it looked — the eval's context shape (fresh session, no core
+digest) happened to be the one the Qwen3.6 chat template renders fully. In
+real sessions the template silently dropped every system message after the
+first two, making all retrieved-memory blocks invisible to the model from
+the 2026-07-11 model switch until the template-safe `assemble()` fix
+(single leading system message; retrieved/tool blocks in a user-role
+message — see `DECISIONS.md`). Latency numbers are unaffected (identical
+model calls); a live template-survival test now guards the rendering.
+
 Model-switch revalidation, same date: `pytest -q -m live` passed; live
 golden 50/50 (8.0 s total) through the remote embedder with task
 prefixes; extraction spot check on Qwen3.6 was clean — smalltalk skipped,
