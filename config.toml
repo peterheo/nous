@@ -48,3 +48,15 @@ large_diff_fraction = 0.30
 
 [workspace]
 root = "~/harness-workspace"
+
+[agent]
+enabled = true
+max_steps = 20
+max_tool_calls = 30
+max_consecutive_failures = 3
+max_plan_revisions = 3
+task_deadline_s = 1800
+max_output_tokens_plan = 900
+max_output_tokens_decision = 400
+checkpoint_every_read_steps = 5
+write_file_max_bytes = 262144

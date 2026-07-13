@@ -11,6 +11,9 @@ dependencies = [
     "uvicorn",
 ]
 
+[project.scripts]
+nous = "harness.cli.task:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest",

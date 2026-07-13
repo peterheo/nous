@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,12 +28,19 @@ class ToolSpec:
     timeout_s: float = 3.0
     output_limit_bytes: int = 200_000
     receipt_class: str = "transactional"
+    side_effect_level: str = "none"
+    confirmation_policy: str = "not_required"
 
     def public_schema(self) -> dict[str, object]:
+        schema = copy.deepcopy(self.input_schema)
+        for field in schema.get("properties", {}).values():
+            field.pop("maxUtf8Bytes", None)
         return {
             "tool_id": self.tool_id,
             "description": self.description,
-            "input_schema": self.input_schema,
+            "input_schema": schema,
+            "side_effect_level": self.side_effect_level,
+            "confirmation_policy": self.confirmation_policy,
         }
 
 
@@ -47,10 +55,17 @@ class ToolRegistry:
             raise ToolRegistrationError(f"invalid receipt class for {spec.tool_id}")
         if spec.timeout_s <= 0 or spec.output_limit_bytes <= 0:
             raise ToolRegistrationError(f"invalid limits for {spec.tool_id}")
+        if spec.side_effect_level not in {"none", "local_reversible"}:
+            raise ToolRegistrationError(f"invalid side-effect level for {spec.tool_id}")
+        if spec.confirmation_policy not in {"not_required", "required_when_overwriting"}:
+            raise ToolRegistrationError(f"invalid confirmation policy for {spec.tool_id}")
         self._tools[spec.tool_id] = spec
 
     def get(self, tool_id: str) -> ToolSpec | None:
         return self._tools.get(tool_id)
+
+    def tool_ids(self) -> list[str]:
+        return sorted(self._tools)
 
     def schemas(self, tool_ids: list[str]) -> list[dict[str, object]]:
         return [
@@ -84,6 +99,12 @@ class ToolRegistry:
                 raise ArgumentsInvalidError(f"wrong_type:{name}")
             if "maxLength" in field and isinstance(value, str) and len(value) > field["maxLength"]:
                 raise ArgumentsInvalidError(f"too_long:{name}")
+            if (
+                "maxUtf8Bytes" in field
+                and isinstance(value, str)
+                and len(value.encode("utf-8")) > field["maxUtf8Bytes"]
+            ):
+                raise ArgumentsInvalidError(f"too_large:{name}")
             if "enum" in field and value not in field["enum"]:
                 raise ArgumentsInvalidError(f"invalid_value:{name}")
         return dict(arguments)

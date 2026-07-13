@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import io
+import json
+
+import httpx
+
+from harness.cli.agent_ui import AgentUI, Console, run_shell
+
+
+def _task(
+    status: str,
+    *,
+    result: str | None = None,
+    pending_action_id: str | None = None,
+    plan_id: str | None = "plan_deadbeef",
+):
+    return {
+        "task_id": "task_deadbeef",
+        "goal": "Update the release notes",
+        "status": status,
+        "session_id": None,
+        "plan_id": plan_id,
+        "pending_action_id": pending_action_id,
+        "checkpoint_id": "ckpt_deadbeef",
+        "budgets": {"max_steps": 20, "max_tool_calls": 30},
+        "spent": {"steps": 3, "tool_calls": 1},
+        "result": result,
+        "deadline_at": "2099-01-01T00:00:00Z",
+        "created_at": "2026-07-13T00:00:00Z",
+        "updated_at": "2026-07-13T00:00:01Z",
+        "version": 3,
+    }
+
+
+def _detail(task, *, actions=None, step_status="active"):
+    return {
+        "task": task,
+        "plan": {
+            "plan_id": "plan_deadbeef",
+            "task_id": "task_deadbeef",
+            "version": 1,
+            "created_at": "2026-07-13T00:00:00Z",
+        }
+        if task["plan_id"]
+        else None,
+        "steps": [
+            {
+                "step_id": "step_deadbeef",
+                "plan_id": "plan_deadbeef",
+                "seq": 1,
+                "description": "Write concise release notes",
+                "tools": ["write_file"],
+                "status": step_status,
+                "completion_criteria": [],
+            }
+        ]
+        if task["plan_id"]
+        else [],
+        "actions": actions or [],
+        "checkpoint": None,
+    }
+
+
+def _response(request: httpx.Request, value: object, status: int = 200) -> httpx.Response:
+    return httpx.Response(status, json=value, request=request)
+
+
+def test_watch_renders_plan_and_handles_exact_overwrite_confirmation_without_contents():
+    secret_old = "old private release text"
+    secret_new = "new private release text"
+    action = {
+        "action_id": "action_deadbeef",
+        "task_id": "task_deadbeef",
+        "step_id": "step_deadbeef",
+        "tool_id": "write_file",
+        "arguments": {"path": "RELEASE.md", "content": secret_new},
+        "arguments_hash": "abc123",
+        "idempotency_key": "key",
+        "intent_hash": "intent",
+        "prior_state": {"exists": True, "content": secret_old, "sha256": "old"},
+        "status": "pending",
+        "receipt": None,
+        "requires_confirmation": True,
+        "confirmed_at": None,
+        "created_at": "2026-07-13T00:00:00Z",
+        "updated_at": "2026-07-13T00:00:00Z",
+    }
+    waiting = _detail(
+        _task("waiting_for_user", pending_action_id="action_deadbeef"), actions=[action]
+    )
+    completed_action = {**action, "status": "completed", "confirmed_at": "now"}
+    completed = _detail(
+        _task("completed", result="Release notes updated.", pending_action_id=None),
+        actions=[completed_action],
+        step_status="completed",
+    )
+    calls: list[tuple[str, str, object]] = []
+    get_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal get_count
+        body = json.loads(request.content) if request.content else None
+        calls.append((request.method, request.url.path, body))
+        if request.method == "POST":
+            return _response(request, completed_action)
+        get_count += 1
+        return _response(request, waiting if get_count == 1 else completed)
+
+    output = io.StringIO()
+    console = Console(output=output, input_fn=lambda _prompt: "y", color=False)
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        result = AgentUI(
+            client,
+            console=console,
+            workspace="/workspace",
+            poll_interval=0.01,
+            sleep_fn=lambda _seconds: None,
+        ).watch("task_deadbeef")
+
+    rendered = output.getvalue()
+    assert result["task"]["status"] == "completed"
+    assert ("POST", "/task/task_deadbeef/confirm", {"action_id": "action_deadbeef"}) in calls
+    assert "Plan" in rendered
+    assert "Write RELEASE.md" in rendered
+    assert "Overwrite confirmation required" in rendered
+    assert "Task completed" in rendered
+    assert secret_old not in rendered
+    assert secret_new not in rendered
+
+
+def test_watch_answers_agent_question_and_continues():
+    waiting = _detail(_task("waiting_for_user", result="Which format?"))
+    completed = _detail(_task("completed", result="Used Markdown."), step_status="completed")
+    replies: list[object] = []
+    get_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal get_count
+        if request.method == "POST":
+            replies.append(json.loads(request.content))
+            return _response(request, _task("running"))
+        get_count += 1
+        return _response(request, waiting if get_count == 1 else completed)
+
+    output = io.StringIO()
+    console = Console(output=output, input_fn=lambda _prompt: "Markdown", color=False)
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        AgentUI(
+            client,
+            console=console,
+            workspace="/workspace",
+            sleep_fn=lambda _seconds: None,
+        ).watch("task_deadbeef")
+
+    assert replies == [{"answer": "Markdown"}]
+    assert "Which format?" in output.getvalue()
+    assert "Used Markdown." in output.getvalue()
+
+
+def test_keyboard_interrupt_offers_safe_cancel_instead_of_losing_task():
+    running = _detail(_task("running"))
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return _response(request, running)
+
+    def interrupt(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    output = io.StringIO()
+    console = Console(output=output, input_fn=lambda _prompt: "c", color=False)
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        AgentUI(
+            client,
+            console=console,
+            workspace="/workspace",
+            sleep_fn=interrupt,
+        ).watch("task_deadbeef")
+
+    assert ("POST", "/task/task_deadbeef/cancel") in calls
+    assert "Cancellation requested" in output.getvalue()
+
+
+def test_shell_lists_tasks_and_exits_without_creating_one():
+    inputs = iter(["/tasks", "/quit"])
+    output = io.StringIO()
+    console = Console(output=output, input_fn=lambda _prompt: next(inputs), color=False)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.path == "/tasks"
+        return _response(request, [_task("completed", result="done")])
+
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        ui = AgentUI(client, console=console, workspace="/workspace")
+        run_shell(ui)
+
+    rendered = output.getvalue()
+    assert "nous agent" in rendered
+    assert "task_deadbeef" in rendered
+    assert "Update the release notes" in rendered

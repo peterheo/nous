@@ -20,7 +20,7 @@ from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
 from harness.memory import retrieval, secrets
 from harness.router.rules import decide
-from harness.store import core, events, memories, sessions, summaries
+from harness.store import core, events, memories, sessions, summaries, tasks
 from harness.store.db import Database, initialize, initialize_vector, transaction
 from harness.tools.builtin import build_registry
 from harness.tools.gateway import ToolGateway
@@ -172,6 +172,19 @@ class CoreResponse(BaseModel):
     created_at: str
 
 
+class TaskCreate(BaseModel):
+    goal: str
+    session_id: str | None = None
+
+
+class TaskConfirm(BaseModel):
+    action_id: str
+
+
+class TaskReply(BaseModel):
+    answer: str
+
+
 def _memory_response(memory: memories.Memory) -> MemoryResponse:
     return MemoryResponse(**asdict(memory))
 
@@ -212,6 +225,8 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     initialize_vector(database, settings.embeddings.dimension)
 
     activity = ActivityTracker()
+    registry = build_registry(write_file_max_bytes=settings.agent.write_file_max_bytes)
+    gateway = ToolGateway(database, registry, settings.workspace.root)
     worker = Worker(
         database,
         llm,
@@ -224,6 +239,10 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         consolidation_trigger_sessions=settings.consolidation.trigger_after_sessions,
         core_memory_budget=settings.context.core_memory,
         large_diff_fraction=settings.consolidation.large_diff_fraction,
+        agent_registry=registry,
+        agent_gateway=gateway,
+        context_settings=settings.context,
+        workspace=settings.workspace.root,
     )
 
     @asynccontextmanager
@@ -243,8 +262,6 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     )
     app.state.activity = activity
     app.state.worker = worker
-    registry = build_registry()
-    gateway = ToolGateway(database, registry, settings.workspace.root)
 
     @app.middleware("http")
     async def track_chat_activity(request: Request, call_next):
@@ -259,6 +276,74 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.post("/task")
+    async def create_task(request: TaskCreate) -> dict[str, Any]:
+        if not settings.agent.enabled:
+            raise HTTPException(status_code=403, detail="agent mode is disabled")
+        try:
+            value = tasks.create(
+                database,
+                goal=request.goal,
+                session_id=request.session_id,
+                budgets=settings.agent.budget_snapshot(),
+                trace_id=new_id("trace"),
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return asdict(value)
+
+    @app.get("/task/{task_id}")
+    async def get_task(task_id: str) -> dict[str, Any]:
+        try:
+            detail = tasks.task_detail(database, task_id)
+        except tasks.TaskNotFound as error:
+            raise HTTPException(status_code=404, detail="task not found") from error
+        return {
+            key: asdict(value)
+            if hasattr(value, "__dataclass_fields__")
+            else [asdict(v) for v in value]
+            if isinstance(value, list)
+            else value
+            for key, value in detail.items()
+        }
+
+    @app.get("/tasks")
+    async def list_tasks(status: str | None = None) -> list[dict[str, Any]]:
+        try:
+            return [asdict(value) for value in tasks.list_all(database, status=status)]
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/task/{task_id}/confirm")
+    async def confirm_task(task_id: str, request: TaskConfirm) -> dict[str, Any]:
+        try:
+            return asdict(
+                tasks.confirm_action(database, task_id, request.action_id, trace_id=new_id("trace"))
+            )
+        except (tasks.TaskNotFound, tasks.ActionNotFound) as error:
+            raise HTTPException(status_code=404, detail="task or action not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/task/{task_id}/reply")
+    async def reply_task(task_id: str, request: TaskReply) -> dict[str, Any]:
+        try:
+            return asdict(tasks.reply(database, task_id, request.answer, trace_id=new_id("trace")))
+        except tasks.TaskNotFound as error:
+            raise HTTPException(status_code=404, detail="task not found") from error
+        except (ValueError, tasks.IllegalTransition) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/task/{task_id}/cancel")
+    async def cancel_task(task_id: str) -> dict[str, Any]:
+        try:
+            value = tasks.cancel(database, task_id, trace_id=new_id("trace"))
+        except tasks.TaskNotFound as error:
+            raise HTTPException(status_code=404, detail="task not found") from error
+        except tasks.IllegalTransition as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return asdict(value)
 
     @app.get("/memory", response_model=list[MemoryResponse])
     async def list_memory(q: str | None = None) -> list[MemoryResponse]:

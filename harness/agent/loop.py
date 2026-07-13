@@ -1,0 +1,653 @@
+"""One bounded plan/act/observe iteration for a durable task."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+from typing import Any
+
+from harness.agent import plan, validators
+from harness.agent.context import assemble_agent_context
+from harness.agent.schema import (
+    DECISION_SCHEMA,
+    DECISION_SCHEMA_NAME,
+    SchemaValueError,
+    validate_decision_document,
+)
+from harness.config import ContextSettings
+from harness.ids import new_id
+from harness.llm.client import LLMProvider, StructuredOutputError
+from harness.store import core, tasks
+from harness.store.db import Database
+from harness.tools.gateway import ToolGateway, ToolResult
+from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
+
+
+def _receipt(result: ToolResult) -> dict[str, Any]:
+    return {
+        "error": result.error,
+        "ok": result.ok,
+        "output": result.output,
+        "tool_id": result.tool_id,
+        "truncated": result.truncated,
+    }
+
+
+def _budget_failure(database: Database, task: tasks.Task, *, trace_id: str) -> bool:
+    reason = None
+    if tasks.is_past_deadline(task):
+        tasks.write_checkpoint(database, task.task_id, reason="read_interval", trace_id=trace_id)
+        tasks.force_expire(
+            database,
+            task.task_id,
+            trace_id=trace_id,
+            result=tasks.partial_result(database, task.task_id, "deadline exceeded"),
+        )
+        return True
+    for spent_key, budget_key in (
+        ("steps", "max_steps"),
+        ("tool_calls", "max_tool_calls"),
+        ("consecutive_failures", "max_consecutive_failures"),
+        ("revisions", "max_plan_revisions"),
+    ):
+        # Revisions are exhausted only when another revision is requested;
+        # reaching the configured count does not prevent finishing the task.
+        if spent_key == "revisions":
+            continue
+        if int(task.spent.get(spent_key, 0)) >= int(task.budgets[budget_key]):
+            reason = budget_key
+            break
+    if reason is None:
+        return False
+    tasks.write_checkpoint(database, task.task_id, reason="read_interval", trace_id=trace_id)
+    tasks.record_event(
+        database,
+        task.task_id,
+        trace_id=trace_id,
+        event_type="budget_exhausted",
+        payload={"budget": reason},
+    )
+    current = tasks.get(database, task.task_id)
+    tasks.transition(
+        database,
+        task.task_id,
+        "failed",
+        trace_id=trace_id,
+        expected_version=current.version,
+        result=tasks.partial_result(database, task.task_id, f"budget exhausted: {reason}"),
+    )
+    return True
+
+
+def _criteria(
+    database: Database,
+    task_id: str,
+    step: tasks.PlanStep,
+    workspace: Path,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    failures: list[dict[str, Any]] = []
+    claims: list[int] = []
+    for index, criterion in enumerate(step.completion_criteria):
+        verification = criterion["verification"]
+        if verification == "asserted":
+            claims.append(index)
+            continue
+        if verification == "deterministic":
+            result = validators.evaluate(
+                database,
+                task_id=task_id,
+                workspace=workspace,
+                validator=criterion["validator"],
+            )
+        else:
+            result = validators.evaluate_observational(
+                database, task_id=task_id, evidence=criterion["evidence"]
+            )
+        if not result.passed:
+            failures.append({"criterion": criterion["text"], "detail": result.detail})
+    return failures, claims
+
+
+def _write_preconditions(
+    database: Database, task: tasks.Task, step: tasks.PlanStep, workspace: Path
+) -> bool:
+    """Only completed, verifiably gated upstream steps may feed a side effect."""
+    for earlier in tasks.get_steps(database, task.plan_id):
+        if earlier.seq >= step.seq:
+            continue
+        if earlier.status not in {"completed", "skipped"}:
+            return False
+        failures, _claims = _criteria(database, task.task_id, earlier, workspace)
+        if failures:
+            return False
+    return True
+
+
+async def _execute_action(
+    database: Database,
+    gateway: ToolGateway,
+    action: tasks.Action,
+    *,
+    trace_id: str,
+) -> None:
+    task = tasks.get(database, action.task_id)
+    if action.tool_id == "write_file":
+        target = gateway.workspace / action.arguments["path"]
+        prior = action.prior_state or {"exists": False}
+        changed = False
+        if prior.get("exists"):
+            try:
+                changed = not target.is_file() or tasks.content_hash(
+                    target.read_bytes()
+                ) != prior.get("sha256")
+            except OSError:
+                changed = True
+        else:
+            changed = target.exists()
+        if changed:
+            tasks.complete_action(
+                database,
+                action.action_id,
+                receipt={
+                    "error": "target_changed_since_dispatch",
+                    "ok": False,
+                    "output": None,
+                    "tool_id": action.tool_id,
+                    "truncated": False,
+                },
+                ok=False,
+                trace_id=trace_id,
+            )
+            return
+    result = await gateway.execute(
+        action.tool_id,
+        action.arguments,
+        allowed_tools={action.tool_id},
+        trace_id=trace_id,
+        session_id=task.session_id,
+    )
+    tasks.complete_action(
+        database,
+        action.action_id,
+        receipt=_receipt(result),
+        ok=result.ok,
+        trace_id=trace_id,
+        side_effect=(
+            gateway.registry.get(action.tool_id) is not None
+            and gateway.registry.get(action.tool_id).side_effect_level != "none"  # type: ignore[union-attr]
+        ),
+    )
+    actions = [value for value in tasks.list_actions(database, action.task_id) if value.receipt]
+    if len(actions) >= 2 and actions[-1].receipt == actions[-2].receipt:
+        repeat = 2
+        for previous in reversed(actions[:-2]):
+            if previous.receipt != actions[-1].receipt:
+                break
+            repeat += 1
+        tasks.record_event(
+            database,
+            action.task_id,
+            trace_id=trace_id,
+            event_type="loop_detected",
+            payload={"reason": "identical_observation", "repeat": repeat},
+        )
+
+
+def _prepare_write(
+    database: Database,
+    gateway: ToolGateway,
+    task: tasks.Task,
+    arguments: dict[str, Any],
+) -> tuple[str, dict[str, Any], bool]:
+    content = arguments["content"]
+    encoded = content.encode("utf-8")
+    cap = int(task.budgets["write_file_max_bytes"])
+    if len(encoded) > cap:
+        raise ArgumentsInvalidError("content_too_large")
+    target = gateway.workspace / arguments["path"]
+    prior: dict[str, Any] = {"exists": target.exists()}
+    requires_confirmation = target.exists()
+    if target.exists():
+        if not target.is_file() or target.is_symlink():
+            raise ArgumentsInvalidError("path_denied")
+        prior_bytes = target.read_bytes()
+        if len(prior_bytes) > cap:
+            raise ArgumentsInvalidError("prior_state_too_large")
+        prior["sha256"] = tasks.content_hash(prior_bytes)
+        try:
+            prior["content"] = prior_bytes.decode("utf-8")
+            prior["content_encoding"] = "utf-8"
+        except UnicodeDecodeError:
+            prior["content"] = base64.b64encode(prior_bytes).decode("ascii")
+            prior["content_encoding"] = "base64"
+    return tasks.content_hash(encoded), prior, requires_confirmation
+
+
+def _fingerprint_count(database: Database, task_id: str, tool_id: str, arg_hash: str) -> int:
+    return sum(
+        action.tool_id == tool_id and action.arguments_hash == arg_hash
+        for action in tasks.list_actions(database, task_id)
+    )
+
+
+async def _call_tool(
+    database: Database,
+    registry: ToolRegistry,
+    gateway: ToolGateway,
+    task: tasks.Task,
+    step: tasks.PlanStep,
+    decision: dict[str, Any],
+    *,
+    trace_id: str,
+    llm: LLMProvider,
+    context_settings: ContextSettings,
+) -> None:
+    tool_id = decision["tool_id"]
+    if tool_id not in step.tools:
+        tasks.deny_decision(
+            database, task.task_id, trace_id=trace_id, tool_id=tool_id, reason="tool_not_allowed"
+        )
+        return
+    try:
+        spec, arguments = gateway.prepare(
+            tool_id, decision["arguments"], allowed_tools=set(step.tools)
+        )
+    except ArgumentsInvalidError as error:
+        tasks.deny_decision(
+            database,
+            task.task_id,
+            trace_id=trace_id,
+            tool_id=tool_id,
+            reason=str(error),
+        )
+        return
+    if spec.side_effect_level != "none" and not _write_preconditions(
+        database, task, step, gateway.workspace
+    ):
+        tasks.deny_decision(
+            database,
+            task.task_id,
+            trace_id=trace_id,
+            tool_id=tool_id,
+            reason="gating_criterion_unmet",
+        )
+        return
+
+    arg_hash = tasks.arguments_hash(arguments)
+    repeats = _fingerprint_count(database, task.task_id, tool_id, arg_hash)
+    if repeats >= 2:
+        tasks.record_event(
+            database,
+            task.task_id,
+            trace_id=trace_id,
+            event_type="loop_detected",
+            payload={"arguments_hash": arg_hash, "repeat": repeats + 1, "tool_id": tool_id},
+        )
+    if repeats >= 3:
+        current = tasks.get(database, task.task_id)
+        if int(current.spent.get("revisions", 0)) < int(current.budgets["max_plan_revisions"]):
+            await plan.produce(
+                database,
+                llm,
+                registry,
+                task_id=task.task_id,
+                context_settings=context_settings,
+                trace_id=trace_id,
+                revision=True,
+            )
+        else:
+            tasks.transition(
+                database,
+                task.task_id,
+                "failed",
+                trace_id=trace_id,
+                result=tasks.partial_result(database, task.task_id, "repeated action loop"),
+            )
+        return
+
+    intent_hash = None
+    prior_state = None
+    requires_confirmation = False
+    if tool_id == "write_file":
+        try:
+            intent_hash, prior_state, requires_confirmation = _prepare_write(
+                database, gateway, task, arguments
+            )
+        except (ArgumentsInvalidError, OSError) as error:
+            tasks.deny_decision(
+                database,
+                task.task_id,
+                trace_id=trace_id,
+                tool_id=tool_id,
+                reason=str(error) or "write_policy_denied",
+            )
+            return
+
+    current_plan = tasks.get_plan(database, task.plan_id)
+    if current_plan is None:
+        raise ValueError("task has no committed plan")
+    attempt = tasks.action_attempt(database, task.task_id, step.step_id)
+    key = f"{task.task_id}:{current_plan.version}:{step.seq}:{attempt}"
+    try:
+        action = tasks.dispatch_action(
+            database,
+            task_id=task.task_id,
+            step_id=step.step_id,
+            tool_id=tool_id,
+            arguments=arguments,
+            idempotency_key=key,
+            trace_id=trace_id,
+            intent_hash=intent_hash,
+            prior_state=prior_state,
+            requires_confirmation=requires_confirmation,
+            prior_state_loader=(
+                (lambda: _prepare_write(database, gateway, task, arguments)[1:])
+                if tool_id == "write_file"
+                else None
+            ),
+        )
+    except (ArgumentsInvalidError, OSError) as error:
+        tasks.deny_decision(
+            database,
+            task.task_id,
+            trace_id=trace_id,
+            tool_id=tool_id,
+            reason=str(error) or "write_policy_denied",
+        )
+        return
+    if action.status != "pending":
+        # Idempotent replay: the durable receipt is authoritative.  A failed
+        # prior attempt must be retried under a new attempt key.
+        return
+    if not requires_confirmation:
+        await _execute_action(database, gateway, action, trace_id=trace_id)
+        current = tasks.get(database, task.task_id)
+        if (
+            spec.side_effect_level == "none"
+            and int(current.spent.get("steps", 0))
+            % int(current.budgets["checkpoint_every_read_steps"])
+            == 0
+        ):
+            tasks.write_checkpoint(
+                database,
+                task.task_id,
+                reason="read_interval",
+                trace_id=trace_id,
+                step_id=step.step_id,
+            )
+
+
+async def run_iteration(
+    database: Database,
+    llm: LLMProvider,
+    registry: ToolRegistry,
+    gateway: ToolGateway,
+    *,
+    task_id: str,
+    context_settings: ContextSettings,
+    trace_id: str | None = None,
+) -> None:
+    trace_id = trace_id or new_id("trace")
+    task = tasks.get(database, task_id)
+    if task.status in tasks.TERMINAL_STATUSES or task.status in tasks.WAITING_STATUSES:
+        return
+    if _budget_failure(database, task, trace_id=trace_id):
+        return
+
+    # Confirmation resumes the already-dispatched exact action; the model does
+    # not get a chance to alter its confirmed arguments.
+    if task.pending_action_id is not None:
+        action = tasks.get_action(database, task.pending_action_id)
+        if action.requires_confirmation and action.confirmed_at and task.status == "running":
+            await _execute_action(database, gateway, action, trace_id=trace_id)
+        return
+
+    if task.status == "queued":
+        task = tasks.transition(database, task_id, "planning", trace_id=trace_id)
+    if task.status == "planning":
+        try:
+            await plan.produce(
+                database,
+                llm,
+                registry,
+                task_id=task_id,
+                context_settings=context_settings,
+                trace_id=trace_id,
+            )
+        except plan.PlanRejected:
+            return
+        return
+    if task.status != "running":
+        return
+
+    current_step_ids = {step.step_id for step in tasks.get_steps(database, task.plan_id)}
+    observed = [
+        action
+        for action in tasks.list_actions(database, task_id)
+        if action.step_id in current_step_ids and action.receipt is not None
+    ]
+    if len(observed) >= 3 and observed[-1].receipt == observed[-2].receipt == observed[-3].receipt:
+        if int(task.spent.get("revisions", 0)) < int(task.budgets["max_plan_revisions"]):
+            await plan.produce(
+                database,
+                llm,
+                registry,
+                task_id=task_id,
+                context_settings=context_settings,
+                trace_id=trace_id,
+                revision=True,
+            )
+        else:
+            tasks.transition(
+                database,
+                task_id,
+                "failed",
+                trace_id=trace_id,
+                result=tasks.partial_result(database, task_id, "repeated observation loop"),
+            )
+        return
+
+    step = tasks.active_step(database, task_id)
+    steps = tasks.get_steps(database, task.plan_id)
+    spent = dict(task.spent)
+    spent["steps"] = int(spent.get("steps", 0)) + 1
+    task = tasks.update_runtime(database, task_id, trace_id=trace_id, spent=spent)
+    core_value = core.served(database)
+    all_steps_complete = bool(steps) and all(
+        value.status in {"completed", "skipped"} for value in steps
+    )
+    instruction = (
+        "All plan steps are complete. Return the finish decision with a concise summary string. "
+        "Do not return complete_step and do not call another tool."
+        if all_steps_complete
+        else "Choose exactly one next decision for the active plan step."
+    )
+    messages = assemble_agent_context(
+        settings=context_settings,
+        task=task,
+        steps=steps,
+        tool_schemas=registry.schemas(step.tools if step else []),
+        core_memory=core_value.content if core_value else None,
+        observations=tasks.recent_observations(database, task_id),
+        instruction=instruction,
+    )
+    decision: dict[str, Any] | None = None
+    invalid_reason = "structured output did not match the decision schema"
+    for attempt in range(2):
+        call_messages = messages
+        if attempt:
+            call_messages = [
+                *messages,
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your previous decision was rejected: {invalid_reason}. "
+                        "Return one corrected object matching the same decision schema."
+                    ),
+                },
+            ]
+        try:
+            raw = await llm.chat_structured(
+                call_messages,
+                schema_name=DECISION_SCHEMA_NAME,
+                schema=DECISION_SCHEMA,
+                max_output_tokens=int(task.budgets["max_output_tokens_decision"]),
+            )
+            candidate = validate_decision_document(raw)
+            if all_steps_complete and candidate["decision"] == "complete_step":
+                raise SchemaValueError("all_steps_complete_requires_finish")
+            decision = candidate
+            break
+        except StructuredOutputError:
+            invalid_reason = "structured output was not valid JSON for the decision schema"
+            continue
+        except SchemaValueError as error:
+            invalid_reason = str(error)
+            continue
+    if decision is None:
+        current = tasks.get(database, task_id)
+        spent = dict(current.spent)
+        spent["failures"] = int(spent.get("failures", 0)) + 1
+        spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+        tasks.update_runtime(
+            database,
+            task_id,
+            trace_id=trace_id,
+            spent=spent,
+            event_type="invalid_decision_output",
+            payload={"reason": invalid_reason, "schema": DECISION_SCHEMA_NAME},
+        )
+        return
+
+    kind = decision["decision"]
+    if kind == "call_tool":
+        if step is None or (decision.get("step_id") and decision["step_id"] != step.step_id):
+            tasks.deny_decision(
+                database,
+                task_id,
+                trace_id=trace_id,
+                tool_id=decision["tool_id"],
+                reason="step_not_active",
+            )
+            return
+        await _call_tool(
+            database,
+            registry,
+            gateway,
+            task,
+            step,
+            decision,
+            trace_id=trace_id,
+            llm=llm,
+            context_settings=context_settings,
+        )
+    elif kind == "complete_step":
+        if step is None or (decision.get("step_id") and decision["step_id"] != step.step_id):
+            reason = "all_steps_complete_use_finish" if all_steps_complete else "step_not_active"
+            tasks.record_event(
+                database,
+                task_id,
+                trace_id=trace_id,
+                event_type="decision_refused",
+                payload={"reason": reason},
+            )
+            return
+        failures, claims = _criteria(database, task_id, step, gateway.workspace)
+        if failures:
+            tasks.record_event(
+                database,
+                task_id,
+                trace_id=trace_id,
+                event_type="decision_refused",
+                payload={"reason": "completion_criteria_failed", "failures": failures},
+            )
+            return
+        tasks.complete_step(
+            database, task_id, step.step_id, trace_id=trace_id, claimed_criteria=claims
+        )
+    elif kind == "revise_plan":
+        current = tasks.get(database, task_id)
+        if int(current.spent.get("revisions", 0)) >= int(current.budgets["max_plan_revisions"]):
+            tasks.write_checkpoint(database, task_id, reason="read_interval", trace_id=trace_id)
+            tasks.record_event(
+                database,
+                task_id,
+                trace_id=trace_id,
+                event_type="budget_exhausted",
+                payload={"budget": "max_plan_revisions"},
+            )
+            tasks.transition(
+                database,
+                task_id,
+                "failed",
+                trace_id=trace_id,
+                result=tasks.partial_result(database, task_id, "plan revision budget exhausted"),
+            )
+            return
+        await plan.produce(
+            database,
+            llm,
+            registry,
+            task_id=task_id,
+            context_settings=context_settings,
+            trace_id=trace_id,
+            revision=True,
+        )
+    elif kind == "ask_user":
+        tasks.transition(
+            database,
+            task_id,
+            "waiting_for_user",
+            trace_id=trace_id,
+            result=decision["message"],
+            checkpoint_reason="waiting_for_user",
+        )
+    elif kind == "finish":
+        if not steps or any(value.status not in {"completed", "skipped"} for value in steps):
+            tasks.record_event(
+                database,
+                task_id,
+                trace_id=trace_id,
+                event_type="decision_refused",
+                payload={"reason": "unfinished_steps"},
+            )
+            return
+        tasks.transition(
+            database,
+            task_id,
+            "completed",
+            trace_id=trace_id,
+            result=decision["summary"],
+        )
+    else:
+        tasks.transition(
+            database,
+            task_id,
+            "failed",
+            trace_id=trace_id,
+            result=tasks.partial_result(database, task_id, decision["message"]),
+        )
+
+
+async def run_and_reschedule(
+    database: Database,
+    llm: LLMProvider,
+    registry: ToolRegistry,
+    gateway: ToolGateway,
+    *,
+    task_id: str,
+    context_settings: ContextSettings,
+    trace_id: str,
+) -> None:
+    await run_iteration(
+        database,
+        llm,
+        registry,
+        gateway,
+        task_id=task_id,
+        context_settings=context_settings,
+        trace_id=trace_id,
+    )
+    task = tasks.get(database, task_id)
+    if task.status == "running" and task.pending_action_id is None:
+        tasks.enqueue_step(database, task_id, trace_id=trace_id)

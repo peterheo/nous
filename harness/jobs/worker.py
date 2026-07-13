@@ -11,6 +11,8 @@ from harness.memory import consolidate, summarize
 from harness.memory.extraction import extract_turn
 from harness.store import jobs, memories
 from harness.store.db import Database
+from harness.tools.gateway import ToolGateway
+from harness.tools.registry import ToolRegistry
 
 
 class ActivityTracker:
@@ -32,6 +34,9 @@ class ActivityTracker:
             time.monotonic() - self._last_chat_finished >= idle_seconds
         )
 
+    def can_run_p1(self) -> bool:
+        return self._active_chats == 0
+
 
 class Worker:
     def __init__(
@@ -48,6 +53,10 @@ class Worker:
         consolidation_trigger_sessions: int | None = None,
         core_memory_budget: int = 1500,
         large_diff_fraction: float = 0.30,
+        agent_registry: ToolRegistry | None = None,
+        agent_gateway: ToolGateway | None = None,
+        context_settings=None,
+        workspace=None,
     ) -> None:
         self.database = database
         self.llm = llm
@@ -60,9 +69,49 @@ class Worker:
         self.consolidation_trigger_sessions = consolidation_trigger_sessions
         self.core_memory_budget = core_memory_budget
         self.large_diff_fraction = large_diff_fraction
+        self.agent_registry = agent_registry
+        self.agent_gateway = agent_gateway
+        self.context_settings = context_settings
+        self.workspace = workspace
 
     async def run_once(self) -> bool:
         """Run at most one supported job; return whether a job was claimed."""
+        if (
+            self.activity.can_run_p1()
+            and self.agent_registry is not None
+            and self.agent_gateway is not None
+            and self.context_settings is not None
+        ):
+            agent_job = jobs.claim_next(self.database, kinds={"agent_step"})
+            if agent_job is not None:
+                trace_id = str(agent_job.payload.get("trace_id") or new_id("trace"))
+                try:
+                    from harness.agent.loop import run_and_reschedule
+
+                    await run_and_reschedule(
+                        self.database,
+                        self.llm,
+                        self.agent_registry,
+                        self.agent_gateway,
+                        task_id=str(agent_job.payload["task_id"]),
+                        context_settings=self.context_settings,
+                        trace_id=trace_id,
+                    )
+                except asyncio.CancelledError:
+                    jobs.release(self.database, agent_job.job_id)
+                    raise
+                except Exception:
+                    jobs.fail(
+                        self.database,
+                        agent_job,
+                        max_attempts=self.max_attempts,
+                        trace_id=trace_id,
+                        session_id=None,
+                    )
+                else:
+                    jobs.complete(self.database, agent_job.job_id)
+                return True
+
         if not self.activity.can_run_p2(self.idle_seconds):
             return False
         if self.recent_turn_budget is not None and self.consolidation_trigger_sessions is not None:
@@ -140,6 +189,10 @@ class Worker:
     async def run(self, *, poll_interval_s: float = 0.25) -> None:
         """Poll until cancelled, yielding between empty or gated iterations."""
         jobs.requeue_running(self.database)
+        if self.workspace is not None and self.agent_registry is not None:
+            from harness.agent.recover import reconcile
+
+            reconcile(self.database, workspace=self.workspace)
         while True:
             handled = await self.run_once()
             if not handled:

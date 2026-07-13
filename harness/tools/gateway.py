@@ -49,7 +49,7 @@ def _contains_symlink(workspace: Path, relative: Path) -> bool:
     return False
 
 
-def _resolve_path(workspace: Path, value: str) -> str:
+def resolve_workspace_path(workspace: Path, value: str) -> str:
     candidate = Path(value)
     if (
         candidate.is_absolute()
@@ -70,7 +70,7 @@ def _validate_paths(workspace: Path, spec: ToolSpec, arguments: dict[str, Any]) 
         if name not in checked:
             continue
         if field.get("format") == "workspace_path":
-            checked[name] = _resolve_path(workspace, checked[name])
+            checked[name] = resolve_workspace_path(workspace, checked[name])
         elif field.get("format") == "workspace_glob":
             glob = Path(checked[name])
             if glob.is_absolute() or ".." in glob.parts:
@@ -104,6 +104,19 @@ class ToolGateway:
         self.registry = registry
         self.workspace = Path(workspace).expanduser().resolve()
 
+    def prepare(
+        self, tool_id: str, arguments: object, *, allowed_tools: set[str]
+    ) -> tuple[ToolSpec, dict[str, Any]]:
+        """Authorize and normalize arguments without executing the tool."""
+        spec = self.registry.get(tool_id)
+        if spec is None or tool_id not in allowed_tools:
+            raise ArgumentsInvalidError("tool_not_allowed")
+        validated = self.registry.validate(tool_id, arguments)
+        try:
+            return spec, _validate_paths(self.workspace, spec, validated)
+        except PathDeniedError as error:
+            raise ArgumentsInvalidError("path_denied") from error
+
     def _event(
         self,
         *,
@@ -130,17 +143,13 @@ class ToolGateway:
         trace_id: str,
         session_id: str | None,
     ) -> ToolResult:
-        spec = self.registry.get(tool_id)
-        if spec is None or tool_id not in allowed_tools:
-            return self._deny(tool_id, "tool_not_allowed", trace_id, session_id)
         try:
-            validated = self.registry.validate(tool_id, arguments)
-        except ArgumentsInvalidError:
-            return self._deny(tool_id, "invalid_arguments", trace_id, session_id)
-        try:
-            validated = _validate_paths(self.workspace, spec, validated)
-        except PathDeniedError:
-            return self._deny(tool_id, "path_denied", trace_id, session_id)
+            spec, validated = self.prepare(tool_id, arguments, allowed_tools=allowed_tools)
+        except ArgumentsInvalidError as error:
+            reason = str(error)
+            if reason not in {"tool_not_allowed", "path_denied"}:
+                reason = "invalid_arguments"
+            return self._deny(tool_id, reason, trace_id, session_id)
 
         self._event(
             trace_id=trace_id,

@@ -1,0 +1,362 @@
+from __future__ import annotations
+
+import pytest
+
+from harness.agent.loop import run_iteration
+from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
+from harness.config import AgentSettings, ContextSettings
+from harness.jobs.worker import ActivityTracker, Worker
+from harness.llm.fake import FakeLLM
+from harness.store import db, events, tasks
+from harness.tools.builtin import build_registry
+from harness.tools.gateway import ToolGateway
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    registry = build_registry(write_file_max_bytes=262144)
+    return database, workspace, registry, ToolGateway(database, registry, workspace)
+
+
+@pytest.mark.asyncio
+async def test_read_only_multi_step_sequence_and_contract(runtime):
+    database, workspace, registry, gateway = runtime
+    (workspace / "note.txt").write_text("hello", encoding="utf-8")
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Read the note",
+                    "tools": ["read_file"],
+                    "completion_criteria": [
+                        {
+                            "text": "Read succeeded",
+                            "verification": "observational",
+                            "evidence": "latest.ok",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            {"decision": "finish", "summary": "Read note.txt successfully."},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="Read note.txt",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    for _ in range(4):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_deadbeef",
+        )
+
+    completed = tasks.get(database, task.task_id)
+    assert completed.status == "completed"
+    assert completed.result == "Read note.txt successfully."
+    assert fake.structured_calls[0][1][0]["content"].startswith(EXECUTION_CONTRACT)
+    assert tasks.list_actions(database, task.task_id)[0].status == "completed"
+    event_types = {event.type for event in events.list_events(database)}
+    assert {
+        "plan_committed",
+        "action_dispatched",
+        "action_completed",
+        "checkpoint_written",
+    } <= event_types
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_side_effect_plan_is_rejected_twice(runtime):
+    database, _workspace, registry, gateway = runtime
+    invalid = {
+        "steps": [
+            {
+                "description": "Think first",
+                "tools": [],
+                "completion_criteria": [{"text": "Thought", "verification": "asserted"}],
+            },
+            {
+                "description": "Write",
+                "tools": ["write_file"],
+                "completion_criteria": [
+                    {
+                        "text": "Written",
+                        "verification": "deterministic",
+                        "validator": "file_exists(out.txt)",
+                    }
+                ],
+            },
+        ]
+    }
+    fake = FakeLLM()
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [invalid, invalid])
+    task = tasks.create(
+        database,
+        goal="Write out.txt",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id="trace_deadbeef",
+    )
+    assert tasks.get(database, task.task_id).status == "failed"
+    assert tasks.get_steps(database, tasks.get(database, task.task_id).plan_id) == []
+    assert [event.type for event in events.list_events(database)].count("plan_rejected") == 2
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_replan_names_allowed_tools_and_repairs(runtime):
+    database, _workspace, registry, gateway = runtime
+    invalid = {
+        "steps": [
+            {
+                "description": "Reply to the greeting",
+                "tools": ["respond"],
+                "completion_criteria": [{"text": "Replied", "verification": "asserted"}],
+            }
+        ]
+    }
+    valid = {
+        "steps": [
+            {
+                "description": "Acknowledge the greeting",
+                "tools": [],
+                "completion_criteria": [
+                    {"text": "Acknowledgement prepared", "verification": "asserted"}
+                ],
+            }
+        ]
+    }
+    fake = FakeLLM()
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [invalid, valid])
+    task = tasks.create(
+        database,
+        goal="Hi nous",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id="trace_deadbeef",
+    )
+
+    repaired = tasks.get(database, task.task_id)
+    assert repaired.status == "running"
+    assert tasks.get_steps(database, repaired.plan_id)[0].tools == []
+    repair_instruction = fake.structured_calls[1][1][-1]["content"]
+    assert (
+        'Registered tool IDs are exactly: ["read_file","search_files","write_file"]'
+        in repair_instruction
+    )
+    assert '"unknown_tools":["respond"]' in repair_instruction
+    rejected = [event for event in events.list_events(database) if event.type == "plan_rejected"]
+    assert rejected[0].payload["unknown_tools"] == ["respond"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_decision_repairs_once(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Record claim",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Claimed", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [{"wrong": "shape"}, {"decision": "complete_step"}],
+    )
+    task = tasks.create(
+        database,
+        goal="Record a claim",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    await run_iteration(
+        database, fake, registry, gateway, task_id=task.task_id, context_settings=ContextSettings()
+    )
+    await run_iteration(
+        database, fake, registry, gateway, task_id=task.task_id, context_settings=ContextSettings()
+    )
+    assert (
+        tasks.get_steps(database, tasks.get(database, task.task_id).plan_id)[0].status
+        == "completed"
+    )
+    assert not any(
+        event.type == "invalid_decision_output" for event in events.list_events(database)
+    )
+    assert (
+        "Your previous decision was rejected: decision_shape"
+        in fake.structured_calls[2][1][-1]["content"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_completed_plan_prompts_finish_and_accepts_message_as_summary(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Greet the user",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Greeting ready", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "complete_step"},
+            {"decision": "complete_step"},
+            {"decision": "finish", "message": "Hi! How can I help?"},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="Hi Nous",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    for _ in range(3):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+        )
+
+    completed = tasks.get(database, task.task_id)
+    assert completed.status == "completed"
+    assert completed.result == "Hi! How can I help?"
+    finish_messages = fake.structured_calls[-1][1]
+    assert any("All plan steps are complete" in message["content"] for message in finish_messages)
+    assert any("Do not return complete_step" in message["content"] for message in finish_messages)
+    assert "all_steps_complete_requires_finish" in finish_messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_decision_after_failed_repair_is_recorded(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Work",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Claim", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(DECISION_SCHEMA_NAME, [{"bad": 1}, {"still_bad": 2}])
+    task = tasks.create(
+        database,
+        goal="Exercise repair",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    await run_iteration(
+        database, fake, registry, gateway, task_id=task.task_id, context_settings=ContextSettings()
+    )
+    await run_iteration(
+        database, fake, registry, gateway, task_id=task.task_id, context_settings=ContextSettings()
+    )
+    assert tasks.get(database, task.task_id).spent["consecutive_failures"] == 1
+    assert any(event.type == "invalid_decision_output" for event in events.list_events(database))
+
+
+@pytest.mark.asyncio
+async def test_p1_worker_runs_without_waiting_for_p2_idle(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Complete",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Claim", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "complete_step"},
+            {"decision": "finish", "summary": "done"},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="worker task",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+    )
+    worker = Worker(
+        database,
+        fake,
+        activity=ActivityTracker(),
+        idle_seconds=999,
+        max_attempts=2,
+        agent_registry=registry,
+        agent_gateway=gateway,
+        context_settings=ContextSettings(),
+        workspace=gateway.workspace,
+    )
+    assert await worker.run_once() is True
+    assert await worker.run_once() is True
+    assert await worker.run_once() is True
+    assert tasks.get(database, task.task_id).status == "completed"

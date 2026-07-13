@@ -35,7 +35,7 @@ def search_files(workspace: Path, arguments: dict[str, Any]) -> dict[str, object
     return {"matches": matches}
 
 
-def build_registry() -> ToolRegistry:
+def build_registry(*, write_file_max_bytes: int | None = None) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(
         ToolSpec(
@@ -68,4 +68,8 @@ def build_registry() -> ToolRegistry:
             handler=search_files,
         )
     )
+    if write_file_max_bytes is not None:
+        from harness.tools.write import register_write_file
+
+        register_write_file(registry, max_bytes=write_file_max_bytes)
     return registry

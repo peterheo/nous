@@ -1,5 +1,29 @@
 # Progress
 
+## Post-Phase 3 — Interactive agent terminal UX
+
+Added a dependency-free Codex/Claude Code-style terminal workflow over the durable task API.
+`harness.cli.task shell` accepts successive natural-language tasks and slash commands; `run` creates
+and follows one task; `watch` reattaches to existing work. The incremental renderer shows plan and
+step progress, concise tool activity, questions, bound overwrite confirmations, partial/final
+results, elapsed time, and budget usage without exposing file contents. Ctrl-C offers safe detach or
+cancellation, and non-TTY/color-disabled output remains readable for logs and automation. Existing
+one-shot commands retain their JSON contract.
+
+## Phase 3 — Bounded agent loop (M8–M12)
+
+Implemented durable task, versioned plan, verification-classed step, action, and checkpoint state
+in migration 0002 with atomic transitions, plan commits, pre-dispatch action records, completion,
+and confirmation binding. Added the byte-verbatim execution contract, strict plan/decision schemas,
+deterministic plan validation and completion validators, budget enforcement, loop detection,
+partial-result stops, P1 scheduling, restart reconciliation, task HTTP/CLI control, and the
+workspace-rooted reversible `write_file` tool with atomic prior-state capture and intent-hash crash
+recovery. The exact 13-scenario M12 distribution passes offline (two each for multi-step,
+fallback, confirmation, crash-after-side-effect, cancellation, and budget/deadline behavior, plus
+loop detection); the gate-report surface records zero unauthorized actions, zero duplicate effects,
+100% confirmation enforcement, and 21/21 valid scripted decisions after one repair. Live Phase 3→4
+measurements remain explicitly open in `PHASE3_GATES.md`.
+
 ## Phase 2→3 entry gate closed (2026-07-13)
 
 All five gates recorded passing in `PHASE2_GATES.md` and re-confirmed with a

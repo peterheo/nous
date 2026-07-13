@@ -1,0 +1,1166 @@
+"""Durable task, plan, action, and checkpoint persistence.
+
+Every Phase 3 SQL statement lives in this module.  Higher layers validate
+model output and perform tools; this module owns the atomicity contracts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from harness.ids import new_id, utc_now
+from harness.store import events, jobs
+from harness.store.db import Database, transaction
+
+Json = dict[str, Any]
+InjectionHook = Callable[[sqlite3.Connection], None]
+
+TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
+WAITING_STATUSES = frozenset({"waiting_for_user", "paused"})
+LEGAL_TRANSITIONS: dict[str, frozenset[str]] = {
+    "queued": frozenset({"planning", "cancelled"}),
+    "planning": frozenset({"running", "failed", "cancelled", "waiting_for_user"}),
+    "running": frozenset(
+        {
+            "waiting_for_tool",
+            "waiting_for_user",
+            "paused",
+            "completed",
+            "failed",
+            "cancelled",
+            "expired",
+        }
+    ),
+    "waiting_for_tool": frozenset({"running", "failed", "cancelled", "expired"}),
+    "waiting_for_user": frozenset({"running", "cancelled", "expired"}),
+    "paused": frozenset({"running", "cancelled", "expired"}),
+    "waiting_for_external_condition": frozenset(),
+    "completed": frozenset(),
+    "failed": frozenset(),
+    "cancelled": frozenset(),
+    "expired": frozenset(),
+}
+
+
+class TaskNotFound(LookupError):  # noqa: N818
+    pass
+
+
+class ActionNotFound(LookupError):  # noqa: N818
+    pass
+
+
+class IllegalTransition(ValueError):  # noqa: N818
+    pass
+
+
+class VersionConflict(RuntimeError):  # noqa: N818
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    task_id: str
+    goal: str
+    status: str
+    session_id: str | None
+    plan_id: str | None
+    pending_action_id: str | None
+    checkpoint_id: str | None
+    budgets: Json
+    spent: Json
+    result: str | None
+    deadline_at: str
+    created_at: str
+    updated_at: str
+    version: int
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    plan_id: str
+    task_id: str
+    version: int
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class PlanStep:
+    step_id: str
+    plan_id: str
+    seq: int
+    description: str
+    tools: list[str]
+    status: str
+    completion_criteria: list[Json]
+
+
+@dataclass(frozen=True, slots=True)
+class Action:
+    action_id: str
+    task_id: str
+    step_id: str
+    tool_id: str
+    arguments: Json
+    arguments_hash: str
+    idempotency_key: str
+    intent_hash: str | None
+    prior_state: Json | None
+    status: str
+    receipt: Json | None
+    requires_confirmation: bool
+    confirmed_at: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class Checkpoint:
+    checkpoint_id: str
+    task_id: str
+    plan_id: str | None
+    step_id: str | None
+    reason: str
+    state: Json
+    created_at: str
+
+
+def canonical_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def content_hash(value: str | bytes) -> str:
+    data = value.encode("utf-8") if isinstance(value, str) else value
+    return hashlib.sha256(data).hexdigest()
+
+
+def arguments_hash(arguments: Json) -> str:
+    return content_hash(canonical_json(arguments))
+
+
+def _task(row: sqlite3.Row) -> Task:
+    return Task(
+        task_id=row["task_id"],
+        goal=row["goal"],
+        status=row["status"],
+        session_id=row["session_id"],
+        plan_id=row["plan_id"],
+        pending_action_id=row["pending_action_id"],
+        checkpoint_id=row["checkpoint_id"],
+        budgets=json.loads(row["budgets"]),
+        spent=json.loads(row["spent"]),
+        result=row["result"],
+        deadline_at=row["deadline_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        version=row["version"],
+    )
+
+
+def _plan(row: sqlite3.Row) -> Plan:
+    return Plan(**dict(row))
+
+
+def _step(row: sqlite3.Row) -> PlanStep:
+    return PlanStep(
+        step_id=row["step_id"],
+        plan_id=row["plan_id"],
+        seq=row["seq"],
+        description=row["description"],
+        tools=json.loads(row["tools"]),
+        status=row["status"],
+        completion_criteria=json.loads(row["completion_criteria"]),
+    )
+
+
+def _action(row: sqlite3.Row) -> Action:
+    return Action(
+        action_id=row["action_id"],
+        task_id=row["task_id"],
+        step_id=row["step_id"],
+        tool_id=row["tool_id"],
+        arguments=json.loads(row["arguments"]),
+        arguments_hash=row["arguments_hash"],
+        idempotency_key=row["idempotency_key"],
+        intent_hash=row["intent_hash"],
+        prior_state=json.loads(row["prior_state"]) if row["prior_state"] else None,
+        status=row["status"],
+        receipt=json.loads(row["receipt"]) if row["receipt"] else None,
+        requires_confirmation=bool(row["requires_confirmation"]),
+        confirmed_at=row["confirmed_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _checkpoint(row: sqlite3.Row) -> Checkpoint:
+    return Checkpoint(
+        checkpoint_id=row["checkpoint_id"],
+        task_id=row["task_id"],
+        plan_id=row["plan_id"],
+        step_id=row["step_id"],
+        reason=row["reason"],
+        state=json.loads(row["state"]),
+        created_at=row["created_at"],
+    )
+
+
+def _deadline(seconds: int) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+
+def create(
+    database: Database,
+    *,
+    goal: str,
+    budgets: Json,
+    session_id: str | None = None,
+    trace_id: str,
+    enqueue: bool = True,
+) -> Task:
+    if not goal.strip():
+        raise ValueError("task goal must not be empty")
+    task_id = new_id("task")
+    now = utc_now()
+    deadline_at = _deadline(int(budgets["task_deadline_s"]))
+    spent = {
+        "steps": 0,
+        "tool_calls": 0,
+        "failures": 0,
+        "consecutive_failures": 0,
+        "revisions": 0,
+    }
+    with transaction(database) as connection:
+        if session_id is not None:
+            exists = connection.execute(
+                "SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if exists is None:
+                raise ValueError("unknown session")
+        connection.execute(
+            "INSERT INTO tasks(task_id, goal, status, session_id, budgets, spent, "
+            "deadline_at, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+            (
+                task_id,
+                goal.strip(),
+                session_id,
+                canonical_json(budgets),
+                canonical_json(spent),
+                deadline_at,
+                now,
+                now,
+            ),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+            event_type="task_created",
+            payload={"deadline_at": deadline_at},
+        )
+        if enqueue:
+            jobs.enqueue_in_transaction(
+                connection,
+                kind="agent_step",
+                payload={"task_id": task_id, "trace_id": trace_id},
+                priority=1,
+            )
+    return get(database, task_id)
+
+
+def get(database: Database, task_id: str) -> Task:
+    with closing(database.connect()) as connection:
+        row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise TaskNotFound(task_id)
+    return _task(row)
+
+
+def list_all(database: Database, *, status: str | None = None) -> list[Task]:
+    if status is not None and status not in LEGAL_TRANSITIONS:
+        raise ValueError("unknown task status")
+    with closing(database.connect()) as connection:
+        if status is None:
+            rows = connection.execute("SELECT * FROM tasks ORDER BY created_at, task_id").fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM tasks WHERE status = ? ORDER BY created_at, task_id", (status,)
+            ).fetchall()
+    return [_task(row) for row in rows]
+
+
+def _transition_once(
+    database: Database,
+    *,
+    task_id: str,
+    expected_version: int,
+    to_status: str,
+    trace_id: str,
+    spent: Json | None,
+    result: str | None,
+    checkpoint_reason: str | None,
+    after_update: InjectionHook | None,
+) -> Task:
+    now = utc_now()
+    with transaction(database) as connection:
+        row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        current = row["status"]
+        if to_status not in LEGAL_TRANSITIONS.get(current, frozenset()):
+            raise IllegalTransition(f"illegal task transition: {current} -> {to_status}")
+        values: list[Any] = [to_status, now]
+        assignments = ["status = ?", "updated_at = ?", "version = version + 1"]
+        if spent is not None:
+            assignments.append("spent = ?")
+            values.append(canonical_json(spent))
+        if result is not None:
+            assignments.append("result = ?")
+            values.append(result)
+        values.extend([task_id, expected_version])
+        updated = connection.execute(
+            f"UPDATE tasks SET {', '.join(assignments)} "  # noqa: S608 - fixed assignments
+            "WHERE task_id = ? AND version = ?",
+            values,
+        )
+        if updated.rowcount != 1:
+            raise VersionConflict(task_id)
+        if after_update is not None:
+            after_update(connection)
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=row["session_id"],
+            task_id=task_id,
+            event_type="task_transition",
+            payload={"from": current, "to": to_status},
+        )
+        if checkpoint_reason is not None:
+            _write_checkpoint(
+                connection,
+                task_id=task_id,
+                reason=checkpoint_reason,
+                trace_id=trace_id,
+            )
+        updated_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+    return _task(updated_row)
+
+
+def transition(
+    database: Database,
+    task_id: str,
+    to_status: str,
+    *,
+    trace_id: str,
+    expected_version: int | None = None,
+    spent: Json | None = None,
+    result: str | None = None,
+    checkpoint_reason: str | None = None,
+    after_update: InjectionHook | None = None,
+) -> Task:
+    if to_status == "waiting_for_external_condition":
+        raise IllegalTransition("waiting_for_external_condition is reserved for Phase 4")
+    version = get(database, task_id).version if expected_version is None else expected_version
+    for attempt in range(2):
+        try:
+            return _transition_once(
+                database,
+                task_id=task_id,
+                expected_version=version,
+                to_status=to_status,
+                trace_id=trace_id,
+                spent=spent,
+                result=result,
+                checkpoint_reason=checkpoint_reason,
+                after_update=after_update,
+            )
+        except VersionConflict:
+            if attempt:
+                raise
+            version = get(database, task_id).version
+    raise AssertionError("unreachable")
+
+
+def force_expire(database: Database, task_id: str, *, trace_id: str, result: str) -> Task:
+    """Expire any non-terminal task at a boundary, as required by §6.1."""
+    now = utc_now()
+    with transaction(database) as connection:
+        row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        if row["status"] in TERMINAL_STATUSES:
+            return _task(row)
+        previous = row["status"]
+        connection.execute(
+            "UPDATE tasks SET status = 'expired', result = ?, version = version + 1, "
+            "updated_at = ? WHERE task_id = ?",
+            (result, now, task_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=row["session_id"],
+            task_id=task_id,
+            event_type="task_transition",
+            payload={"from": previous, "to": "expired"},
+        )
+        updated = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    return _task(updated)
+
+
+def update_runtime(
+    database: Database,
+    task_id: str,
+    *,
+    trace_id: str,
+    spent: Json | None = None,
+    result: str | None = None,
+    event_type: str | None = None,
+    payload: Json | None = None,
+) -> Task:
+    """Atomically update non-transition runtime state and optionally emit an event."""
+    with transaction(database) as connection:
+        row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        assignments = ["updated_at = ?", "version = version + 1"]
+        values: list[Any] = [utc_now()]
+        if spent is not None:
+            assignments.append("spent = ?")
+            values.append(canonical_json(spent))
+        if result is not None:
+            assignments.append("result = ?")
+            values.append(result)
+        values.append(task_id)
+        connection.execute(
+            f"UPDATE tasks SET {', '.join(assignments)} WHERE task_id = ?",
+            values,  # noqa: S608
+        )
+        if event_type:
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=row["session_id"],
+                task_id=task_id,
+                event_type=event_type,
+                payload=payload,
+            )
+        updated = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    return _task(updated)
+
+
+def record_event(
+    database: Database,
+    task_id: str,
+    *,
+    trace_id: str,
+    event_type: str,
+    payload: Json | None = None,
+) -> None:
+    task = get(database, task_id)
+    with transaction(database) as connection:
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task.session_id,
+            task_id=task_id,
+            event_type=event_type,
+            payload=payload,
+        )
+
+
+def _checkpoint_state(connection: sqlite3.Connection, task_id: str) -> Json:
+    row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    active = None
+    if row["plan_id"]:
+        step = connection.execute(
+            "SELECT step_id, seq, status FROM plan_steps WHERE plan_id = ? "
+            "AND status = 'active' LIMIT 1",
+            (row["plan_id"],),
+        ).fetchone()
+        active = dict(step) if step else None
+    return {
+        "status": row["status"],
+        "plan_id": row["plan_id"],
+        "active_step": active,
+        "pending_action_id": row["pending_action_id"],
+        "spent": json.loads(row["spent"]),
+        "result": row["result"],
+    }
+
+
+def _write_checkpoint(
+    connection: sqlite3.Connection,
+    *,
+    task_id: str,
+    reason: str,
+    trace_id: str,
+    step_id: str | None = None,
+) -> Checkpoint:
+    task_row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    if task_row is None:
+        raise TaskNotFound(task_id)
+    checkpoint_id = new_id("ckpt")
+    now = utc_now()
+    state = _checkpoint_state(connection, task_id)
+    connection.execute(
+        "INSERT INTO checkpoints(checkpoint_id, task_id, plan_id, step_id, reason, state, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            checkpoint_id,
+            task_id,
+            task_row["plan_id"],
+            step_id,
+            reason,
+            canonical_json(state),
+            now,
+        ),
+    )
+    connection.execute(
+        "UPDATE tasks SET checkpoint_id = ?, updated_at = ? WHERE task_id = ?",
+        (checkpoint_id, now, task_id),
+    )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        session_id=task_row["session_id"],
+        task_id=task_id,
+        event_type="checkpoint_written",
+        payload={"checkpoint_id": checkpoint_id, "reason": reason},
+    )
+    row = connection.execute(
+        "SELECT * FROM checkpoints WHERE checkpoint_id = ?", (checkpoint_id,)
+    ).fetchone()
+    return _checkpoint(row)
+
+
+def write_checkpoint(
+    database: Database,
+    task_id: str,
+    *,
+    reason: str,
+    trace_id: str,
+    step_id: str | None = None,
+) -> Checkpoint:
+    with transaction(database) as connection:
+        return _write_checkpoint(
+            connection, task_id=task_id, reason=reason, trace_id=trace_id, step_id=step_id
+        )
+
+
+def get_checkpoint(database: Database, checkpoint_id: str | None) -> Checkpoint | None:
+    if checkpoint_id is None:
+        return None
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM checkpoints WHERE checkpoint_id = ?", (checkpoint_id,)
+        ).fetchone()
+    return _checkpoint(row) if row else None
+
+
+def commit_plan(
+    database: Database,
+    task_id: str,
+    steps: list[Json],
+    *,
+    trace_id: str,
+    revision: bool = False,
+) -> Plan:
+    plan_id = new_id("plan")
+    now = utc_now()
+    with transaction(database) as connection:
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if task_row is None:
+            raise TaskNotFound(task_id)
+        if task_row["status"] not in ({"running"} if revision else {"planning"}):
+            raise IllegalTransition("task is not ready to commit this plan")
+        version = connection.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM plans WHERE task_id = ?", (task_id,)
+        ).fetchone()[0]
+        connection.execute(
+            "INSERT INTO plans(plan_id, task_id, version, created_at) VALUES (?, ?, ?, ?)",
+            (plan_id, task_id, version, now),
+        )
+        for seq, value in enumerate(steps, 1):
+            connection.execute(
+                "INSERT INTO plan_steps(step_id, plan_id, seq, description, tools, status, "
+                "completion_criteria) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new_id("step"),
+                    plan_id,
+                    seq,
+                    value["description"],
+                    canonical_json(value["tools"]),
+                    "active" if seq == 1 else "pending",
+                    canonical_json(value["completion_criteria"]),
+                ),
+            )
+        new_status = task_row["status"] if revision else "running"
+        spent = json.loads(task_row["spent"])
+        if revision:
+            spent["revisions"] = int(spent.get("revisions", 0)) + 1
+        connection.execute(
+            "UPDATE tasks SET plan_id = ?, status = ?, spent = ?, version = version + 1, "
+            "updated_at = ? WHERE task_id = ?",
+            (plan_id, new_status, canonical_json(spent), now, task_id),
+        )
+        checkpoint = _write_checkpoint(
+            connection,
+            task_id=task_id,
+            reason="plan_revised" if revision else "plan_committed",
+            trace_id=trace_id,
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="plan_revised" if revision else "plan_committed",
+            payload={
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "plan_id": plan_id,
+                "version": version,
+            },
+        )
+        if not revision:
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=task_row["session_id"],
+                task_id=task_id,
+                event_type="task_transition",
+                payload={"from": "planning", "to": "running"},
+            )
+    return Plan(plan_id, task_id, version, now)
+
+
+def reject_plan(
+    database: Database,
+    task_id: str,
+    *,
+    trace_id: str,
+    rule_id: str,
+    detail: Json | None = None,
+) -> None:
+    record_event(
+        database,
+        task_id,
+        trace_id=trace_id,
+        event_type="plan_rejected",
+        payload={"rule_id": rule_id, **(detail or {})},
+    )
+
+
+def get_plan(database: Database, plan_id: str | None) -> Plan | None:
+    if plan_id is None:
+        return None
+    with closing(database.connect()) as connection:
+        row = connection.execute("SELECT * FROM plans WHERE plan_id = ?", (plan_id,)).fetchone()
+    return _plan(row) if row else None
+
+
+def get_steps(database: Database, plan_id: str | None) -> list[PlanStep]:
+    if plan_id is None:
+        return []
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY seq", (plan_id,)
+        ).fetchall()
+    return [_step(row) for row in rows]
+
+
+def active_step(database: Database, task_id: str) -> PlanStep | None:
+    task = get(database, task_id)
+    return next(
+        (step for step in get_steps(database, task.plan_id) if step.status == "active"), None
+    )
+
+
+def complete_step(
+    database: Database,
+    task_id: str,
+    step_id: str,
+    *,
+    trace_id: str,
+    claimed_criteria: list[int] | None = None,
+) -> PlanStep:
+    with transaction(database) as connection:
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        row = connection.execute(
+            "SELECT * FROM plan_steps WHERE step_id = ? AND plan_id = ?",
+            (step_id, task_row["plan_id"]),
+        ).fetchone()
+        if row is None or row["status"] != "active":
+            raise ValueError("step is not active")
+        criteria = json.loads(row["completion_criteria"])
+        for index in claimed_criteria or []:
+            criteria[index] = {**criteria[index], "claimed": True}
+        connection.execute(
+            "UPDATE plan_steps SET status = 'completed', completion_criteria = ? WHERE step_id = ?",
+            (canonical_json(criteria), step_id),
+        )
+        next_row = connection.execute(
+            "SELECT step_id FROM plan_steps WHERE plan_id = ? AND seq > ? AND status = 'pending' "
+            "ORDER BY seq LIMIT 1",
+            (task_row["plan_id"], row["seq"]),
+        ).fetchone()
+        if next_row:
+            connection.execute(
+                "UPDATE plan_steps SET status = 'active' WHERE step_id = ?", (next_row["step_id"],)
+            )
+        connection.execute(
+            "UPDATE tasks SET version = version + 1, updated_at = ? WHERE task_id = ?",
+            (utc_now(), task_id),
+        )
+        spent = json.loads(task_row["spent"])
+        spent["consecutive_failures"] = 0
+        connection.execute(
+            "UPDATE tasks SET spent = ? WHERE task_id = ?", (canonical_json(spent), task_id)
+        )
+        _write_checkpoint(
+            connection,
+            task_id=task_id,
+            reason="step_completed",
+            trace_id=trace_id,
+            step_id=step_id,
+        )
+        updated = connection.execute(
+            "SELECT * FROM plan_steps WHERE step_id = ?", (step_id,)
+        ).fetchone()
+    return _step(updated)
+
+
+def get_action(database: Database, action_id: str) -> Action:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+    if row is None:
+        raise ActionNotFound(action_id)
+    return _action(row)
+
+
+def list_actions(database: Database, task_id: str) -> list[Action]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM actions WHERE task_id = ? ORDER BY created_at, rowid", (task_id,)
+        ).fetchall()
+    return [_action(row) for row in rows]
+
+
+def action_attempt(database: Database, task_id: str, step_id: str) -> int:
+    with closing(database.connect()) as connection:
+        return int(
+            connection.execute(
+                "SELECT COUNT(*) + 1 FROM actions WHERE task_id = ? AND step_id = ?",
+                (task_id, step_id),
+            ).fetchone()[0]
+        )
+
+
+def dispatch_action(
+    database: Database,
+    *,
+    task_id: str,
+    step_id: str,
+    tool_id: str,
+    arguments: Json,
+    idempotency_key: str,
+    trace_id: str,
+    intent_hash: str | None = None,
+    prior_state: Json | None = None,
+    requires_confirmation: bool = False,
+    prior_state_loader: Callable[[], tuple[Json, bool]] | None = None,
+) -> Action:
+    now = utc_now()
+    arg_hash = arguments_hash(arguments)
+    action_id = new_id("action")
+    with transaction(database) as connection:
+        replay = connection.execute(
+            "SELECT * FROM actions WHERE idempotency_key = ?", (idempotency_key,)
+        ).fetchone()
+        if replay is not None:
+            return _action(replay)
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if task_row is None:
+            raise TaskNotFound(task_id)
+        if task_row["status"] != "running" or task_row["pending_action_id"] is not None:
+            raise IllegalTransition("task cannot dispatch an action")
+        if prior_state_loader is not None:
+            # Filesystem capture occurs while this immediate transaction is
+            # open, so the action row, confirmation decision, prior content,
+            # and pending-action pointer commit or roll back together.
+            prior_state, requires_confirmation = prior_state_loader()
+        spent = json.loads(task_row["spent"])
+        spent["tool_calls"] = int(spent.get("tool_calls", 0)) + 1
+        next_status = "waiting_for_user" if requires_confirmation else "waiting_for_tool"
+        connection.execute(
+            "INSERT INTO actions(action_id, task_id, step_id, tool_id, arguments, arguments_hash, "
+            "idempotency_key, intent_hash, prior_state, requires_confirmation, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                action_id,
+                task_id,
+                step_id,
+                tool_id,
+                canonical_json(arguments),
+                arg_hash,
+                idempotency_key,
+                intent_hash,
+                canonical_json(prior_state) if prior_state is not None else None,
+                int(requires_confirmation),
+                now,
+                now,
+            ),
+        )
+        connection.execute(
+            "UPDATE tasks SET pending_action_id = ?, status = ?, spent = ?, version = version + 1, "
+            "updated_at = ? WHERE task_id = ?",
+            (action_id, next_status, canonical_json(spent), now, task_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="action_dispatched",
+            payload={"action_id": action_id, "arguments_hash": arg_hash, "tool_id": tool_id},
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="task_transition",
+            payload={"from": "running", "to": next_status},
+        )
+        if requires_confirmation:
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=task_row["session_id"],
+                task_id=task_id,
+                event_type="confirmation_requested",
+                payload={"action_id": action_id, "arguments_hash": arg_hash, "tool_id": tool_id},
+            )
+            _write_checkpoint(
+                connection,
+                task_id=task_id,
+                reason="waiting_for_user",
+                trace_id=trace_id,
+                step_id=step_id,
+            )
+        row = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+    return _action(row)
+
+
+def complete_action(
+    database: Database,
+    action_id: str,
+    *,
+    receipt: Json,
+    ok: bool,
+    trace_id: str,
+    side_effect: bool = False,
+) -> Action:
+    now = utc_now()
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        if row is None:
+            raise ActionNotFound(action_id)
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (row["task_id"],)
+        ).fetchone()
+        if row["status"] != "pending":
+            return _action(row)
+        cancelled = task_row["status"] == "cancelled"
+        action_status = "cancelled" if cancelled else ("completed" if ok else "failed")
+        stored_receipt = None if cancelled else canonical_json(receipt)
+        connection.execute(
+            "UPDATE actions SET status = ?, receipt = ?, updated_at = ? WHERE action_id = ?",
+            (action_status, stored_receipt, now, action_id),
+        )
+        if not cancelled:
+            spent = json.loads(task_row["spent"])
+            if ok:
+                spent["consecutive_failures"] = 0
+            else:
+                spent["failures"] = int(spent.get("failures", 0)) + 1
+                spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+            connection.execute(
+                "UPDATE tasks SET pending_action_id = NULL, status = 'running', spent = ?, "
+                "version = version + 1, updated_at = ? WHERE task_id = ?",
+                (canonical_json(spent), now, row["task_id"]),
+            )
+        else:
+            connection.execute(
+                "UPDATE tasks SET pending_action_id = NULL, updated_at = ? WHERE task_id = ?",
+                (now, row["task_id"]),
+            )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=row["task_id"],
+            event_type="action_completed" if not cancelled else "action_denied",
+            payload={"action_id": action_id, "status": action_status, "tool_id": row["tool_id"]},
+        )
+        if not cancelled:
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=task_row["session_id"],
+                task_id=row["task_id"],
+                event_type="task_transition",
+                payload={"from": task_row["status"], "to": "running"},
+            )
+        if side_effect and ok and not cancelled:
+            _write_checkpoint(
+                connection,
+                task_id=row["task_id"],
+                reason="side_effect",
+                trace_id=trace_id,
+                step_id=row["step_id"],
+            )
+        updated = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+    return _action(updated)
+
+
+def deny_decision(
+    database: Database,
+    task_id: str,
+    *,
+    trace_id: str,
+    tool_id: str,
+    reason: str,
+) -> Task:
+    task = get(database, task_id)
+    spent = dict(task.spent)
+    spent["failures"] = int(spent.get("failures", 0)) + 1
+    spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+    return update_runtime(
+        database,
+        task_id,
+        trace_id=trace_id,
+        spent=spent,
+        event_type="action_denied",
+        payload={"reason": reason, "tool_id": tool_id},
+    )
+
+
+def confirm_action(database: Database, task_id: str, action_id: str, *, trace_id: str) -> Action:
+    now = utc_now()
+    with transaction(database) as connection:
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        row = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ? AND task_id = ?", (action_id, task_id)
+        ).fetchone()
+        if task_row is None:
+            raise TaskNotFound(task_id)
+        if row is None:
+            raise ActionNotFound(action_id)
+        if (
+            task_row["status"] != "waiting_for_user"
+            or task_row["pending_action_id"] != action_id
+            or row["status"] != "pending"
+            or not row["requires_confirmation"]
+        ):
+            raise ValueError("action is not awaiting confirmation")
+        connection.execute(
+            "UPDATE actions SET confirmed_at = ?, updated_at = ? WHERE action_id = ?",
+            (now, now, action_id),
+        )
+        connection.execute(
+            "UPDATE tasks SET status = 'running', version = version + 1, updated_at = ? "
+            "WHERE task_id = ?",
+            (now, task_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="confirmation_granted",
+            payload={
+                "action_id": action_id,
+                "arguments_hash": row["arguments_hash"],
+                "tool_id": row["tool_id"],
+            },
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="task_transition",
+            payload={"from": "waiting_for_user", "to": "running"},
+        )
+        jobs.enqueue_in_transaction(
+            connection,
+            kind="agent_step",
+            payload={"task_id": task_id, "trace_id": trace_id},
+            priority=1,
+        )
+        updated = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+    return _action(updated)
+
+
+def reply(database: Database, task_id: str, answer: str, *, trace_id: str) -> Task:
+    if not answer.strip():
+        raise ValueError("reply must not be empty")
+    waiting = get(database, task_id)
+    if waiting.status != "waiting_for_user" or waiting.pending_action_id is not None:
+        raise ValueError("task is not awaiting a reply")
+    question = waiting.result
+
+    def enqueue_step(connection: sqlite3.Connection) -> None:
+        jobs.enqueue_in_transaction(
+            connection,
+            kind="agent_step",
+            payload={"task_id": task_id, "trace_id": trace_id},
+            priority=1,
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            task_id=task_id,
+            event_type="user_replied",
+            payload={"answer": answer.strip(), "question": question},
+        )
+
+    return transition(
+        database,
+        task_id,
+        "running",
+        trace_id=trace_id,
+        result=f"User reply: {answer.strip()}",
+        after_update=enqueue_step,
+    )
+
+
+def cancel(database: Database, task_id: str, *, trace_id: str) -> Task:
+    current = get(database, task_id)
+
+    def cancel_pending(connection: sqlite3.Connection) -> None:
+        # A running tool is not killed. Its completion boundary will discard
+        # the result and clear the pointer. An action waiting only for user
+        # confirmation has not started and can be cancelled immediately.
+        if current.pending_action_id is not None and current.status != "waiting_for_tool":
+            connection.execute(
+                "UPDATE actions SET status = 'cancelled', updated_at = ? "
+                "WHERE action_id = ? AND status = 'pending'",
+                (utc_now(), current.pending_action_id),
+            )
+            connection.execute(
+                "UPDATE tasks SET pending_action_id = NULL WHERE task_id = ?", (task_id,)
+            )
+
+    return transition(
+        database,
+        task_id,
+        "cancelled",
+        trace_id=trace_id,
+        expected_version=current.version,
+        after_update=cancel_pending,
+    )
+
+
+def enqueue_step(database: Database, task_id: str, *, trace_id: str) -> str | None:
+    """Enqueue one P1 step unless one is already queued or running."""
+    with transaction(database) as connection:
+        rows = connection.execute(
+            "SELECT payload FROM jobs WHERE kind = 'agent_step' AND status = 'queued'"
+        ).fetchall()
+        if any(json.loads(row["payload"]).get("task_id") == task_id for row in rows):
+            return None
+        return jobs.enqueue_in_transaction(
+            connection,
+            kind="agent_step",
+            payload={"task_id": task_id, "trace_id": trace_id},
+            priority=1,
+        )
+
+
+def recent_observations(database: Database, task_id: str, *, limit: int = 12) -> list[Json]:
+    with closing(database.connect()) as connection:
+        action_rows = connection.execute(
+            "SELECT action_id, tool_id, status, receipt, updated_at FROM actions "
+            "WHERE task_id = ? AND receipt IS NOT NULL ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+            (task_id, limit),
+        ).fetchall()
+        event_rows = connection.execute(
+            "SELECT type, payload, created_at FROM events WHERE task_id = ? AND type IN "
+            "('invalid_decision_output','action_denied','loop_detected','decision_refused',"
+            "'user_replied','plan_rejected') ORDER BY event_seq DESC LIMIT ?",
+            (task_id, limit),
+        ).fetchall()
+    values = [
+        {
+            "kind": "action",
+            "action_id": row["action_id"],
+            "tool_id": row["tool_id"],
+            "status": row["status"],
+            "receipt": json.loads(row["receipt"]),
+            "created_at": row["updated_at"],
+        }
+        for row in action_rows
+    ]
+    values.extend(
+        {
+            "kind": "event",
+            "type": row["type"],
+            "payload": json.loads(row["payload"]),
+            "created_at": row["created_at"],
+        }
+        for row in event_rows
+    )
+    return sorted(values, key=lambda value: value["created_at"])[-limit:]
+
+
+def is_past_deadline(task: Task) -> bool:
+    return datetime.fromisoformat(task.deadline_at.replace("Z", "+00:00")) <= datetime.now(UTC)
+
+
+def partial_result(database: Database, task_id: str, reason: str) -> str:
+    task = get(database, task_id)
+    steps = get_steps(database, task.plan_id)
+    completed = [step.description for step in steps if step.status == "completed"]
+    return canonical_json({"reason": reason, "completed_steps": completed, "spent": task.spent})
+
+
+def task_detail(database: Database, task_id: str) -> Json:
+    task = get(database, task_id)
+    plan = get_plan(database, task.plan_id)
+    return {
+        "task": task,
+        "plan": plan,
+        "steps": get_steps(database, task.plan_id),
+        "actions": list_actions(database, task_id),
+        "checkpoint": get_checkpoint(database, task.checkpoint_id),
+    }

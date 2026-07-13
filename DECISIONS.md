@@ -194,6 +194,35 @@ of falling back to a repeatable response; unexpected extra agent iterations shou
 No Phase 3 runtime surface is included. `BUILD_SPEC_PHASE3.md` §0 still forbids the migration,
 task store/API, agent loop, scheduling changes, and write tool until all five entry gates pass.
 
+## Phase 3 bounded agent loop (2026-07-13)
+
+The Phase 3 entry gate is closed, so the bounded agent runtime is now enabled in code while its
+shipped configuration remains `agent.enabled = false`. Tasks explicitly created through `POST
+/task` snapshot every budget; later configuration changes cannot expand a running task's authority.
+
+Migration 0002 adds a `tools` JSON column to `plan_steps`, although the SQL listing in
+`BUILD_SPEC_PHASE3.md` §5 accidentally omits it. Section 6.3 makes each step's declared tools the
+durable deterministic anchor for plan validation and the per-step allowlist; storing that list is
+therefore necessary to satisfy the behavioral contract after restart. The column is additive and
+does not alter any listed field or constraint.
+
+The fixed schema has no observations table. Durable observations are consequently read from action
+receipts plus the append-only task events (`invalid_decision_output`, denials, loop warnings,
+completion refusals, and user replies). This preserves the specified single-database source of truth
+without adding an unrequested store.
+
+For `write_file`, the target's prior bytes and overwrite-confirmation decision are captured while
+the action-dispatch `BEGIN IMMEDIATE` transaction is open, and commit with the pending action,
+intent hash, and event. The filesystem itself cannot participate in a SQLite transaction; the
+intent-hash reconciliation contract covers the only ambiguous seam (effect written, receipt not
+committed). Creating parent directories is limited to the already-authorized relative target, as
+the spec permits.
+
+P1 work is claimed whenever no interactive chat is active. The next P1 job is enqueued before the
+current job is marked done, leaving one queued successor and one running predecessor briefly; claim
+remains single-worker and strictly sequential. Startup first requeues the predecessor, then
+deduplicates task resumption against queued jobs.
+
 ## Post-M7 Phase 2 iteration (2026-07-11)
 
 The §5.1 deletion contract was amended after live validation showed a deleted fact persisting in

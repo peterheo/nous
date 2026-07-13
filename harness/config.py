@@ -70,6 +70,33 @@ class WorkspaceSettings(_Config):
     root: Path = Path("~/harness-workspace")
 
 
+class AgentSettings(_Config):
+    enabled: bool = False
+    max_steps: int = Field(default=20, gt=0)
+    max_tool_calls: int = Field(default=30, gt=0)
+    max_consecutive_failures: int = Field(default=3, gt=0)
+    max_plan_revisions: int = Field(default=3, ge=0)
+    task_deadline_s: int = Field(default=1800, gt=0)
+    max_output_tokens_plan: int = Field(default=900, gt=0)
+    max_output_tokens_decision: int = Field(default=400, gt=0)
+    checkpoint_every_read_steps: int = Field(default=5, gt=0)
+    write_file_max_bytes: int = Field(default=262144, gt=0)
+
+    def budget_snapshot(self) -> dict[str, int]:
+        """Return the immutable execution limits persisted with a task."""
+        return {
+            "max_steps": self.max_steps,
+            "max_tool_calls": self.max_tool_calls,
+            "max_consecutive_failures": self.max_consecutive_failures,
+            "max_plan_revisions": self.max_plan_revisions,
+            "task_deadline_s": self.task_deadline_s,
+            "max_output_tokens_plan": self.max_output_tokens_plan,
+            "max_output_tokens_decision": self.max_output_tokens_decision,
+            "checkpoint_every_read_steps": self.checkpoint_every_read_steps,
+            "write_file_max_bytes": self.write_file_max_bytes,
+        }
+
+
 class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
@@ -79,6 +106,7 @@ class Settings(_Config):
     jobs: JobSettings = JobSettings()
     consolidation: ConsolidationSettings = ConsolidationSettings()
     workspace: WorkspaceSettings = WorkspaceSettings()
+    agent: AgentSettings = AgentSettings()
 
 
 def load(path: str | Path = "config.toml") -> Settings:
