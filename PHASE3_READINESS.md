@@ -163,6 +163,11 @@ When all five gates are green with numbers recorded in
 `PHASE2_GATES.md`, note the date there and in this file, then begin M8
 per `BUILD_SPEC_PHASE3.md` §8 — acceptance tests first, as always.
 
+**Closed 2026-07-13.** All five gates recorded passing in
+`PHASE2_GATES.md` (gate 1: 51/54 = 0.94 on the real corpus; gate 2: 41
+verdicts, 0.0% irrelevant; gates 3/4/5 as recorded there). The
+`BUILD_SPEC_PHASE3.md` §0 entry gate is satisfied; M8 may begin.
+
 ## Standing cautions
 
 - The gates are the product: live validation already caught a design flaw

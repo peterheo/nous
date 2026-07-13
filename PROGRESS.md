@@ -1,5 +1,18 @@
 # Progress
 
+## Phase 2→3 entry gate closed (2026-07-13)
+
+All five gates recorded passing in `PHASE2_GATES.md` and re-confirmed with a
+fresh `harness.eval.gates --live` run: gate 1 at 51/54 = 0.94 recall on the
+real 54-fact corpus (29 user-authored / 25 assistant-authored probes), gate 2
+at 41 window-scoped human verdicts with 0 irrelevant (limit 5%), gate 3 zero
+secret hits, gate 4 covered by the amended §5.1 deletion contract's
+acceptance tests, gate 5 green with the relevance judge in the path (simple
+p95 3.22 s, memory-augmented p95 6.18 s, n = 50 each). Gate narrative
+headers updated from PROVISIONAL/FAILING to PASS with closure notes;
+`PHASE3_READINESS.md` Step 4 dated. Per `BUILD_SPEC_PHASE3.md` §0 the entry
+gate is satisfied: Phase 3 work begins at M8, acceptance tests before code.
+
 ## Post-M7 — Template-safe context assembly (2026-07-13)
 
 Diagnosed a live report ("it said it has no memory of my birthday, but the
