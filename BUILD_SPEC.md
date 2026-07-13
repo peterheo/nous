@@ -373,6 +373,17 @@ same schema → fall back to plain chat with tools disabled, and append an
 proceed with no memories + `degraded_retrieval` event. Any storage failure →
 HTTP 500 with trace_id, nothing partially committed.
 
+(Amendment 2026-07-13: the 2 s deadline covers only the deterministic
+retrieval stage — embed, FTS, KNN, fusion, budgeting. The §6.3 relevance
+judge is a generation call and runs OUTSIDE that deadline under its own
+bound (15 s); on judge timeout or error the budgeted pre-judge candidates
+are injected unjudged and a `degraded_retrieval` event records
+`judge_timeout`/`judge_error`. Rationale: with the judge inside the 2 s
+deadline, broad questions — more candidates, longer judge prompt — timed
+out and injected nothing, so recall silently failed on exactly the turns
+that most needed memory. Failing open costs at worst a reviewable
+precision lapse; failing closed cost silent recall loss.)
+
 ### 6.2 System Prompt (verbatim, block 1)
 
 ```text

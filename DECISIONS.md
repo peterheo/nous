@@ -1,5 +1,22 @@
 # Decisions
 
+## Relevance judge moved outside the retrieval deadline (2026-07-13)
+
+Live symptom: "memory only works if I call the model out." The event log
+showed six `degraded_retrieval` timeouts aligned with the zero-injection
+turns. Cause: the judge (a generation call) ran inside the spec's 2 s
+retrieval deadline, sized for the deterministic stage. Broad questions
+retrieve more candidates, produce a longer judge prompt, and run slower —
+so precisely the questions that most need memory ("what technical skills
+do I have?") timed out and injected nothing, while narrow callouts
+("you don't know my experience with AWS?") made shorter judge calls that
+fit. The correlation the user observed was the deadline race, not model
+mood. The judge now runs outside the 2 s stage under a 15 s bound; on
+judge timeout/error the budgeted pre-judge candidates inject unjudged with
+a `degraded_retrieval` event (`judge_timeout`/`judge_error`). Fail-open is
+deliberate: an occasional unjudged injection is visible and reviewable in
+the gate-2 workflow; silent recall loss is neither.
+
 ## Conditional tool clause in the system prompt (2026-07-13)
 
 Live sessions showed the model answering action requests ("set a reminder",

@@ -281,3 +281,78 @@ def test_fact_from_session_a_is_injected_for_paraphrased_probe_in_session_b(data
     ]
     assert len(retrieved) == 1
     assert "The user lives in Lisbon" in retrieved[0]
+
+
+def _seeded_judge_app(database, memory_settings):
+    settings = Settings(
+        embeddings=EmbeddingSettings(dimension=8),
+        jobs=JobSettings(idle_seconds_before_p2=0),
+        memory=memory_settings,
+    )
+    fake = FakeLLM(dimension=8)
+    fake.add_chat("I live in Lisbon", "Noted.")
+    fake.add_structured(
+        EXTRACTION_SCHEMA_NAME,
+        {
+            "memories": [
+                {
+                    "subject_key": "profile.home_city",
+                    "value": "The user lives in Lisbon",
+                    "type": "semantic",
+                    "confidence": "explicit",
+                    "source_span": "I live in Lisbon",
+                }
+            ]
+        },
+    )
+    fake.add_chat("Which city is my home?", "Your home city is Lisbon.")
+    app = create_app(settings=settings, database=database, llm=fake)
+    client = TestClient(app)
+    assert (
+        client.post("/chat", json={"session_id": None, "message": "I live in Lisbon"}).status_code
+        == 200
+    )
+    assert asyncio.run(app.state.worker.run_once()) is True  # extract
+    assert asyncio.run(app.state.worker.run_once()) is True  # embed
+    return client, fake
+
+
+def test_judge_timeout_fails_open_with_pre_judge_candidates(database, monkeypatch):
+    # The judge is a generation call and runs OUTSIDE the 2 s deterministic
+    # retrieval deadline; when it times out the budgeted pre-judge candidates
+    # inject unjudged. Silently answering without memory is the worse failure:
+    # in-deadline judging made broad questions time out and inject nothing.
+    client, fake = _seeded_judge_app(database, MemorySettings(relevance_judge_enabled=True))
+
+    async def timed_out_judge(*_args, **_kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(retrieval, "judge_relevance", timed_out_judge)
+
+    probe = client.post("/chat", json={"session_id": None, "message": "Which city is my home?"})
+
+    assert probe.status_code == 200
+    retrieved = [
+        message["content"]
+        for message in fake.chat_calls[-1]
+        if message["content"].startswith("[RETRIEVED MEMORY")
+    ]
+    assert len(retrieved) == 1
+    assert "The user lives in Lisbon" in retrieved[0]
+    degraded = [
+        event for event in events.list_events(database) if event.type == "degraded_retrieval"
+    ]
+    assert [event.payload for event in degraded] == [{"reason": "judge_timeout"}]
+
+
+def test_judge_empty_admission_injects_nothing_without_degrading(database):
+    client, fake = _seeded_judge_app(database, MemorySettings(relevance_judge_enabled=True))
+    fake.add_structured(RELEVANCE_SCHEMA_NAME, {"relevant_memory_ids": []})
+
+    probe = client.post("/chat", json={"session_id": None, "message": "Which city is my home?"})
+
+    assert probe.status_code == 200
+    assert not any(
+        message["content"].startswith("[RETRIEVED MEMORY") for message in fake.chat_calls[-1]
+    )
+    assert not any(event.type == "degraded_retrieval" for event in events.list_events(database))

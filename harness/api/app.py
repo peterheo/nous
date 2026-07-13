@@ -43,6 +43,11 @@ NO_TOOLS_CLAUSE = """No tools are available this turn. If the request requires a
 cannot perform, say that plainly; never describe or simulate performing an
 action."""
 
+# The relevance judge is a generation call; its deadline is separate from the
+# 2 s deterministic-retrieval deadline and sits inside the memory-mode latency
+# budget (§7: p95 ≤ 30 s) with the final response call.
+JUDGE_DEADLINE_S = 15.0
+
 CONTROL_SCHEMA_NAME = "control"
 CONTROL_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -382,12 +387,20 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         retrieved: list[ContextItem] = []
         if route.use_retrieval:
             try:
+                # The 2 s deadline covers only the deterministic stage
+                # (embed + FTS + KNN + fusion). The relevance judge is a
+                # generation call and MUST NOT run inside it: with the judge
+                # in-deadline, broad questions (more candidates, longer judge
+                # prompt) timed out and injected nothing, which read as
+                # "memory only works when I complain".
                 found = await asyncio.wait_for(
                     retrieval.search(
                         database,
                         llm,
                         queries=route.retrieval_queries,
-                        settings=settings.memory,
+                        settings=settings.memory.model_copy(
+                            update={"relevance_judge_enabled": False}
+                        ),
                         token_budget=settings.context.retrieval,
                         query_prefix=settings.embeddings.query_prefix,
                     ),
@@ -405,6 +418,32 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
                         },
                     )
             else:
+                if settings.memory.relevance_judge_enabled and found:
+                    try:
+                        found = await asyncio.wait_for(
+                            retrieval.judge_relevance(
+                                llm, queries=route.retrieval_queries, candidates=found
+                            ),
+                            timeout=JUDGE_DEADLINE_S,
+                        )
+                    except Exception as error:
+                        # Fail open: the budgeted pre-judge candidates inject
+                        # unjudged. A rare precision lapse is recoverable in
+                        # review; silently answering without memory is not.
+                        with transaction(database) as connection:
+                            events.append(
+                                connection,
+                                trace_id=trace_id,
+                                session_id=session.session_id,
+                                event_type="degraded_retrieval",
+                                payload={
+                                    "reason": (
+                                        "judge_timeout"
+                                        if isinstance(error, TimeoutError)
+                                        else "judge_error"
+                                    )
+                                },
+                            )
                 # The subject key travels with the value: a bare value like
                 # "South Korea" or "July 16, 1996" is ambiguous next to the
                 # question, and the model is instructed not to guess
