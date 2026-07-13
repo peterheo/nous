@@ -230,6 +230,15 @@ Earlier Phi-4-mini live numbers in this file are historical.
    prompt or model. It also occasionally echoes context-block labels in
    chat responses.
 4. Embedding task prefixes for nomic-embed (see gate 1).
+5. Retrieval-intent routing misses imperatives (found 2026-07-13, open):
+   the router triggers retrieval only on "?" or a `_REQUEST_OPENERS`
+   first word, so imperative requests ("Draft an email to my sister",
+   "Show me…") skip retrieval entirely — a missed-injection class
+   invisible to gate 1 (question-shaped probes) and gate 2 (which only
+   judges injections that happened). Symptom to watch: the assistant
+   "forgets" on task-shaped requests. Widen the opener list (or route on
+   imperative verbs) if observed; matters more once agent-mode goals are
+   phrased as imperatives.
 
 ## Verdict
 

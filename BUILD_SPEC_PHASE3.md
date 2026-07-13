@@ -477,8 +477,10 @@ Build: 12 scenarios (2 each: multi-step completion, tool failure/fallback,
 confirmation flow, crash-after-side-effect, cancellation, budget
 exhaustion) plus 1 loop-detection scenario; a gate-report runner writing
 JSON (like the golden runner) with: unauthorized-action count, duplicate
-side-effect count, structured-decision validity rate after one repair,
-cancellation and deadline demonstrations.
+side-effect count, confirmation-enforcement count (gated executions
+without a bound confirmation, must be 0 — added 2026-07-13; the Phase 4
+entry gate reads it from `PHASE3_GATES.md`), structured-decision validity
+rate after one repair, cancellation and deadline demonstrations.
 Done when: all scenarios pass offline; the report shows zero unauthorized
 actions, zero duplicate side effects, and ≥ 95% valid decisions after one
 repair across the scripted corpus; budget exhaustion returns a checkpoint

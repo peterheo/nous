@@ -1,5 +1,50 @@
 # Decisions
 
+## Phase 4 spec revised against the Phase 3 as-built interfaces (2026-07-13)
+
+`BUILD_SPEC_PHASE4.md` was written before Phase 3 (and before the
+2026-07-13 relevance-judge and template-safety amendments) existed. A
+review against the shipped Phase 3 code found five places where following
+the Phase 4 spec as written would fail or, in one case, cause a duplicate
+external send. Recorded as a new §0.1 addendum plus in-place amendments:
+
+- The registry's `confirmation_policy` and `side_effect_level` enums are
+  closed sets that reject Phase 4's `"always"` and any external level; M13
+  now explicitly extends them, and external tools must use
+  `side_effect_level: "external"` so plan validation and side-effect
+  checkpointing (which key off `!= "none"`) inherit automatically.
+- Startup reconciliation's fallback marks any non-`write_file` pending
+  action failed-for-retry — a crashed `send_email` would auto-retry. M14's
+  crash matrix now must cover the startup path, and recovery must route by
+  receipt class (verify-query for `verifiable`, user-routing for
+  `fire_and_forget`).
+- `checkpoints.reason` is CHECK-constrained; migration 0003 must rebuild
+  the table to admit the `waiting_for_external_condition` parking reason.
+  `actions.status` needs no change: an ambiguous send stays `pending`
+  until the user resolves it.
+- The §0 stop-line unlock quoted bullet fragments; it now names the full
+  `BUILD_SPEC_PHASE3.md` §9 bullets (so `send_email` is unambiguously
+  legal as a ratified exemplar and `web_search` unambiguously still needs
+  ratification).
+- Ledger items A and D predate the relevance judge: item A's reranker
+  slot is now fusion→reranker→judge, and both items' attribution tests
+  must first exclude judge-caused misses/admissions, which get judge
+  prompt iteration instead. The golden report will need pre-judge
+  candidate ranks if item A's trigger ever fires.
+
+Confirmed-correct assumptions were left alone: the registry has validated
+the three receipt-class names since M3, the seven prior transaction
+contracts count out, `jobs.run_after` supports §6.6's backoff polling, and
+`assemble_agent_context` is already template-safe for M14's untrusted
+observations.
+
+One beneficial Phase 3 deviation surfaced by the same review: the M12
+gate report records a confirmation-enforcement count although
+`BUILD_SPEC_PHASE3.md` M12's report-field list omits it. The
+implementation is right — Phase 4's entry gate item 3 requires exactly
+that number from `PHASE3_GATES.md` — so the M12 field list is amended to
+include it rather than the code changed.
+
 ## Relevance judge moved outside the retrieval deadline (2026-07-13)
 
 Live symptom: "memory only works if I call the model out." The event log

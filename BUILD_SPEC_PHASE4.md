@@ -50,12 +50,79 @@ classes, disclosure) are stable and not subject to this checkpoint.
 adds NO dependencies (Section 2). A Part II activation that needs a
 dependency must amend the allowlist inside its own activation entry.
 
+## 0.1 Phase 3 As-Built Addendum (recorded 2026-07-13)
+
+This spec predates the Phase 3 implementation. The following requirements
+come from the code Phase 3 actually shipped; where they touch a milestone,
+the milestone's acceptance criteria are amended in place below.
+
+1. **Registry enums are closed sets** (`harness/tools/registry.py`).
+   `confirmation_policy` validates against `{"not_required",
+   "required_when_overwriting"}` and `side_effect_level` against
+   `{"none", "local_reversible"}`. M13 MUST extend them with `"always"`
+   and `"external"` respectively; without this, registration of any
+   Part I tool fails. External tools MUST register
+   `side_effect_level: "external"`.
+2. **Side-effect semantics key off `side_effect_level != "none"`** in plan
+   validation (`agent/plan.py`), side-effect checkpointing
+   (`agent/loop.py`, `store/tasks.py`), and dispatch preconditions. The
+   `"external"` level therefore inherits the §9.1 verifiability rule and
+   side-effect checkpoints automatically. Phase 4 code MUST NOT
+   re-classify side effects by `tool_id` — that would silently exempt
+   external tools from those guards.
+3. **`ToolSpec` needs the disclosure fields.** M13 extends the registry
+   entry with `provider`, `hosts`, `data_categories`, and (for
+   `verifiable`) the `verify` handler; `fire_and_forget` registration
+   forces `max_retries = 0`. Host validation against `[egress]` happens at
+   registration (Section 4). These fields feed `external_calls` and the
+   confirmation disclosure; the model-visible `public_schema()` gains none
+   of them except what §6.4 already discloses to the user.
+4. **Startup reconciliation is class-blind today and MUST become
+   class-aware.** `agent/recover.py` reconciles a pending `write_file` by
+   intent hash and marks EVERY other pending action failed-for-retry as a
+   new attempt — correct for read-only tools, catastrophic for external
+   ones (a crashed `send_email` would auto-retry). M14/M15 MUST route
+   recovery by receipt class: `verifiable` → reconciliation query before
+   any retry; `fire_and_forget` → leave the action `pending`, park the
+   task in `waiting_for_user`, emit `external_ambiguity_routed`, never
+   retry. The M14 crash matrix MUST include the startup-reconciliation
+   path, not only the in-process seams.
+5. **SQLite CHECK constraints only grow by table rebuild.**
+   `checkpoints.reason` and `actions.status` are CHECK-constrained by
+   migration 0002. Parking per §6.6 writes a checkpoint with reason
+   `waiting_for_external_condition`; migration 0003 therefore MUST rebuild
+   the `checkpoints` table to admit it. `actions.status` needs no new
+   value: an ambiguous send stays `pending` until the user resolves it
+   (resolution completes or fails the action; a retry is a new action and
+   re-confirms).
+6. **Ambient interfaces Phase 4 reuses, confirmed as built:** the
+   `plan_steps.tools` column (DECISIONS 2026-07-13) is the durable
+   per-step allowlist and covers external tools unchanged; there is no
+   observations table — verify-handler evidence and fetched content
+   persist in action receipts under the existing 200 KB cap; the `jobs`
+   table has `run_after`, and §6.6's backoff polling MUST schedule through
+   it rather than busy-wait; `assemble_agent_context` is template-safe
+   (one system message, observations as user-role untrusted envelopes) per
+   the 2026-07-13 `BUILD_SPEC.md` §6.4 amendment — M14's fetched
+   observations ride that envelope, and the live template-survival test
+   SHOULD gain the agent context shape when M14 lands.
+
 **Stop-line amendments.** Once the entry gate passes, the following
-become in-scope UNDER THIS SPEC's contracts and nowhere else:
-`BUILD_SPEC.md` §9's "side-effecting or network-enabled tools";
-`BUILD_SPEC_PHASE3.md` §9's external side effects, egress,
-`fire_and_forget` tools, and the reserved `waiting_for_external_condition`
-state. OpenTelemetry remains stop-lined until its Section 7 trigger fires.
+become in-scope UNDER THIS SPEC's contracts and nowhere else. Named by
+their full bullets (clarified 2026-07-13 — a partial quotation left it
+ambiguous whether a bullet's remainder stayed in force):
+
+- `BUILD_SPEC.md` §9: "Side-effecting or network-enabled tools." — in full.
+- `BUILD_SPEC_PHASE3.md` §9: "External or network side effects; egress of
+  any kind. No `web_search`." — in full. Egress becomes legal only through
+  Part I's contracts; `web_search` (or any other external tool) still
+  requires ratification per §6.5 and this file's §9.
+- `BUILD_SPEC_PHASE3.md` §9: "`fire_and_forget` tools; email/messaging/
+  calendar anything." — in full; the same ratification requirement applies.
+- `BUILD_SPEC_PHASE3.md` §9: the reserved
+  `waiting_for_external_condition` state.
+
+OpenTelemetry remains stop-lined until its Section 7 trigger fires.
 Every other stop line in both prior specs remains in force.
 
 ---
@@ -219,7 +286,11 @@ categories that will leave the machine, taken from the registry entry —
 not from model output. Approval binds `(tool_id, arguments_hash,
 disclosure)`; any change re-gates. All `fire_and_forget` calls confirm
 every time; `verifiable` calls follow their registered
-`confirmation_policy`.
+`confirmation_policy`. The disclosure shown at confirmation MUST be read
+from the durable dispatch record (the `external_calls` row, which exists
+before confirmation because the Phase 3 flow dispatches, then parks in
+`waiting_for_user`), and `GET /task/{id}` MUST expose it — never
+recomputed from model output or transient state.
 
 ### 6.5 Tool Exemplars (provisional — §0 revision checkpoint applies)
 
@@ -293,7 +364,16 @@ the fraction of missed probes whose target memory appears in the
 top-20 candidates but not the top-8. Activation requires ≥ 50% of misses
 to be rank-caused; otherwise the deficit belongs to extraction or
 embeddings (item D or an embedder swap) — fix there first.
-*Slot:* between RRF fusion and `select_injected`. *Keep threshold:*
+*Judge exclusion (added 2026-07-13):* the retrieval path now ends in a
+relevance-judge admission stage (`BUILD_SPEC.md` §6.4). Before computing
+rank-attribution, exclude misses where the target was retrieved pre-judge
+but rejected by the judge — those are admission-caused and get judge
+prompt/schema iteration, not a reranker. Note the golden report currently
+records only post-admission injected IDs; the attribution command
+requires per-candidate pre-judge ranks, added to the report generator
+when this trigger fires.
+*Slot:* between RRF fusion and the relevance-judge admission stage (rank
+first, then admit); `select_injected` unchanged. *Keep threshold:*
 ≥ +5 points recall@8 on the same corpus. *Removal criterion:* < 2 points
 over the unranked baseline at any sunset review.
 
@@ -327,7 +407,10 @@ recall misses attributed (via item A's test) to extraction quality.
 *Attribution test:* re-run the extraction spot corpus live; activation
 requires candidate-quality failures (junk proposals, wrong values), not
 filter gaps — filter gaps are deterministic fixes in §6.4 of
-`BUILD_SPEC.md`.
+`BUILD_SPEC.md`. Since 2026-07-13 gate-2 precision is also mediated by
+the relevance judge: an irrelevant injection the judge admitted
+implicates the judge prompt first; only irrelevance originating in the
+stored memory itself (junk value, wrong fact) counts toward this item.
 *Slot:* the extract job's model call only; chat stays on the resident
 model; scheduling per design §12 (idle-gated, CPU or swapped).
 *Keep threshold:* gate-2 rate ≤ 2.5% on the same sampling protocol.
@@ -357,21 +440,26 @@ hardware change restores gate-5 green.
 ## 8. Milestones and Acceptance Criteria (Part I)
 
 ### M13 — Egress + credentials + disclosure schema
-Build: migration 0003, `tools/egress.py`, `tools/credentials.py`,
-`[egress]`/`[credentials]` config.
+Build: migration 0003 (including the `checkpoints` rebuild per §0.1),
+`tools/egress.py`, `tools/credentials.py`, the §0.1 registry extensions
+(`"always"`, `"external"`, disclosure fields), `[egress]`/`[credentials]`
+config.
 Done when: with `enabled = false` every external call is denied with
 `egress_denied` (deny-by-default proven); exact-host enforcement rejects
 subdomains, redirects off-host, and private-range resolutions; a
 credential fetched for a tool appears in NO sink (full-store and event
 scan in the test); registration of a tool with un-allowlisted hosts
-fails.
+fails; a plan step declaring an `"external"`-level tool is subject to the
+§9.1 verifiability rule exactly as a `write_file` step is.
 
 ### M14 — Verifiable class + `web_fetch`
 Build: verify-handler registration, reconciliation flow,
 `waiting_for_external_condition` transitions.
 Done when: a retry never executes before a reconciliation query; crash
 at every dispatch/execute/receipt seam reconciles to exactly-once against
-a `MockTransport` provider; reconciliation delay parks the task in
+a `MockTransport` provider — including through startup reconciliation,
+where the Phase 3 fail-and-retry default MUST NOT run for external
+receipt classes (§0.1 item 4); reconciliation delay parks the task in
 `waiting_for_external_condition` and deadline expiry routes to the user;
 fetched content arrives as an untrusted, capped observation.
 
