@@ -37,6 +37,12 @@ _REMINDER_NOUNS = {"remind", "reminder"}
 _PATH_HINT = re.compile(
     r"(?:^|\s)(?:\.?\.?/|~/|[\w.-]+/[\w./-]+|[\w.-]+\.[A-Za-z0-9]{1,12})(?:\s|$)"
 )
+_SIDE_EFFECT_GUIDANCE = (
+    "\nSide-effect verification rule: Every step through the final side-effect step must have at "
+    "least one deterministic or observational completion criterion; asserted-only criteria are "
+    "not sufficient there. For a step verified by its tool result, use observational evidence "
+    'such as "latest.ok".'
+)
 
 
 def _goal_authorizes_write_file(goal: str) -> bool:
@@ -118,7 +124,19 @@ def validate_plan(
                 criterion["verification"] in {"deterministic", "observational"}
                 for criterion in step["completion_criteria"]
             ):
-                raise PlanRejected("P3_SIDE_EFFECT_VERIFIABILITY")
+                raise PlanRejected(
+                    "P3_SIDE_EFFECT_VERIFIABILITY",
+                    {
+                        "requirement": (
+                            "Every step through the final side-effect step needs a deterministic "
+                            "or observational criterion. Asserted-only criteria are insufficient."
+                        ),
+                        "tool_result_example": {
+                            "evidence": "latest.ok",
+                            "verification": "observational",
+                        },
+                    },
+                )
 
     if estimate_tokens(tasks.canonical_json(steps)) > int(task.budgets["max_output_tokens_plan"]):
         raise PlanRejected("P4_TOKEN_BUDGET")
@@ -161,6 +179,7 @@ async def produce(
                 )
                 + f"\nRegistered tool IDs are exactly: {tasks.canonical_json(allowed_tools)}."
                 + " Use an empty tools array for steps that need no tool. Never invent a tool ID."
+                + _SIDE_EFFECT_GUIDANCE
                 + (
                     f"\nThe previous plan was rejected by {last_rule}: "
                     f"{tasks.canonical_json(last_detail)}. Return a corrected plan."

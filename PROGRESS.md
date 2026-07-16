@@ -1,5 +1,15 @@
 # Progress
 
+## Post-Phase 4 — Reminder plan repair guidance (2026-07-16)
+
+The first live end-to-end adapter request failed safely before dispatch because two model plans put
+an asserted-only criterion before the reminder side effect. `P3_SIDE_EFFECT_VERIFIABILITY` correctly
+rejected both, but its repair detail was empty. Planning now states the unchanged rule explicitly on
+the initial attempt and returns actionable requirement text plus the `latest.ok` observational
+evidence pattern after rejection. A regression reproduces the exact live request, proves the bad
+plan is rejected, and proves its repaired `create_reminder` plan commits. The complete offline suite
+now passes 200 tests with two live tests deselected; all 98 Python files pass Ruff lint and format.
+
 ## Phase 4 Vikunja reminder adapter implemented (2026-07-16)
 
 Implemented the concrete `create_reminder` provider in the independent `nous-reminders` submodule.
