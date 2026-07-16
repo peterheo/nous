@@ -1,5 +1,19 @@
 # Progress
 
+## Phase 4 Vikunja reminder adapter implemented (2026-07-16)
+
+Implemented the concrete `create_reminder` provider in the independent `nous-reminders` submodule.
+The authenticated standard-library service validates and UTC-normalizes the ratified request,
+commits a durable SQLite idempotency ledger before mutation, embeds a deterministic hashed marker in
+Vikunja task descriptions, reconciles before creation, replays same-intent receipts, rejects changed
+intent, and reconstructs state after an ambiguous response or missing ledger. Compose adds a
+non-root, read-only, loopback-bound adapter with health checks and secret-safe build context;
+operations now include ledger integrity and online backup. Thirteen adapter acceptance tests pass,
+Ruff is clean, Compose validates, and shell syntax checks pass. The local Docker daemon was not
+running, so the actual image build and live end-to-end Nous confirmation remain for the Ubuntu host.
+This provider implementation is post-M16 operational work, not M17 or Phase 4 Part II. Details are
+in `build_history/phase4/{implementation,verification}/VIKUNJA_ADAPTER_*.md`.
+
 ## Phase 4 reminder-provider pilot validated (2026-07-16)
 
 Deployed the independent `peterheo/nous-reminders` repository on a separate Ubuntu host using
