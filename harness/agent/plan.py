@@ -43,6 +43,13 @@ _SIDE_EFFECT_GUIDANCE = (
     "not sufficient there. For a step verified by its tool result, use observational evidence "
     'such as "latest.ok".'
 )
+_OBSERVATION_GUIDANCE = (
+    "\nObservational evidence paths address the tool receipt envelope. Use latest.ok for overall "
+    "success or latest.output.<field> for returned tool data, for example "
+    "latest.output.iso8601 or latest.output.result. Tool return fields are never direct children "
+    "of latest."
+)
+_RECEIPT_FIELDS = frozenset({"error", "ok", "output", "tool_id", "truncated"})
 
 
 def _goal_authorizes_write_file(goal: str) -> bool:
@@ -108,6 +115,22 @@ def validate_plan(
                 raise PlanRejected("P2_VALIDATOR_REGISTERED")
             if verification == "observational" and not isinstance(criterion.get("evidence"), str):
                 raise PlanRejected("P2_EVIDENCE_REQUIRED")
+            if verification == "observational":
+                evidence = criterion["evidence"]
+                action_id, separator, path = evidence.partition(".")
+                root = path.split(".", 1)[0]
+                if action_id == "latest" and (not separator or root not in _RECEIPT_FIELDS):
+                    raise PlanRejected(
+                        "P2_EVIDENCE_PATH",
+                        {
+                            "invalid_evidence": evidence,
+                            "requirement": (
+                                "Use latest.ok for tool success or latest.output.<field> for "
+                                "returned tool data."
+                            ),
+                            "receipt_fields": sorted(_RECEIPT_FIELDS),
+                        },
+                    )
 
     side_effect_indexes = [
         index
@@ -180,6 +203,7 @@ async def produce(
                 + f"\nRegistered tool IDs are exactly: {tasks.canonical_json(allowed_tools)}."
                 + " Use an empty tools array for steps that need no tool. Never invent a tool ID."
                 + _SIDE_EFFECT_GUIDANCE
+                + _OBSERVATION_GUIDANCE
                 + (
                     f"\nThe previous plan was rejected by {last_rule}: "
                     f"{tasks.canonical_json(last_detail)}. Return a corrected plan."

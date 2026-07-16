@@ -20,7 +20,7 @@ from harness.agent.schema import (
 from harness.config import ContextSettings, MemorySettings
 from harness.ids import new_id
 from harness.llm.client import LLMProvider, StructuredOutputError
-from harness.store import core, tasks
+from harness.store import core, events, tasks
 from harness.store.db import Database
 from harness.tools.gateway import ToolGateway, ToolResult
 from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
@@ -672,13 +672,51 @@ async def run_iteration(
             return
         failures, claims = _criteria(database, task_id, step, gateway.workspace)
         if failures:
+            payload = {
+                "reason": "completion_criteria_failed",
+                "failures": failures,
+                "step_id": step.step_id,
+            }
+            previous = events.latest_for_task(database, task_id, "decision_refused")
             tasks.record_event(
                 database,
                 task_id,
                 trace_id=trace_id,
                 event_type="decision_refused",
-                payload={"reason": "completion_criteria_failed", "failures": failures},
+                payload=payload,
             )
+            if previous is not None and previous.payload == payload:
+                tasks.record_event(
+                    database,
+                    task_id,
+                    trace_id=trace_id,
+                    event_type="loop_detected",
+                    payload={"reason": "repeated_completion_refusal", "step_id": step.step_id},
+                )
+                current = tasks.get(database, task_id)
+                if int(current.spent.get("revisions", 0)) < int(
+                    current.budgets["max_plan_revisions"]
+                ):
+                    await plan.produce(
+                        database,
+                        llm,
+                        registry,
+                        task_id=task_id,
+                        context_settings=context_settings,
+                        trace_id=trace_id,
+                        revision=True,
+                        retrieved_memories=retrieved_memories,
+                    )
+                else:
+                    tasks.transition(
+                        database,
+                        task_id,
+                        "failed",
+                        trace_id=trace_id,
+                        result=tasks.partial_result(
+                            database, task_id, "repeated completion refusal"
+                        ),
+                    )
             return
         tasks.complete_step(
             database, task_id, step.step_id, trace_id=trace_id, claimed_criteria=claims

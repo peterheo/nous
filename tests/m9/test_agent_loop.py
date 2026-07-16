@@ -587,6 +587,70 @@ async def test_completed_plan_prompts_finish_and_accepts_message_as_summary(runt
 
 
 @pytest.mark.asyncio
+async def test_repeated_completion_refusal_revises_plan(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+
+    def time_plan(evidence: str):
+        return {
+            "steps": [
+                {
+                    "description": "Get the current time",
+                    "tools": ["get_current_time"],
+                    "completion_criteria": [
+                        {
+                            "text": "A timestamp was returned",
+                            "verification": "observational",
+                            "evidence": evidence,
+                        }
+                    ],
+                }
+            ]
+        }
+
+    fake.add_structured_sequence(
+        PLAN_SCHEMA_NAME,
+        [time_plan("latest.output.missing"), time_plan("latest.output.iso8601")],
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {
+                "decision": "call_tool",
+                "tool_id": "get_current_time",
+                "arguments": {"timezone": "local"},
+            },
+            {"decision": "complete_step"},
+            {"decision": "complete_step"},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="Get the current time",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    for _ in range(4):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_deadbeef",
+        )
+
+    revised = tasks.get(database, task.task_id)
+    criterion = tasks.get_steps(database, revised.plan_id)[0].completion_criteria[0]
+    assert revised.spent["revisions"] == 1
+    assert criterion["evidence"] == "latest.output.iso8601"
+    assert any(event.type == "plan_revised" for event in events.list_events(database))
+
+
+@pytest.mark.asyncio
 async def test_invalid_decision_after_failed_repair_is_recorded(runtime):
     database, _workspace, registry, gateway = runtime
     fake = FakeLLM()

@@ -80,3 +80,13 @@ def list_events(database: Database) -> list[Event]:
     with closing(database.connect()) as connection:
         rows = connection.execute("SELECT * FROM events ORDER BY event_seq").fetchall()
     return [_from_row(row) for row in rows]
+
+
+def latest_for_task(database: Database, task_id: str, event_type: str) -> Event | None:
+    """Return the newest event of one type for a task, if present."""
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM events WHERE task_id = ? AND type = ? ORDER BY event_seq DESC LIMIT 1",
+            (task_id, event_type),
+        ).fetchone()
+    return _from_row(row) if row else None

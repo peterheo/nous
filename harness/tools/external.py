@@ -107,15 +107,30 @@ def register_external_tools(registry: ToolRegistry, *, provider_host: str) -> No
     registry.register(
         ToolSpec(
             tool_id="create_reminder",
-            description="Create a reminder with the configured external provider.",
+            description=(
+                "Create a reminder with the configured external provider. remind_at must be a "
+                "timezone-aware RFC3339 timestamp such as 2026-08-01T13:00:00Z."
+            ),
             input_schema={
                 "type": "object",
                 "required": ["title", "remind_at"],
                 "additionalProperties": False,
                 "properties": {
-                    "title": {"type": "string", "maxLength": 512},
-                    "remind_at": {"type": "string", "maxLength": 128},
-                    "notes": {"type": "string", "maxLength": 4096},
+                    "title": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "Reminder title.",
+                    },
+                    "remind_at": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "description": "Timezone-aware RFC3339 timestamp.",
+                    },
+                    "notes": {
+                        "type": "string",
+                        "maxLength": 4096,
+                        "description": "Optional reminder notes.",
+                    },
                 },
             },
             handler=_create_reminder(provider_host),

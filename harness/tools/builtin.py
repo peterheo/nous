@@ -147,7 +147,8 @@ def build_registry(
         ToolSpec(
             tool_id="calculate",
             description=(
-                "Evaluate arithmetic using numbers, parentheses, +, -, *, /, //, %, and **."
+                "Evaluate arithmetic using numbers, parentheses, +, -, *, /, //, %, and **; "
+                "the numeric answer is returned at receipt path output.result."
             ),
             input_schema={
                 "type": "object",
@@ -176,7 +177,10 @@ def build_registry(
     registry.register(
         ToolSpec(
             tool_id="get_current_time",
-            description="Get the current host-local time or UTC time.",
+            description=(
+                "Get the current host-local time or UTC time; the timezone-aware timestamp is "
+                "returned at receipt path output.iso8601."
+            ),
             input_schema={
                 "type": "object",
                 "additionalProperties": False,

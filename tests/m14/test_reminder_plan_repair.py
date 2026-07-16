@@ -83,3 +83,58 @@ async def test_reminder_plan_repairs_asserted_step_before_side_effect(tmp_path):
     rejected = [event for event in events.list_events(database) if event.type == "plan_rejected"]
     assert rejected[-1].payload["rule_id"] == "P3_SIDE_EFFECT_VERIFIABILITY"
     assert "requirement" in rejected[-1].payload
+
+
+@pytest.mark.asyncio
+async def test_plan_repairs_tool_field_outside_receipt_output(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database)
+    registry = build_registry()
+    task = tasks.create(
+        database,
+        goal="Get the current local time.",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    tasks.transition(database, task.task_id, "planning", trace_id="trace_deadbeef")
+
+    def time_plan(evidence: str):
+        return {
+            "steps": [
+                {
+                    "description": "Get the current local time",
+                    "tools": ["get_current_time"],
+                    "completion_criteria": [
+                        {
+                            "text": "The tool returns a local timestamp",
+                            "verification": "observational",
+                            "evidence": evidence,
+                        }
+                    ],
+                }
+            ]
+        }
+
+    fake = FakeLLM()
+    fake.add_structured_sequence(
+        PLAN_SCHEMA_NAME,
+        [time_plan("latest.time"), time_plan("latest.output.iso8601")],
+    )
+
+    committed = await produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id="trace_deadbeef",
+    )
+
+    criterion = tasks.get_steps(database, committed.plan_id)[0].completion_criteria[0]
+    assert criterion["evidence"] == "latest.output.iso8601"
+    repair_instruction = fake.structured_calls[1][1][-1]["content"]
+    assert "P2_EVIDENCE_PATH" in repair_instruction
+    assert "latest.output.<field>" in repair_instruction
+    rejected = [event for event in events.list_events(database) if event.type == "plan_rejected"]
+    assert rejected[-1].payload["invalid_evidence"] == "latest.time"
