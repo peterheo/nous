@@ -1,5 +1,18 @@
 # Progress
 
+## Phase 4 reminder-provider pilot validated (2026-07-16)
+
+Deployed the independent `peterheo/nous-reminders` repository on a separate Ubuntu host using
+Vikunja 2.3.0, persistent SQLite, a loopback-only container port, tailnet-only HTTPS through
+Tailscale Serve, and Gmail SMTP with an app password. A scoped Vikunja token created an exact-time
+task through the API; after SMTP enablement, both Gmail and the Vikunja bell delivered. A controlled
+API reminder also delivered after a container restart, and the checked-in dump script created a
+backup successfully. One earlier UI-created reminder did not fire after a restart and remains an
+unexplained anomaly. Vikunja's minute-window scheduler also provides no downtime catch-up, so the
+planned adapter still requires durable idempotency, reconciliation, and a missed-reminder auditor.
+Full evidence is recorded in `build_history/phase4/verification/VIKUNJA_PROVIDER_PILOT.md`. This is
+post-M16 operational validation; it activates neither M17 nor Phase 4 Part II.
+
 ## Phase 4 Part I complete — External side effects (M13–M16, 2026-07-16)
 
 Implemented the ratified external-action framework in milestone order. M13 adds migration 0003,

@@ -1,5 +1,28 @@
 # Decisions
 
+## Self-hosted Vikunja is the reminder provider behind a Nous adapter (2026-07-16)
+
+Use the independently deployable private `peterheo/nous-reminders` repository, pinned into Nous as
+the `deploy/nous-reminders` submodule, to host the reminder provider and its future adapter. The
+provider is Vikunja 2.3.0 on a separate Ubuntu machine, with SQLite persistence, loopback-only
+container binding, tailnet-only HTTPS through Tailscale Serve, Gmail SMTP fallback, registration
+disabled after bootstrap, and a least-privilege Vikunja API token. Deployment secrets and runtime
+data remain ignored and uncommitted.
+
+The provider pilot passed API task creation, exact timestamp preservation, Gmail delivery, Vikunja
+in-app delivery, a controlled restart-before-due test, and backup creation. An earlier UI-created
+reminder missed after a restart and remains an explicit anomaly rather than being discarded from the
+record. More importantly, Vikunja v2.3.0's cron checks only the coming minute and performs no
+startup catch-up for reminders that became due during downtime.
+
+Nous will therefore call a narrow adapter, not Vikunja directly. The adapter must implement the
+already-ratified `POST /reminders` and `GET /reminders/by-idempotency/<key>` contract, translate to
+Vikunja tasks, persist a durable idempotency ledger, embed a deterministic marker for recovery, and
+reconcile before retrying. A missed-reminder auditor is required before treating delivery as
+durable. Backup restore and off-host retention remain production-hardening work. This provider
+selection implements the existing `create_reminder` capability boundary and does not activate M17,
+calendar creation, email sending as an agent tool, or any Phase 4 Part II item.
+
 ## Phase 4 external execution boundary and provider configuration (2026-07-16)
 
 External tool handlers return declarative requests; they never receive the HTTP client or Keychain
