@@ -1,0 +1,3 @@
+[submodule "deploy/nous-reminders"]
+	path = deploy/nous-reminders
+	url = git@github.com:peterheo/nous-reminders.git
