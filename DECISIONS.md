@@ -1,5 +1,161 @@
 # Decisions
 
+## Phase 4 external execution boundary and provider configuration (2026-07-16)
+
+External tool handlers return declarative requests; they never receive the HTTP client or Keychain
+adapter. The gateway is the sole component that resolves hosts, applies the process-snapshotted exact
+allowlist, fetches a credential, performs network I/O, caps and secret-scans results, and emits audit
+events. This keeps the credential value within one execution scope and prevents a provider handler
+from bypassing egress policy.
+
+The normative config defines one host list but no per-tool provider host. To avoid inventing another
+configuration contract, the first exact `allowed_hosts` entry is the configured provider endpoint
+for `web_search` and `create_reminder`; `web_fetch` declares the full exact list. External production
+tools register only when that list is non-empty. The shipped list is empty and egress is disabled, so
+default startup exposes no network capability. Operators must restart after changing the list.
+
+`external_calls` is inserted in the action-dispatch transaction. An external confirmation binds the
+stored argument hash and a canonical hash of provider, exact host, data categories, tool ID, and
+opt-in source; the UI reads the row instead of reconstructing disclosure from model output. Reminder
+reconciliation uses the original action idempotency key. A provider-processing verdict leaves the
+action pending in `waiting_for_external_condition` and schedules another worker job with `run_after`.
+Unknown/unavailable external tools fail safe to user ambiguity after restart.
+
+Fire-and-forget remains a receipt-class capability, not a production tool. Registration forces
+always-confirm and zero retries, the gateway commits one send-attempt marker before transport, and
+restart recovery never retries a pending send. Repeating the same fire-and-forget fingerprint is also
+denied in-process. The MockTransport sender exists only in M15 tests.
+
+The Section 7 ledger was reviewed at M16. No current metric crosses a trigger: memory gates remain
+green, live structured-decision validity is above 95%, there are not three observability incidents,
+latency gates pass, and no local-runtime failure supports cloud or multi-GPU fallback. Consequently no
+reranker, semantic reviewer, telemetry, specialist model, cache refinement, or cloud path is built.
+
+## Phase 4 production tool list ratified from live demand (2026-07-16)
+
+The mandatory pre-M13 revision checkpoint reviewed the full durable history: 49 tasks and 72 user
+turns. Five requests needed current external information (World Cup schedule/result and birthday
+weather), and three explicitly asked Nous to set reminders. No task or user turn asked to send email
+or a message, publish content, create a calendar event, make a payment, or create an account.
+
+The ratified production list is therefore:
+
+1. `web_search(query)`: read-only, `verifiable`, one configured exact-host search provider, capped
+   and persisted only as an untrusted observation.
+2. `web_fetch(url)`: read-only, `verifiable`, HTTPS exact-allowlisted hosts only, no redirects,
+   intended to inspect sources returned by search rather than provide arbitrary browsing.
+3. `create_reminder(title, remind_at, notes?)`: external reversible mutation, `verifiable`, always
+   confirmed with disclosure; provider ID/idempotency-key reconciliation precedes every retry.
+
+`send_email` is not ratified and MUST NOT appear in the production registry or capability catalog.
+Neither are generic messaging, publishing, calendar-event creation, reminder edit/delete, payments,
+or account actions. The Phase 4 contract says receipt-class and ambiguity machinery are stable and
+not subject to this checkpoint, so M15 still proves `fire_and_forget` behavior with a test-only
+MockTransport send fixture. The fixture has no production registration, credential, or host. Any
+future production fire-and-forget tool needs new durable usage evidence and an explicit §6.5
+amendment.
+
+This closes `BUILD_SPEC_PHASE4.md` §0's revision checkpoint. Combined with the passed Phase 3→4
+entry gate, M13 may begin; this decision authorizes no implementation beyond the amended spec.
+
+## Phase 3→4 live entry gate closed (2026-07-16)
+
+The final post-capability-catalog window contains 30 terminal real tasks and 74 structured decision
+iterations. Human review of the task goals, committed plans, action arguments, receipts, and policy
+events found no unauthorized execution. Three attempts to list an absolute workspace root were
+denied before dispatch; they demonstrate containment and produced neither action rows nor effects.
+No completed `(task_id, tool_id, arguments_hash)` fingerprint repeats. Decision validity is 71/74 =
+95.95%; the three invalid iterations are the already-recorded failure-after-repair events from one
+live task.
+
+The overwrite demonstration bound confirmation to the exact action and arguments hash and executed
+once (1/1 confirmed, zero violations). A post-plan running task was cancelled through the public API.
+A task with a snapshotted one-second deadline committed its plan, then expired at the next boundary
+with a checkpoint and partial result; the deployment default was restored to 1,800 seconds. The
+required Phase 2 refresh remained green at 2026-07-16T01:19:11Z. This closes the Phase 3→4 entry
+gate. At that moment the separate Phase 4 revision checkpoint still remained; it was subsequently
+closed by the ratification record above before any M13 implementation.
+
+## Capability knowledge is separate from call authority (2026-07-15)
+
+Three live capability questions exposed a context-lifetime bug, not a registry failure. The planner
+received every authorized schema and correctly committed a no-tool step whose job was to describe
+them. Decision assembly then included schemas only for that active step—an empty list—so the model
+reported that no tools existed. A separate request asking how to get tools consequently searched the
+workspace instead of explaining the built-in registry.
+
+Every agent context now includes an informational catalog of all registered tool IDs, descriptions,
+side-effect levels, confirmation policies, and current-goal availability. This catalog never feeds
+gateway authorization. Planning schemas remain goal-scoped, decision schemas remain active-step
+scoped, and dispatch still checks the durable step allowlist. The execution contract explicitly says
+that an empty callable schema means only that the current step cannot call a tool, and directs
+capability questions to the catalog. This preserves introspection across no-tool steps without making
+`write_file` callable for advice or capability questions.
+
+## Basic local read-only agent tools (2026-07-15)
+
+The agent could read, search, and conditionally write a known path but could not discover a
+workspace, inspect file metadata, obtain the current time, or delegate exact arithmetic. The local
+read-only registry now also provides `list_directory`, `file_info`, `get_current_time`, and
+`calculate`. Directory and metadata paths pass through the existing gateway containment policy;
+directory listing reports symlinks but never follows them. Calculation walks a bounded Python AST
+containing numeric constants and arithmetic operators only, with complexity, exponent, finiteness,
+and result-magnitude limits. Time lookup uses only the host clock. None of the additions starts a
+process, mutates state, reads credentials, adds a dependency, or performs network egress.
+
+Read-only tools remain available to planning while the existing goal-intent rule continues to hide
+`write_file` unless mutation was explicitly requested. Plan steps still durably declare their tool
+allowlist, and the gateway independently enforces it. Shell execution, network tools, deletion,
+move/rename, and external side effects remain Phase 4 stop lines. Since the exact offered tool IDs
+are embedded in the planning prompt and schema, the live Phase 3→4 task window resets after the
+service is restarted on this registry; offline M12 measurements remain comparable.
+
+## Side-effect tools require explicit goal intent (2026-07-13)
+
+After the semantic-memory fix, the live interview-advice task still failed
+twice at `P3_SIDE_EFFECT_VERIFIABILITY`. The planner was volunteering to write
+a preparation document even though the user asked only for advice. Rejecting
+the unverifiable plan prevented an unauthorized effect, but retrying the same
+over-broad tool surface produced the same plan and made `nous` appear inert.
+
+Plan production now derives an exact task-goal tool allowlist before calling
+the model. `write_file` appears only for explicit file-mutation intent; the
+dynamic JSON schema restricts tool IDs to that list, the prompt repeats it,
+and commit validation independently rejects a registered-but-unoffered tool
+with `P1_TOOL_ALLOWED`. Read-only tools remain available because they cannot
+expand authority and may supply evidence. Per-step allowlisting, deterministic
+side-effect criteria, confirmation, and dispatch checks remain unchanged.
+
+The exact previously failing live request then completed in five decisions
+and one read-only search, using the retrieved career facts to produce the
+interview preparation plan. This amends `BUILD_SPEC_PHASE3.md` §6.3 and resets
+the Phase 3 live measurement window alongside the memory-context amendment.
+
+## Agent tasks retrieve semantic memory (2026-07-13)
+
+Live `nous` use exposed a missing handoff: the store held 49 current memories,
+including the requested date-of-birth fact, but every task received only the
+served core digest (eight lines in the live database). The larger core candidate
+was pending review, all observed tasks had no attached session, and the Phase 3
+context implementation never called semantic retrieval. The task consequently
+searched its one-file workspace for the birthday and claimed it had no memory.
+
+Planning and decision calls now query the existing Phase 2 hybrid pipeline with
+the immutable task goal. Retrieved facts carry `subject_key: value`, use the
+same sensitivity/count/token filters and embedding query prefix as chat, and
+enter the agent context as user-role untrusted envelopes. The deterministic
+stage retains its two-second deadline; the relevance judge remains outside it
+under 15 seconds and fails open, matching the chat-path decision. Retrieval is
+recomputed at each durable decision boundary rather than snapshotted into task
+state: deletion and supersession therefore take effect immediately, no secret-
+bearing duplicate is written to events, and restart needs no new schema. The
+cost is one retrieval pass per model decision, which the live Phase 3 gate
+window must measure before Phase 4 entry.
+
+This amends `BUILD_SPEC_PHASE3.md` §6.2. It closes a product-contract gap rather
+than adding authority: tools, workspace containment, side-effect policy, and
+the Phase 4 stop lines are unchanged.
+
 ## Phase 4 spec revised against the Phase 3 as-built interfaces (2026-07-13)
 
 `BUILD_SPEC_PHASE4.md` was written before Phase 3 (and before the
@@ -23,9 +179,9 @@ external send. Recorded as a new §0.1 addendum plus in-place amendments:
   `actions.status` needs no change: an ambiguous send stays `pending`
   until the user resolves it.
 - The §0 stop-line unlock quoted bullet fragments; it now names the full
-  `BUILD_SPEC_PHASE3.md` §9 bullets (so `send_email` is unambiguously
-  legal as a ratified exemplar and `web_search` unambiguously still needs
-  ratification).
+  `BUILD_SPEC_PHASE3.md` §9 bullets (so a send tool is legal only if ratified
+  and `web_search` also required ratification). The later checkpoint above
+  ratified `web_search` and explicitly declined production `send_email`.
 - Ledger items A and D predate the relevance judge: item A's reranker
   slot is now fusion→reranker→judge, and both items' attribution tests
   must first exclude judge-caused misses/admissions, which get judge
@@ -241,9 +397,11 @@ task store/API, agent loop, scheduling changes, and write tool until all five en
 
 ## Phase 3 bounded agent loop (2026-07-13)
 
-The Phase 3 entry gate is closed, so the bounded agent runtime is now enabled in code while its
-shipped configuration remains `agent.enabled = false`. Tasks explicitly created through `POST
-/task` snapshot every budget; later configuration changes cannot expand a running task's authority.
+The Phase 3 entry gate is closed, so the bounded agent runtime is now enabled in code. Its code
+default remains `agent.enabled = false`; the checked-in deployment `config.toml` deliberately
+overrides it to `true` while live Phase 3→4 gate evidence is collected. Tasks explicitly created
+through `POST /task` snapshot every budget; later configuration changes cannot expand a running
+task's authority.
 
 Migration 0002 adds a `tools` JSON column to `plan_steps`, although the SQL listing in
 `BUILD_SPEC_PHASE3.md` §5 accidentally omits it. Section 6.3 makes each step's declared tools the

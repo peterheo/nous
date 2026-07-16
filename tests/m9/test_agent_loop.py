@@ -4,10 +4,10 @@ import pytest
 
 from harness.agent.loop import run_iteration
 from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
-from harness.config import AgentSettings, ContextSettings
+from harness.config import AgentSettings, ContextSettings, MemorySettings
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.fake import FakeLLM
-from harness.store import db, events, tasks
+from harness.store import db, events, memories, tasks
 from harness.tools.builtin import build_registry
 from harness.tools.gateway import ToolGateway
 
@@ -83,6 +83,310 @@ async def test_read_only_multi_step_sequence_and_contract(runtime):
         "action_completed",
         "checkpoint_written",
     } <= event_types
+
+
+@pytest.mark.asyncio
+async def test_agent_can_discover_workspace_with_list_directory(runtime):
+    database, workspace, registry, gateway = runtime
+    (workspace / "notes").mkdir()
+    (workspace / "notes" / "today.txt").write_text("hello", encoding="utf-8")
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Inspect the notes directory",
+                    "tools": ["list_directory"],
+                    "completion_criteria": [
+                        {
+                            "text": "Directory listing succeeded",
+                            "verification": "observational",
+                            "evidence": "latest.ok",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {
+                "decision": "call_tool",
+                "tool_id": "list_directory",
+                "arguments": {"path": "notes"},
+            },
+            {"decision": "complete_step"},
+            {"decision": "finish", "summary": "Found notes/today.txt."},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="Show me what is in the notes directory",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    for _ in range(4):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_deadbeef",
+        )
+
+    assert tasks.get(database, task.task_id).status == "completed"
+    action = tasks.list_actions(database, task.task_id)[0]
+    assert action.tool_id == "list_directory"
+    assert action.receipt["output"]["entries"] == [
+        {"name": "today.txt", "path": "notes/today.txt", "size_bytes": 5, "type": "file"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_tool_step_retains_informational_capability_catalog(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Describe the registered agent tools",
+                    "tools": [],
+                    "completion_criteria": [
+                        {"text": "Capabilities described", "verification": "asserted"}
+                    ],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "complete_step"},
+            {"decision": "finish", "summary": "Listed the registered tools."},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="What tool calls do you have available to you?",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    for _ in range(3):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_deadbeef",
+        )
+
+    assert tasks.get(database, task.task_id).status == "completed"
+    _schema_name, decision_messages = fake.structured_calls[1]
+    system = decision_messages[0]["content"]
+    assert "[AGENT CAPABILITY CATALOG informational_only=true]" in system
+    for tool_id in (
+        "calculate",
+        "file_info",
+        "get_current_time",
+        "list_directory",
+        "read_file",
+        "search_files",
+        "write_file",
+    ):
+        assert f'"tool_id":"{tool_id}"' in system
+    assert '"tool_id":"write_file"' in system
+    assert '"available_for_current_goal":false' in system
+    assert "[TOOL SCHEMAS callable_for_active_step=true]\n[]" in system
+    assert "an empty TOOL SCHEMAS list only means the current step may not call a tool" in system
+
+
+@pytest.mark.asyncio
+async def test_agent_planning_retrieves_relevant_semantic_memory(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    stored = memories.write_candidate(
+        database,
+        subject_key="profile.date_of_birth",
+        value="July 16, 1996",
+        memory_type="semantic",
+        source_type="user_statement",
+        confidence="explicit",
+        source_span="My birthday is July 16, 1996",
+        source_event_id=None,
+        trace_id="trace_deadbeef",
+        session_id=None,
+    ).memory
+    assert stored is not None
+    memories.write_embedding(
+        database,
+        stored.memory_id,
+        await fake.embed(stored.value),
+        dimension=fake.dimension,
+    )
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Answer from durable memory",
+                    "tools": [],
+                    "completion_criteria": [
+                        {"text": "Birthday supplied", "verification": "asserted"}
+                    ],
+                }
+            ]
+        },
+    )
+    fake.queue_structured(DECISION_SCHEMA_NAME, {"decision": "complete_step"})
+    task = tasks.create(
+        database,
+        goal="What is my birthday?",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        memory_settings=MemorySettings(relevance_judge_enabled=False),
+        trace_id="trace_deadbeef",
+    )
+
+    schema_name, messages = fake.structured_calls[-1]
+    assert schema_name == PLAN_SCHEMA_NAME
+    memory_messages = [
+        message
+        for message in messages
+        if "[RETRIEVED MEMORY trust=retrieved_memory" in message["content"]
+    ]
+    assert len(memory_messages) == 1
+    assert memory_messages[0]["role"] == "user"
+    assert "profile.date_of_birth: July 16, 1996" in memory_messages[0]["content"]
+    assert sum(message["role"] == "system" for message in messages) == 1
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        memory_settings=MemorySettings(relevance_judge_enabled=False),
+        trace_id="trace_deadbeef",
+    )
+    schema_name, messages = fake.structured_calls[-1]
+    assert schema_name == DECISION_SCHEMA_NAME
+    assert any("profile.date_of_birth: July 16, 1996" in message["content"] for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_agent_retrieval_failure_degrades_without_failing_task(runtime, monkeypatch):
+    database, _workspace, registry, gateway = runtime
+
+    async def fail_retrieval(*_args, **_kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr("harness.agent.memory.retrieval.search", fail_retrieval)
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Answer without memory",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Answered", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    task = tasks.create(
+        database,
+        goal="Answer even if memory is unavailable",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        memory_settings=MemorySettings(),
+        trace_id="trace_deadbeef",
+    )
+
+    assert tasks.get(database, task.task_id).status == "running"
+    degraded = [
+        event for event in events.list_events(database) if event.type == "degraded_retrieval"
+    ]
+    assert len(degraded) == 1
+    assert degraded[0].payload == {"reason": "timeout", "scope": "agent"}
+
+
+@pytest.mark.asyncio
+async def test_advice_goal_does_not_offer_unrequested_write_tool(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Give interview preparation advice",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Advice given", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    task = tasks.create(
+        database,
+        goal="What should I do to prepare for my final interview?",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id="trace_deadbeef",
+    )
+
+    _schema_name, messages = fake.structured_calls[-1]
+    rendered = "\n".join(message["content"] for message in messages)
+    assert (
+        'Registered tool IDs are exactly: ["calculate","file_info","get_current_time",'
+        '"list_directory","read_file","search_files"]'
+    ) in rendered
+    assert '"tool_id":"write_file"' in rendered
+    callable_schemas = rendered.split("[TOOL SCHEMAS callable_for_active_step=true]\n", 1)[1]
+    assert '"tool_id":"write_file"' not in callable_schemas
 
 
 @pytest.mark.asyncio
@@ -178,9 +482,9 @@ async def test_unknown_tool_replan_names_allowed_tools_and_repairs(runtime):
     assert tasks.get_steps(database, repaired.plan_id)[0].tools == []
     repair_instruction = fake.structured_calls[1][1][-1]["content"]
     assert (
-        'Registered tool IDs are exactly: ["read_file","search_files","write_file"]'
-        in repair_instruction
-    )
+        'Registered tool IDs are exactly: ["calculate","file_info","get_current_time",'
+        '"list_directory","read_file","search_files"]'
+    ) in repair_instruction
     assert '"unknown_tools":["respond"]' in repair_instruction
     rejected = [event for event in events.list_events(database) if event.type == "plan_rejected"]
     assert rejected[0].payload["unknown_tools"] == ["respond"]

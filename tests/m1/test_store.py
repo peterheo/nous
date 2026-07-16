@@ -132,7 +132,7 @@ def test_migration_is_idempotent_and_config_defaults_ship(database):
         foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
 
     settings = load(CONFIG_TOML)
-    assert [row[0] for row in versions] == [1, 2]
+    assert [row[0] for row in versions] == [1, 2, 3]
     assert journal_mode == "wal"
     assert foreign_keys == 1
     # §4's "defaults the code MUST ship with" binds the CODE defaults; the

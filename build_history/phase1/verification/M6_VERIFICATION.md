@@ -62,8 +62,9 @@ empirically beyond the tests (see below).
 1. Theoretical flake: if two `enqueue_in_transaction` calls in one
    transaction ever produced identical microsecond timestamps, claim order
    would fall to the random job-ID tiebreak and the worker-scheduling test
-   could fail. Not observed in practice; if it ever flakes, the fix is a
-   sequence counter in `enqueue_in_transaction`.
+   could fail. This was resolved post-M7 on 2026-07-11 by using SQLite
+   `rowid` (insertion order) as the deterministic tiebreak; see
+   `DECISIONS.md` and `PROGRESS.md`.
 2. `GET /core-memory/pending` is an additive endpoint beyond §6.8, needed
    for CLI review of held candidates; documented in DECISIONS.md and does
    not change serving semantics.

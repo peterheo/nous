@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import base64
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from harness.agent import plan, validators
 from harness.agent.context import assemble_agent_context
+from harness.agent.memory import retrieve_for_task
 from harness.agent.schema import (
     DECISION_SCHEMA,
     DECISION_SCHEMA_NAME,
     SchemaValueError,
     validate_decision_document,
 )
-from harness.config import ContextSettings
+from harness.config import ContextSettings, MemorySettings
 from harness.ids import new_id
 from harness.llm.client import LLMProvider, StructuredOutputError
 from harness.store import core, tasks
@@ -165,17 +168,48 @@ async def _execute_action(
         allowed_tools={action.tool_id},
         trace_id=trace_id,
         session_id=task.session_id,
+        action_id=action.action_id,
+        task_id=action.task_id,
+        idempotency_key=action.idempotency_key,
     )
+    spec = gateway.registry.get(action.tool_id)
+    if (
+        spec is not None
+        and spec.receipt_class == "verifiable"
+        and spec.side_effect_level == "external"
+        and spec.confirmation_policy == "always"
+    ):
+        try:
+            reconciliation = await gateway.verify_action(
+                action, trace_id=trace_id, session_id=task.session_id
+            )
+        except Exception:
+            tasks.park_for_reconciliation(database, action.action_id, trace_id=trace_id)
+            return
+        if reconciliation["verdict"] == "pending":
+            tasks.park_for_reconciliation(database, action.action_id, trace_id=trace_id)
+            return
+        if reconciliation["verdict"] == "completed":
+            result = ToolResult(
+                ok=True,
+                tool_id=action.tool_id,
+                output={"result": result.output, "reconciliation": reconciliation["evidence"]},
+                truncated=result.truncated,
+            )
+        else:
+            result = ToolResult(
+                ok=False,
+                tool_id=action.tool_id,
+                output={"reconciliation": reconciliation["evidence"]},
+                error="effect_not_observed",
+            )
     tasks.complete_action(
         database,
         action.action_id,
         receipt=_receipt(result),
         ok=result.ok,
         trace_id=trace_id,
-        side_effect=(
-            gateway.registry.get(action.tool_id) is not None
-            and gateway.registry.get(action.tool_id).side_effect_level != "none"  # type: ignore[union-attr]
-        ),
+        side_effect=(spec is not None and spec.side_effect_level != "none"),
     )
     actions = [value for value in tasks.list_actions(database, action.task_id) if value.receipt]
     if len(actions) >= 2 and actions[-1].receipt == actions[-2].receipt:
@@ -275,6 +309,15 @@ async def _call_tool(
 
     arg_hash = tasks.arguments_hash(arguments)
     repeats = _fingerprint_count(database, task.task_id, tool_id, arg_hash)
+    if spec.receipt_class == "fire_and_forget" and repeats:
+        tasks.deny_decision(
+            database,
+            task.task_id,
+            trace_id=trace_id,
+            tool_id=tool_id,
+            reason="fire_and_forget_retry_forbidden",
+        )
+        return
     if repeats >= 2:
         tasks.record_event(
             database,
@@ -322,6 +365,27 @@ async def _call_tool(
                 reason=str(error) or "write_policy_denied",
             )
             return
+    if spec.confirmation_policy == "always":
+        requires_confirmation = True
+
+    external_disclosure = None
+    if spec.side_effect_level == "external":
+        host = spec.hosts[0]
+        if tool_id == "web_fetch":
+            host = urlsplit(arguments["url"]).hostname or ""
+        if host not in spec.hosts:
+            tasks.deny_decision(
+                database,
+                task.task_id,
+                trace_id=trace_id,
+                tool_id=tool_id,
+                reason="host_not_allowed",
+            )
+            return
+        external_disclosure = spec.disclosure(
+            host=host,
+            opt_in_source=("confirmation" if requires_confirmation else "config:egress.enabled"),
+        )
 
     current_plan = tasks.get_plan(database, task.plan_id)
     if current_plan is None:
@@ -345,6 +409,7 @@ async def _call_tool(
                 if tool_id == "write_file"
                 else None
             ),
+            external_disclosure=external_disclosure,
         )
     except (ArgumentsInvalidError, OSError) as error:
         tasks.deny_decision(
@@ -359,7 +424,7 @@ async def _call_tool(
         # Idempotent replay: the durable receipt is authoritative.  A failed
         # prior attempt must be retried under a new attempt key.
         return
-    if not requires_confirmation:
+    if not action.requires_confirmation:
         await _execute_action(database, gateway, action, trace_id=trace_id)
         current = tasks.get(database, task.task_id)
         if (
@@ -385,11 +450,13 @@ async def run_iteration(
     *,
     task_id: str,
     context_settings: ContextSettings,
+    memory_settings: MemorySettings | None = None,
+    embedding_query_prefix: str = "",
     trace_id: str | None = None,
 ) -> None:
     trace_id = trace_id or new_id("trace")
     task = tasks.get(database, task_id)
-    if task.status in tasks.TERMINAL_STATUSES or task.status in tasks.WAITING_STATUSES:
+    if task.status in tasks.TERMINAL_STATUSES or task.status in {"waiting_for_user", "paused"}:
         return
     if _budget_failure(database, task, trace_id=trace_id):
         return
@@ -398,9 +465,54 @@ async def run_iteration(
     # not get a chance to alter its confirmed arguments.
     if task.pending_action_id is not None:
         action = tasks.get_action(database, task.pending_action_id)
+        spec = registry.get(action.tool_id)
+        if (
+            task.status == "waiting_for_external_condition"
+            and spec is not None
+            and spec.receipt_class == "verifiable"
+            and spec.side_effect_level == "external"
+        ):
+            try:
+                reconciliation = await gateway.verify_action(
+                    action, trace_id=trace_id, session_id=task.session_id
+                )
+            except Exception:
+                return
+            if reconciliation["verdict"] == "pending":
+                return
+            ok = reconciliation["verdict"] == "completed"
+            tasks.complete_action(
+                database,
+                action.action_id,
+                receipt={
+                    "error": None if ok else "effect_not_observed",
+                    "ok": ok,
+                    "output": {"reconciliation": reconciliation["evidence"]},
+                    "tool_id": action.tool_id,
+                    "truncated": False,
+                },
+                ok=ok,
+                trace_id=trace_id,
+                side_effect=ok,
+            )
+            return
         if action.requires_confirmation and action.confirmed_at and task.status == "running":
             await _execute_action(database, gateway, action, trace_id=trace_id)
         return
+
+    retrieved_memories = (
+        await retrieve_for_task(
+            database,
+            llm,
+            task,
+            memory_settings=memory_settings,
+            context_settings=context_settings,
+            query_prefix=embedding_query_prefix,
+            trace_id=trace_id,
+        )
+        if memory_settings is not None
+        else []
+    )
 
     if task.status == "queued":
         task = tasks.transition(database, task_id, "planning", trace_id=trace_id)
@@ -413,6 +525,7 @@ async def run_iteration(
                 task_id=task_id,
                 context_settings=context_settings,
                 trace_id=trace_id,
+                retrieved_memories=retrieved_memories,
             )
         except plan.PlanRejected:
             return
@@ -436,6 +549,7 @@ async def run_iteration(
                 context_settings=context_settings,
                 trace_id=trace_id,
                 revision=True,
+                retrieved_memories=retrieved_memories,
             )
         else:
             tasks.transition(
@@ -467,7 +581,11 @@ async def run_iteration(
         task=task,
         steps=steps,
         tool_schemas=registry.schemas(step.tools if step else []),
+        capability_catalog=registry.capability_catalog(
+            allowed_tools=set(plan.allowed_tool_ids(registry, task.goal))
+        ),
         core_memory=core_value.content if core_value else None,
+        retrieved_memories=retrieved_memories,
         observations=tasks.recent_observations(database, task_id),
         instruction=instruction,
     )
@@ -637,6 +755,8 @@ async def run_and_reschedule(
     *,
     task_id: str,
     context_settings: ContextSettings,
+    memory_settings: MemorySettings | None = None,
+    embedding_query_prefix: str = "",
     trace_id: str,
 ) -> None:
     await run_iteration(
@@ -646,8 +766,13 @@ async def run_and_reschedule(
         gateway,
         task_id=task_id,
         context_settings=context_settings,
+        memory_settings=memory_settings,
+        embedding_query_prefix=embedding_query_prefix,
         trace_id=trace_id,
     )
     task = tasks.get(database, task_id)
     if task.status == "running" and task.pending_action_id is None:
         tasks.enqueue_step(database, task_id, trace_id=trace_id)
+    elif task.status == "waiting_for_external_condition":
+        run_after = (datetime.now(UTC) + timedelta(seconds=2)).isoformat().replace("+00:00", "Z")
+        tasks.enqueue_step(database, task_id, trace_id=trace_id, run_after=run_after)

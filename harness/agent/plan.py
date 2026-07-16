@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import re
 from typing import Any
 
 from harness.agent import validators
@@ -13,6 +15,7 @@ from harness.agent.schema import (
     validate_plan_document,
 )
 from harness.config import ContextSettings, estimate_tokens
+from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider, StructuredOutputError
 from harness.store import core, tasks
 from harness.store.db import Database
@@ -26,7 +29,50 @@ class PlanRejected(ValueError):  # noqa: N818 - domain term from the build spec
         super().__init__(rule_id)
 
 
-def validate_plan(steps: list[dict[str, Any]], *, task: tasks.Task, registry: ToolRegistry) -> None:
+_GOAL_WORD = re.compile(r"[A-Za-z0-9_.-]+")
+_WRITE_VERBS = {"append", "create", "edit", "modify", "overwrite", "save", "update", "write"}
+_FILE_NOUNS = {"directory", "document", "file", "folder"}
+_REMINDER_VERBS = {"add", "create", "make", "schedule", "set"}
+_REMINDER_NOUNS = {"remind", "reminder"}
+_PATH_HINT = re.compile(
+    r"(?:^|\s)(?:\.?\.?/|~/|[\w.-]+/[\w./-]+|[\w.-]+\.[A-Za-z0-9]{1,12})(?:\s|$)"
+)
+
+
+def _goal_authorizes_write_file(goal: str) -> bool:
+    words = {word.lower() for word in _GOAL_WORD.findall(goal)}
+    stripped = goal.strip().lower()
+    return bool(
+        words & _WRITE_VERBS
+        and (words & _FILE_NOUNS or _PATH_HINT.search(goal) or stripped in _WRITE_VERBS)
+    )
+
+
+def allowed_tool_ids(registry: ToolRegistry, goal: str) -> list[str]:
+    """Offer local mutation only when the user's goal explicitly requests a file write."""
+    allowed = registry.tool_ids()
+    if not _goal_authorizes_write_file(goal):
+        allowed = [tool_id for tool_id in allowed if tool_id != "write_file"]
+    words = {word.lower() for word in _GOAL_WORD.findall(goal)}
+    if not (words & _REMINDER_VERBS and words & _REMINDER_NOUNS):
+        allowed = [tool_id for tool_id in allowed if tool_id != "create_reminder"]
+    return allowed
+
+
+def _plan_schema(allowed_tools: list[str]) -> dict[str, Any]:
+    schema = copy.deepcopy(PLAN_SCHEMA)
+    tool_items = schema["properties"]["steps"]["items"]["properties"]["tools"]["items"]
+    tool_items["enum"] = allowed_tools
+    return schema
+
+
+def validate_plan(
+    steps: list[dict[str, Any]],
+    *,
+    task: tasks.Task,
+    registry: ToolRegistry,
+    allowed_tools: set[str] | None = None,
+) -> None:
     if not steps or len(steps) > int(task.budgets["max_steps"]):
         raise PlanRejected("P4_STEP_BUDGET")
     for step in steps:
@@ -36,6 +82,15 @@ def validate_plan(steps: list[dict[str, Any]], *, task: tasks.Task, registry: To
         unknown_tools = [tool_id for tool_id in step["tools"] if registry.get(tool_id) is None]
         if unknown_tools:
             raise PlanRejected("P1_TOOL_REGISTERED", {"unknown_tools": sorted(set(unknown_tools))})
+        disallowed_tools = [
+            tool_id
+            for tool_id in step["tools"]
+            if allowed_tools is not None and tool_id not in allowed_tools
+        ]
+        if disallowed_tools:
+            raise PlanRejected(
+                "P1_TOOL_ALLOWED", {"disallowed_tools": sorted(set(disallowed_tools))}
+            )
         for criterion in criteria:
             verification = criterion.get("verification")
             if verification not in {"deterministic", "observational", "asserted"}:
@@ -78,11 +133,14 @@ async def produce(
     context_settings: ContextSettings,
     trace_id: str,
     revision: bool = False,
+    retrieved_memories: list[ContextItem] | None = None,
 ) -> tasks.Plan:
     """Produce and commit a plan, repairing/replanning once on any rejection."""
     last_rule = "P0_STRUCTURED_OUTPUT"
     last_detail: dict[str, Any] = {}
-    allowed_tools = registry.tool_ids()
+    task = tasks.get(database, task_id)
+    allowed_tools = allowed_tool_ids(registry, task.goal)
+    capability_catalog = registry.capability_catalog(allowed_tools=set(allowed_tools))
     for attempt in range(2):
         task = tasks.get(database, task_id)
         core_value = core.served(database)
@@ -91,7 +149,9 @@ async def produce(
             task=task,
             steps=tasks.get_steps(database, task.plan_id),
             tool_schemas=registry.schemas(allowed_tools),
+            capability_catalog=capability_catalog,
             core_memory=core_value.content if core_value else None,
+            retrieved_memories=retrieved_memories,
             observations=tasks.recent_observations(database, task_id),
             instruction=(
                 (
@@ -113,11 +173,11 @@ async def produce(
             raw = await llm.chat_structured(
                 messages,
                 schema_name=PLAN_SCHEMA_NAME,
-                schema=PLAN_SCHEMA,
+                schema=_plan_schema(allowed_tools),
                 max_output_tokens=int(task.budgets["max_output_tokens_plan"]),
             )
             steps = validate_plan_document(raw)
-            validate_plan(steps, task=task, registry=registry)
+            validate_plan(steps, task=task, registry=registry, allowed_tools=set(allowed_tools))
         except StructuredOutputError:
             last_rule = "P0_STRUCTURED_OUTPUT"
             last_detail = {"reason": "structured output did not match the schema"}

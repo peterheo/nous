@@ -7,8 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ToolHandler = Callable[[Path, dict[str, Any]], Any]
+VerifyHandler = Callable[[Path, dict[str, Any]], Any]
 
 
 class ToolRegistrationError(ValueError):
@@ -30,6 +32,28 @@ class ToolSpec:
     receipt_class: str = "transactional"
     side_effect_level: str = "none"
     confirmation_policy: str = "not_required"
+    provider: str | None = None
+    hosts: tuple[str, ...] = ()
+    data_categories: tuple[str, ...] = ()
+    verify: VerifyHandler | None = None
+    max_retries: int = 1
+    credential_required: bool = False
+
+    def disclosure(self, *, host: str | None = None, opt_in_source: str) -> dict[str, object]:
+        selected_host = host or (self.hosts[0] if self.hosts else None)
+        if (
+            self.side_effect_level != "external"
+            or self.provider is None
+            or selected_host not in self.hosts
+        ):
+            raise ValueError("invalid external disclosure")
+        return {
+            "tool_id": self.tool_id,
+            "provider": self.provider,
+            "host": selected_host,
+            "data_categories": list(self.data_categories),
+            "opt_in_source": opt_in_source,
+        }
 
     def public_schema(self) -> dict[str, object]:
         schema = copy.deepcopy(self.input_schema)
@@ -45,8 +69,9 @@ class ToolSpec:
 
 
 class ToolRegistry:
-    def __init__(self) -> None:
+    def __init__(self, *, allowed_hosts: set[str] | frozenset[str] | None = None) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self.allowed_hosts = frozenset(allowed_hosts or ())
 
     def register(self, spec: ToolSpec) -> None:
         if spec.tool_id in self._tools:
@@ -55,10 +80,28 @@ class ToolRegistry:
             raise ToolRegistrationError(f"invalid receipt class for {spec.tool_id}")
         if spec.timeout_s <= 0 or spec.output_limit_bytes <= 0:
             raise ToolRegistrationError(f"invalid limits for {spec.tool_id}")
-        if spec.side_effect_level not in {"none", "local_reversible"}:
+        if spec.side_effect_level not in {"none", "local_reversible", "external"}:
             raise ToolRegistrationError(f"invalid side-effect level for {spec.tool_id}")
-        if spec.confirmation_policy not in {"not_required", "required_when_overwriting"}:
+        if spec.confirmation_policy not in {
+            "not_required",
+            "required_when_overwriting",
+            "always",
+        }:
             raise ToolRegistrationError(f"invalid confirmation policy for {spec.tool_id}")
+        if spec.side_effect_level == "external":
+            if not spec.provider or not spec.hosts or not spec.data_categories:
+                raise ToolRegistrationError(f"missing disclosure for {spec.tool_id}")
+            if any(host not in self.allowed_hosts for host in spec.hosts):
+                raise ToolRegistrationError(f"host_not_allowlisted:{spec.tool_id}")
+        elif spec.provider or spec.hosts or spec.data_categories:
+            raise ToolRegistrationError(f"disclosure on non-external tool: {spec.tool_id}")
+        if spec.receipt_class == "verifiable" and spec.side_effect_level == "external":
+            if spec.verify is None:
+                raise ToolRegistrationError(f"verify handler required for {spec.tool_id}")
+        if spec.receipt_class == "fire_and_forget":
+            if spec.confirmation_policy != "always":
+                raise ToolRegistrationError("fire_and_forget requires always confirmation")
+            object.__setattr__(spec, "max_retries", 0)
         self._tools[spec.tool_id] = spec
 
     def get(self, tool_id: str) -> ToolSpec | None:
@@ -70,6 +113,20 @@ class ToolRegistry:
     def schemas(self, tool_ids: list[str]) -> list[dict[str, object]]:
         return [
             self._tools[tool_id].public_schema() for tool_id in tool_ids if tool_id in self._tools
+        ]
+
+    def capability_catalog(self, *, allowed_tools: set[str]) -> list[dict[str, object]]:
+        """Describe every registered capability without granting execution authority."""
+        return [
+            {
+                "tool_id": tool_id,
+                "description": spec.description,
+                "available_for_current_goal": tool_id in allowed_tools,
+                "side_effect_level": spec.side_effect_level,
+                "confirmation_policy": spec.confirmation_policy,
+                "receipt_class": spec.receipt_class,
+            }
+            for tool_id, spec in sorted(self._tools.items())
         ]
 
     def validate(self, tool_id: str, arguments: object) -> dict[str, Any]:
@@ -107,4 +164,8 @@ class ToolRegistry:
                 raise ArgumentsInvalidError(f"too_large:{name}")
             if "enum" in field and value not in field["enum"]:
                 raise ArgumentsInvalidError(f"invalid_value:{name}")
+            if field.get("format") == "https_url" and isinstance(value, str):
+                parsed = urlsplit(value)
+                if parsed.scheme != "https" or not parsed.hostname:
+                    raise ArgumentsInvalidError(f"invalid_url:{name}")
         return dict(arguments)

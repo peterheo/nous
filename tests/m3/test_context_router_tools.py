@@ -18,7 +18,7 @@ from harness.context.assemble import ContextItem, assemble
 from harness.llm.fake import FakeLLM
 from harness.router.rules import decide
 from harness.store import db, events
-from harness.tools.builtin import build_registry, search_files
+from harness.tools.builtin import build_registry, calculate, file_info, list_directory, search_files
 from harness.tools.gateway import ToolGateway
 
 
@@ -362,3 +362,61 @@ def test_search_files_is_workspace_rooted(database, tmp_path):
     assert "a.txt" in observation
     assert "outside.txt" not in observation
     assert SYSTEM_PROMPT in fake.structured_calls[0][1][0]["content"]
+
+
+def test_basic_local_tools_are_registered_and_bounded(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "notes").mkdir()
+    (workspace / "notes" / "today.txt").write_text("hello", encoding="utf-8")
+    (workspace / "link").symlink_to(tmp_path)
+
+    registry = build_registry()
+
+    assert registry.tool_ids() == [
+        "calculate",
+        "file_info",
+        "get_current_time",
+        "list_directory",
+        "read_file",
+        "search_files",
+    ]
+    assert list_directory(workspace, {"path": "."}) == {
+        "path": ".",
+        "entries": [
+            {"name": "link", "path": "link", "type": "symlink", "size_bytes": None},
+            {"name": "notes", "path": "notes", "type": "directory", "size_bytes": None},
+        ],
+    }
+    info = file_info(workspace, {"path": "notes/today.txt"})
+    assert info["exists"] is True
+    assert info["type"] == "file"
+    assert info["size_bytes"] == 5
+    assert calculate(workspace, {"expression": "(12 + 3) * 4"})["result"] == 60
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["__import__('os').getcwd()", "open('secret')", "2 ** 100", "[1, 2, 3]"],
+)
+def test_calculate_rejects_code_and_unbounded_work(tmp_path, expression):
+    with pytest.raises((SyntaxError, ValueError)):
+        calculate(tmp_path, {"expression": expression})
+
+
+@pytest.mark.asyncio
+async def test_list_directory_reuses_workspace_escape_policy(database, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    gateway = ToolGateway(database, build_registry(), workspace)
+
+    result = await gateway.execute(
+        "list_directory",
+        {"path": ".."},
+        allowed_tools={"list_directory"},
+        trace_id="trace_deadbeef",
+        session_id=None,
+    )
+
+    assert result.ok is False
+    assert result.error == "path_denied"

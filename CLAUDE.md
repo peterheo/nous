@@ -2,10 +2,11 @@
 
 ## What this project is
 A local-first personal assistant with durable memory. Single user, single
-SQLite database, one llama.cpp-served model. Phases 1–2 are built and
-verified (M1–M7). Phase 3 (bounded agent loop) is specified in
-`BUILD_SPEC_PHASE3.md` but MUST NOT be implemented until its §0 entry gate
-(the Phase 2→3 gates in `PHASE2_GATES.md`) passes.
+SQLite database, one llama.cpp-served model. Phases 1–4 Part I are built and
+verified (M1–M16), including the bounded agent loop, reversible local writes,
+and deny-by-default external actions. Phase 4 Part II remains governed by
+`BUILD_SPEC_PHASE4.md` §7 and MUST NOT be implemented without its metric
+trigger, attribution test, and recorded spec amendment.
 
 ## Authority order
 1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
@@ -18,9 +19,11 @@ verified (M1–M7). Phase 3 (bounded agent loop) is specified in
 5. This file — working conventions.
 
 ## Workflow
-- Follow BUILD_SPEC milestones M1→M7 strictly in order. A milestone is done
-  only when its acceptance tests pass. Phase 3 milestones M8→M12 follow the
-  same discipline, but only after the BUILD_SPEC_PHASE3 §0 entry gate passes.
+- Follow BUILD_SPEC milestones M1→M7 and BUILD_SPEC_PHASE3 milestones
+  M8→M12 strictly in order; these are complete. A milestone is done only
+  when its acceptance tests pass. Phase 4 Part I starts at M13 only after
+  the BUILD_SPEC_PHASE4 §0 entry gate and revision checkpoint both pass;
+  M13–M16 are now complete. Part II has no generally buildable milestone.
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.
@@ -46,9 +49,9 @@ verified (M1–M7). Phase 3 (bounded agent loop) is specified in
   JSON out of free text.
 - Respect the stop lines in BUILD_SPEC §9, BUILD_SPEC_PHASE3 §9, and
   BUILD_SPEC_PHASE4 §9. Do not build ahead of the spec; Phase 3 items stay
-  forbidden until its entry gate passes, Phase 4 Part I until its gate
-  passes, and Phase 4 Part II items until their metric triggers are
-  recorded per its §7.1 protocol.
+  forbidden until its entry gate passes, Phase 4 Part I proceeds only in
+  M13→M16 order, and Phase 4 Part II items stay forbidden until their metric
+  triggers are recorded per its §7.1 protocol.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 

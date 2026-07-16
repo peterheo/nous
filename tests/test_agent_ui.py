@@ -129,6 +129,70 @@ def test_watch_renders_plan_and_handles_exact_overwrite_confirmation_without_con
     assert secret_new not in rendered
 
 
+def test_watch_renders_external_confirmation_from_durable_disclosure():
+    action = {
+        "action_id": "action_external",
+        "task_id": "task_deadbeef",
+        "step_id": "step_deadbeef",
+        "tool_id": "create_reminder",
+        "arguments": {"title": "Dentist", "remind_at": "tomorrow"},
+        "arguments_hash": "args_hash",
+        "disclosure_hash": "disclosure_hash",
+        "idempotency_key": "key",
+        "intent_hash": None,
+        "prior_state": None,
+        "status": "pending",
+        "receipt": None,
+        "requires_confirmation": True,
+        "confirmed_at": None,
+        "created_at": "2026-07-15T00:00:00Z",
+        "updated_at": "2026-07-15T00:00:00Z",
+    }
+    waiting = _detail(
+        _task("waiting_for_user", pending_action_id="action_external"), actions=[action]
+    )
+    waiting["external_calls"] = [
+        {
+            "action_id": "action_external",
+            "provider": "Reminder Provider",
+            "host": "reminders.example.com",
+            "data_categories": ["reminder title", "reminder time"],
+        }
+    ]
+    completed = _detail(_task("completed", result="Reminder created."), step_status="completed")
+    calls: list[tuple[str, str, object]] = []
+    get_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal get_count
+        calls.append(
+            (
+                request.method,
+                request.url.path,
+                json.loads(request.content) if request.content else None,
+            )
+        )
+        if request.method == "POST":
+            return _response(request, {**action, "confirmed_at": "now"})
+        get_count += 1
+        return _response(request, waiting if get_count == 1 else completed)
+
+    output = io.StringIO()
+    console = Console(output=output, input_fn=lambda _prompt: "y", color=False)
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        AgentUI(client, console=console, workspace="/workspace", sleep_fn=lambda _s: None).watch(
+            "task_deadbeef"
+        )
+
+    rendered = output.getvalue()
+    assert "External action confirmation required" in rendered
+    assert "Reminder Provider" in rendered
+    assert "reminders.example.com" in rendered
+    assert "reminder title, reminder time" in rendered
+    assert "Dentist" not in rendered
+    assert ("POST", "/task/task_deadbeef/confirm", {"action_id": "action_external"}) in calls
+
+
 def test_watch_answers_agent_question_and_continues():
     waiting = _detail(_task("waiting_for_user", result="Which format?"))
     completed = _detail(_task("completed", result="Used Markdown."), step_status="completed")

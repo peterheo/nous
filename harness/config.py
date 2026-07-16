@@ -97,6 +97,15 @@ class AgentSettings(_Config):
         }
 
 
+class EgressSettings(_Config):
+    enabled: bool = False
+    allowed_hosts: tuple[str, ...] = ()
+
+
+class CredentialSettings(_Config):
+    keychain_service_prefix: str = "nous-harness"
+
+
 class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
@@ -107,6 +116,8 @@ class Settings(_Config):
     consolidation: ConsolidationSettings = ConsolidationSettings()
     workspace: WorkspaceSettings = WorkspaceSettings()
     agent: AgentSettings = AgentSettings()
+    egress: EgressSettings = EgressSettings()
+    credentials: CredentialSettings = CredentialSettings()
 
 
 def load(path: str | Path = "config.toml") -> Settings:

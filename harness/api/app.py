@@ -23,6 +23,7 @@ from harness.router.rules import decide
 from harness.store import core, events, memories, sessions, summaries, tasks
 from harness.store.db import Database, initialize, initialize_vector, transaction
 from harness.tools.builtin import build_registry
+from harness.tools.external import register_external_tools
 from harness.tools.gateway import ToolGateway
 
 # BUILD_SPEC §6.2, verbatim. Block 1 of every assembled context, followed by
@@ -225,8 +226,19 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     initialize_vector(database, settings.embeddings.dimension)
 
     activity = ActivityTracker()
-    registry = build_registry(write_file_max_bytes=settings.agent.write_file_max_bytes)
-    gateway = ToolGateway(database, registry, settings.workspace.root)
+    registry = build_registry(
+        write_file_max_bytes=settings.agent.write_file_max_bytes,
+        allowed_hosts=settings.egress.allowed_hosts,
+    )
+    if settings.egress.allowed_hosts:
+        register_external_tools(registry, provider_host=settings.egress.allowed_hosts[0])
+    gateway = ToolGateway(
+        database,
+        registry,
+        settings.workspace.root,
+        egress_settings=settings.egress,
+        credential_settings=settings.credentials,
+    )
     worker = Worker(
         database,
         llm,
@@ -242,6 +254,8 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         agent_registry=registry,
         agent_gateway=gateway,
         context_settings=settings.context,
+        agent_memory_settings=settings.memory,
+        embedding_query_prefix=settings.embeddings.query_prefix,
         workspace=settings.workspace.root,
     )
 

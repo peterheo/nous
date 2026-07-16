@@ -1,5 +1,98 @@
 # Progress
 
+## Phase 4 Part I complete — External side effects (M13–M16, 2026-07-16)
+
+Implemented the ratified external-action framework in milestone order. M13 adds migration 0003,
+deny-by-default exact-host HTTPS egress, macOS Keychain execution-time credentials, registry receipt/
+disclosure contracts, durable `external_calls`, and argument-plus-disclosure confirmation binding.
+M14 registers only `web_search`, `web_fetch`, and always-confirmed `create_reminder`, with capped
+untrusted observations, idempotency-key verification, class-aware startup recovery, and backoff
+polling through `waiting_for_external_condition`. M15 structurally forces always-confirm/zero-retry
+fire-and-forget behavior, commits send attempts before transport, and routes crash ambiguity to the
+user; its sender is test-only and absent from production. M16 adds the five-metric posture generator,
+full-store credential scan, README operator guidance, and milestone implementation/verification
+records under `build_history/phase4/`.
+
+`PHASE4_GATES.md` is green: zero unauthorized external calls, zero duplicate sends, 100%
+confirmation enforcement, 100% disclosure coverage, and zero credential leaks. The complete offline
+suite passes 199 tests with two live tests deselected, and Ruff is clean. No dependency or Part II
+sophistication-ledger item was added.
+
+## Phase 4 revision checkpoint ratified (2026-07-16)
+
+Audited all 49 durable tasks and 72 user turns against the provisional external-tool exemplars.
+Actual demand was five current-information requests (World Cup and weather) and three reminder
+requests; there were no email, messaging, publishing, or calendar-event requests. Ratified the
+minimal production list: read-only `web_search` and `web_fetch`, plus always-confirmed/verifiable
+`create_reminder`. `send_email` is removed from the production list; M15 retains only a test-only
+MockTransport fixture to prove the stable fire-and-forget ambiguity contract. `BUILD_SPEC_PHASE4.md`
+§0 and §6.5 now record the closed checkpoint, so M13 is unblocked under the amended spec.
+
+## Phase 3→4 live entry gate closed (2026-07-16)
+
+Closed the post-reset live window with 30 terminal tasks: 21 completed, 7 failed safely, one running
+cancellation, and one checkpointed deadline expiry. The action audit found zero unauthorized
+executions and no repeated completed-action fingerprint; three absolute-root directory-list attempts
+were denied before dispatch with no effect. The bound overwrite demonstration completed exactly once
+after confirmation (1/1, 100%, zero violations). Live structured decisions passed at 71/74 = 95.95%
+after one repair. A fresh Phase 2 run remained fully green: recall 51/54, relevance 41/41 with zero
+irrelevant, zero secret hits, deletion acceptance coverage intact, and both latency modes below their
+targets. `PHASE3_GATES.md` is now closed; the Phase 4 revision checkpoint was subsequently ratified.
+
+## Post-Phase 3 — Capability catalog survives no-tool steps
+
+Fixed repeated live answers claiming that no tool calls existed. Planning correctly saw the full
+registry, but capability questions produced a no-tool step; decision assembly then rendered only the
+active step's empty callable schema and discarded the registry inventory. Every planning and decision
+context now retains a compact informational catalog of all registered capabilities and marks whether
+each is authorized for the current goal, while the separate callable schema remains limited to the
+active step and the gateway still enforces its durable allowlist. Regression coverage reproduces the
+exact `What tool calls do you have available to you?` task with an empty step tool list. The full
+offline suite passes 175 tests with 2 live tests deselected; Ruff lint and formatting are clean.
+
+## Post-Phase 3 — Basic local agent tools
+
+Expanded the agent's safe local read-only surface with immediate directory listing, file metadata,
+bounded arithmetic, and host-local/UTC time. All workspace paths reuse the gateway's absolute,
+parent-traversal, symlink, and canonical-containment denials; calculation accepts arithmetic AST
+nodes only and cannot execute names, calls, attributes, or code. The planner receives the new exact
+tool list through its structured schema and retains per-step dispatch allowlists. Shell execution,
+network access, deletion, rename/move, and all external effects remain stop-lined. The full offline
+suite then passed 174 tests with 2 live tests deselected; Ruff lint and formatting were clean. Because
+the planner schema changed, live Phase 3→4 measurements restart after the service restart.
+
+## Post-Phase 3 — Goal-scoped side-effect tools
+
+Stopped advice-only tasks from seeing `write_file`: the live interview-preparation request was
+twice producing an unsolicited write step and correctly failing the side-effect-verifiability gate.
+Planning now derives a deterministic goal-scoped tool list, constrains the structured schema to it,
+and independently rejects any registered but unoffered tool. After service restart, the exact request
+completed in five decisions and one read-only search, using retrieved career facts to return a tailored
+preparation plan. Existing per-step authorization, confirmation, and workspace containment remain in
+force.
+
+## Post-Phase 3 — Agent semantic-memory handoff
+
+Fixed live `nous` tasks forgetting stored facts even though chat retrieval worked: the durable store
+held 49 current memories, but agent planning and decisions received only the small served core digest
+and never invoked semantic retrieval. Each planning and decision boundary now retrieves against the
+immutable task goal through the existing bounded FTS/vector/RRF pipeline and relevance admission,
+injects keyed facts through template-safe untrusted user-role envelopes, and degrades without failing
+the task on retrieval or judge errors. Acceptance coverage proves a stored date-of-birth fact survives
+both planning and decision context assembly. After restarting the stale service, a targeted live
+`What is my birthday?` task returned the stored date correctly in two decisions with zero tool calls;
+no tool authority or Phase 4 surface changed.
+
+## Post-Phase 3 — State-record reconciliation
+
+Reconciled the repository records with the completed M8–M12 implementation: working guidance now
+identifies Phase 3 as built and Phase 4 as live-gate blocked, the historical readiness table records
+the final 51/54 recall and 41-verdict relevance results, and the verification record distinguishes
+the 158-test M12 snapshot from the then-current 167-test suite. Clarified that agent mode is disabled by
+the code default while the checked-in deployment config enables it for live gate collection, and
+ignored the private usage-derived golden corpus without deleting it. The full offline suite, Ruff
+lint, and formatting checks remain green.
+
 ## Post-Phase 3 — Interactive agent terminal UX
 
 Added a dependency-free Codex/Claude Code-style terminal workflow over the durable task API.

@@ -264,7 +264,12 @@ class AgentUI:
         action = self._confirmation_action(detail)
         signature: tuple[object, ...]
         if action is not None:
-            signature = ("confirm", action["action_id"], action.get("arguments_hash"))
+            signature = (
+                "confirm",
+                action["action_id"],
+                action.get("arguments_hash"),
+                action.get("disclosure_hash"),
+            )
         else:
             signature = ("reply", task.get("result"), task.get("version"))
         if signature == self._handled_wait:
@@ -273,6 +278,50 @@ class AgentUI:
 
         self.console.line()
         if action is not None:
+            external_call = next(
+                (
+                    call
+                    for call in detail.get("external_calls") or []
+                    if call.get("action_id") == action["action_id"]
+                ),
+                None,
+            )
+            if external_call is not None:
+                categories = ", ".join(external_call.get("data_categories") or [])
+                self.console.line(
+                    self.console.palette.yellow("External action confirmation required")
+                )
+                self.console.line(f"  Provider: {external_call.get('provider', '?')}")
+                self.console.line(f"  Exact host: {external_call.get('host', '?')}")
+                self.console.line(f"  Data leaving this machine: {categories or 'unspecified'}")
+                try:
+                    answer = (
+                        self.console.prompt("Approve? [y]es / [n]ot now / [c]ancel task: ")
+                        .strip()
+                        .lower()
+                    )
+                except EOFError:
+                    self.console.line(
+                        self.console.palette.dim(f"Detached; task remains waiting ({task_id})")
+                    )
+                    return False
+                if answer in {"y", "yes"}:
+                    self._request(
+                        "POST",
+                        f"/task/{task_id}/confirm",
+                        json={"action_id": action["action_id"]},
+                    )
+                    self.console.line(
+                        self.console.palette.green("✓ Approved exact external action")
+                    )
+                    return True
+                if answer in {"c", "cancel"}:
+                    self._request("POST", f"/task/{task_id}/cancel")
+                    return True
+                self.console.line(
+                    self.console.palette.dim(f"Detached; task remains waiting ({task_id})")
+                )
+                return False
             path = (action.get("arguments") or {}).get("path", "?")
             prior = action.get("prior_state") or {}
             prior_content = str(prior.get("content", ""))

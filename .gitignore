@@ -34,3 +34,5 @@ Thumbs.db
 eval/results.json
 golden-report.json
 golden.db*
+# Personal, usage-derived golden corpus (may contain private facts)
+tests/golden/facts_user.jsonl

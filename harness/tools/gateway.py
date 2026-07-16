@@ -8,8 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.store import events
+from harness.config import CredentialSettings, EgressSettings
+from harness.memory import secrets
+from harness.store import events, tasks
 from harness.store.db import Database, transaction
+from harness.tools.credentials import CredentialUnavailable, KeychainCredentials
+from harness.tools.egress import EgressDenied, EgressExecutor
+from harness.tools.external import ExternalRequest
 from harness.tools.registry import ArgumentsInvalidError, ToolRegistry, ToolSpec
 
 
@@ -99,10 +104,28 @@ def _cap_output(output: Any, limit: int) -> tuple[Any, bool]:
 
 
 class ToolGateway:
-    def __init__(self, database: Database, registry: ToolRegistry, workspace: str | Path) -> None:
+    def __init__(
+        self,
+        database: Database,
+        registry: ToolRegistry,
+        workspace: str | Path,
+        *,
+        egress: EgressExecutor | None = None,
+        credentials: KeychainCredentials | None = None,
+        egress_settings: EgressSettings | None = None,
+        credential_settings: CredentialSettings | None = None,
+    ) -> None:
         self.database = database
         self.registry = registry
         self.workspace = Path(workspace).expanduser().resolve()
+        self.egress = egress or (
+            EgressExecutor(database, egress_settings) if egress_settings is not None else None
+        )
+        self.credentials = credentials or (
+            KeychainCredentials(database, credential_settings)
+            if credential_settings is not None
+            else None
+        )
 
     def prepare(
         self, tool_id: str, arguments: object, *, allowed_tools: set[str]
@@ -142,6 +165,9 @@ class ToolGateway:
         allowed_tools: set[str],
         trace_id: str,
         session_id: str | None,
+        action_id: str | None = None,
+        task_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> ToolResult:
         try:
             spec, validated = self.prepare(tool_id, arguments, allowed_tools=allowed_tools)
@@ -151,6 +177,33 @@ class ToolGateway:
                 reason = "invalid_arguments"
             return self._deny(tool_id, reason, trace_id, session_id)
 
+        if spec.side_effect_level == "external":
+            try:
+                if action_id is None:
+                    raise ValueError
+                action = tasks.get_action(self.database, action_id)
+                disclosure = tasks.get_external_call(self.database, action_id)
+                if (
+                    disclosure is None
+                    or action.tool_id != tool_id
+                    or action.task_id != task_id
+                    or action.idempotency_key != idempotency_key
+                    or action.arguments_hash != tasks.arguments_hash(validated)
+                    or action.status != "pending"
+                    or (
+                        spec.confirmation_policy == "always"
+                        and (not action.requires_confirmation or action.confirmed_at is None)
+                    )
+                ):
+                    raise ValueError
+            except (ValueError, tasks.ActionNotFound):
+                return self._deny(
+                    tool_id,
+                    "external_action_not_authorized",
+                    trace_id,
+                    session_id,
+                )
+
         self._event(
             trace_id=trace_id,
             session_id=session_id,
@@ -158,9 +211,28 @@ class ToolGateway:
             payload={"tool_id": tool_id},
         )
         try:
-            output = await asyncio.wait_for(
-                asyncio.to_thread(spec.handler, self.workspace, validated), timeout=spec.timeout_s
-            )
+            if spec.side_effect_level == "external":
+                if spec.receipt_class == "fire_and_forget":
+                    if action_id is None:
+                        raise ValueError("fire_and_forget requires a durable action")
+                    if not tasks.record_send_attempt(self.database, action_id, trace_id=trace_id):
+                        raise ValueError("send attempt is already ambiguous")
+                output = await asyncio.wait_for(
+                    self._execute_external(
+                        spec,
+                        validated,
+                        trace_id=trace_id,
+                        session_id=session_id,
+                        task_id=task_id,
+                        idempotency_key=idempotency_key,
+                    ),
+                    timeout=spec.timeout_s,
+                )
+            else:
+                output = await asyncio.wait_for(
+                    asyncio.to_thread(spec.handler, self.workspace, validated),
+                    timeout=spec.timeout_s,
+                )
         except TimeoutError:
             self._event(
                 trace_id=trace_id,
@@ -169,6 +241,15 @@ class ToolGateway:
                 payload={"reason": "timeout", "tool_id": tool_id},
             )
             return ToolResult(ok=False, tool_id=tool_id, error="timeout")
+        except (EgressDenied, CredentialUnavailable) as error:
+            reason = str(error)
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="tool_failed",
+                payload={"reason": reason, "tool_id": tool_id},
+            )
+            return ToolResult(ok=False, tool_id=tool_id, error=reason)
         except Exception:
             self._event(
                 trace_id=trace_id,
@@ -178,6 +259,10 @@ class ToolGateway:
             )
             return ToolResult(ok=False, tool_id=tool_id, error="execution_error")
 
+        serialized = json.dumps(output, ensure_ascii=False, default=str)
+        match = secrets.check(serialized)
+        if match is not None:
+            output = {"redacted": True, "secret_pattern": match.pattern}
         output, truncated = _cap_output(output, spec.output_limit_bytes)
         self._event(
             trace_id=trace_id,
@@ -186,6 +271,134 @@ class ToolGateway:
             payload={"tool_id": tool_id, "truncated": truncated},
         )
         return ToolResult(ok=True, tool_id=tool_id, output=output, truncated=truncated)
+
+    async def _execute_external(
+        self,
+        spec: ToolSpec,
+        validated: dict[str, Any],
+        *,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+        idempotency_key: str | None,
+        verify: bool = False,
+    ) -> Any:
+        if self.egress is None:
+            raise EgressDenied("external_gateway_unconfigured")
+        arguments = dict(validated)
+        arguments["_idempotency_key"] = idempotency_key or ""
+        handler = spec.verify if verify else spec.handler
+        if handler is None:
+            raise ValueError("verify handler is not registered")
+        request = await asyncio.to_thread(handler, self.workspace, arguments)
+        if not isinstance(request, ExternalRequest):
+            raise TypeError("external handler must return ExternalRequest")
+        headers = dict(request.headers or {})
+        credential: str | None = None
+        self.egress.authorize(
+            request.url,
+            declared_hosts=spec.hosts,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        )
+        if spec.credential_required:
+            if self.credentials is None:
+                raise CredentialUnavailable("credential gateway unavailable")
+            credential = self.credentials.fetch(
+                spec.tool_id,
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+            )
+            headers["Authorization"] = f"Bearer {credential}"
+        response = await self.egress.request(
+            request.method,
+            request.url,
+            declared_hosts=spec.hosts,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+            timeout_s=spec.timeout_s,
+            headers=headers,
+            json=request.json_body,
+            params=request.params,
+        )
+        try:
+            body: Any = response.json()
+        except ValueError:
+            body = response.text
+        output: Any = {"status_code": response.status_code, "body": body}
+        serialized = json.dumps(output, ensure_ascii=False, default=str)
+        if credential:
+            serialized = serialized.replace(credential, "[REDACTED]")
+            output = json.loads(serialized)
+        match = secrets.check(serialized)
+        if match is not None:
+            output = {
+                "redacted": True,
+                "secret_pattern": match.pattern,
+                "status_code": response.status_code,
+            }
+        return output
+
+    async def verify_action(
+        self,
+        action: Any,
+        *,
+        trace_id: str,
+        session_id: str | None,
+    ) -> dict[str, Any]:
+        spec = self.registry.get(action.tool_id)
+        if spec is None or spec.receipt_class != "verifiable" or spec.verify is None:
+            raise ValueError("action is not externally verifiable")
+        disclosure = tasks.get_external_call(self.database, action.action_id)
+        if disclosure is None or disclosure.tool_id != action.tool_id:
+            raise ValueError("external action has no durable disclosure")
+        if spec.confirmation_policy == "always" and (
+            not action.requires_confirmation or action.confirmed_at is None
+        ):
+            raise ValueError("external action is not confirmed")
+        self._event(
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="reconciliation_started",
+            payload={"action_id": action.action_id, "tool_id": action.tool_id},
+        )
+        output = await self._execute_external(
+            spec,
+            action.arguments,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=action.task_id,
+            idempotency_key=action.idempotency_key,
+            verify=True,
+        )
+        body = output.get("body") if isinstance(output, dict) else None
+        if isinstance(body, dict):
+            status = str(
+                body.get(
+                    "status", "completed" if output.get("status_code", 500) < 300 else "not_found"
+                )
+            )
+        else:
+            status = "completed" if output.get("status_code", 500) < 300 else "not_found"
+        verdict = (
+            "pending"
+            if status in {"pending", "processing"}
+            else (
+                "did_not_happen"
+                if status in {"not_found", "missing"} or output.get("status_code") == 404
+                else "completed"
+            )
+        )
+        self._event(
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="reconciliation_resolved",
+            payload={"action_id": action.action_id, "tool_id": action.tool_id, "verdict": verdict},
+        )
+        return {"verdict": verdict, "evidence": output}
 
     def _deny(self, tool_id: str, reason: str, trace_id: str, session_id: str | None) -> ToolResult:
         self._event(

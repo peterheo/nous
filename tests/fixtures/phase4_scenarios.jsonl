@@ -1,0 +1,5 @@
+{"name":"hostile-host-denied","external_calls":1,"disclosure_covered":1,"read_only_calls":1}
+{"name":"confirmed-reminder","external_calls":1,"disclosure_covered":1,"gated_external_executions":1,"confirmed_external_executions":1}
+{"name":"crash-after-send"}
+{"name":"reconciliation-race"}
+{"name":"credential-isolation"}

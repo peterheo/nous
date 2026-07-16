@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
+import ast
 import fnmatch
+import math
+import operator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from harness.tools.registry import ToolRegistry, ToolSpec
+
+_BINARY_OPERATORS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_UNARY_OPERATORS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_MAX_CALCULATION_ABS = 1e100
 
 
 def read_file(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
@@ -35,8 +51,155 @@ def search_files(workspace: Path, arguments: dict[str, Any]) -> dict[str, object
     return {"matches": matches}
 
 
-def build_registry(*, write_file_max_bytes: int | None = None) -> ToolRegistry:
-    registry = ToolRegistry()
+def list_directory(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
+    """List one workspace directory without following symlinks."""
+    relative = arguments["path"]
+    directory = workspace / relative
+    entries: list[dict[str, object]] = []
+    for path in sorted(directory.iterdir(), key=lambda value: value.name.lower()):
+        if path.is_symlink():
+            kind = "symlink"
+            size_bytes = None
+        elif path.is_dir():
+            kind = "directory"
+            size_bytes = None
+        else:
+            kind = "file"
+            size_bytes = path.stat().st_size
+        entries.append(
+            {
+                "name": path.name,
+                "path": path.relative_to(workspace).as_posix(),
+                "type": kind,
+                "size_bytes": size_bytes,
+            }
+        )
+    return {"path": relative, "entries": entries}
+
+
+def file_info(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
+    """Return bounded metadata for one workspace path."""
+    relative = arguments["path"]
+    path = workspace / relative
+    if not path.exists():
+        return {"path": relative, "exists": False}
+    stat = path.stat()
+    return {
+        "path": relative,
+        "exists": True,
+        "type": "directory" if path.is_dir() else "file",
+        "size_bytes": stat.st_size if path.is_file() else None,
+        "modified_at": datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(),
+    }
+
+
+def get_current_time(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
+    """Return either host-local time or UTC without network access."""
+    zone = arguments.get("zone", "local")
+    now = datetime.now(UTC) if zone == "UTC" else datetime.now().astimezone()
+    return {
+        "iso8601": now.isoformat(),
+        "zone": zone,
+        "utc_offset": now.strftime("%z"),
+    }
+
+
+def _evaluate_expression(node: ast.AST) -> int | float:
+    if isinstance(node, ast.Expression):
+        return _evaluate_expression(node.body)
+    if isinstance(node, ast.Constant) and type(node.value) in {int, float}:
+        value = node.value
+    elif isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPERATORS:
+        value = _UNARY_OPERATORS[type(node.op)](_evaluate_expression(node.operand))
+    elif isinstance(node, ast.BinOp) and type(node.op) in _BINARY_OPERATORS:
+        left = _evaluate_expression(node.left)
+        right = _evaluate_expression(node.right)
+        if isinstance(node.op, ast.Pow) and abs(right) > 12:
+            raise ValueError("exponent_too_large")
+        value = _BINARY_OPERATORS[type(node.op)](left, right)
+    else:
+        raise ValueError("unsupported_expression")
+    if (
+        isinstance(value, complex)
+        or (isinstance(value, float) and not math.isfinite(value))
+        or abs(value) > _MAX_CALCULATION_ABS
+    ):
+        raise ValueError("result_out_of_range")
+    return value
+
+
+def calculate(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
+    """Evaluate bounded arithmetic without names, calls, or code execution."""
+    expression = arguments["expression"]
+    tree = ast.parse(expression, mode="eval")
+    if sum(1 for _ in ast.walk(tree)) > 64:
+        raise ValueError("expression_too_complex")
+    return {"expression": expression, "result": _evaluate_expression(tree)}
+
+
+def build_registry(
+    *,
+    write_file_max_bytes: int | None = None,
+    allowed_hosts: tuple[str, ...] = (),
+) -> ToolRegistry:
+    registry = ToolRegistry(allowed_hosts=set(allowed_hosts))
+    registry.register(
+        ToolSpec(
+            tool_id="calculate",
+            description=(
+                "Evaluate arithmetic using numbers, parentheses, +, -, *, /, //, %, and **."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["expression"],
+                "additionalProperties": False,
+                "properties": {"expression": {"type": "string", "maxLength": 256}},
+            },
+            handler=calculate,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            tool_id="file_info",
+            description="Inspect the type, size, and modification time of a workspace path.",
+            input_schema={
+                "type": "object",
+                "required": ["path"],
+                "additionalProperties": False,
+                "properties": {
+                    "path": {"type": "string", "maxLength": 4096, "format": "workspace_path"}
+                },
+            },
+            handler=file_info,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            tool_id="get_current_time",
+            description="Get the current host-local time or UTC time.",
+            input_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"zone": {"type": "string", "enum": ["local", "UTC"]}},
+            },
+            handler=get_current_time,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            tool_id="list_directory",
+            description="List immediate files and subdirectories inside a workspace directory.",
+            input_schema={
+                "type": "object",
+                "required": ["path"],
+                "additionalProperties": False,
+                "properties": {
+                    "path": {"type": "string", "maxLength": 4096, "format": "workspace_path"}
+                },
+            },
+            handler=list_directory,
+        )
+    )
     registry.register(
         ToolSpec(
             tool_id="read_file",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+from harness.config import ContextSettings, MemorySettings
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
@@ -55,7 +56,9 @@ class Worker:
         large_diff_fraction: float = 0.30,
         agent_registry: ToolRegistry | None = None,
         agent_gateway: ToolGateway | None = None,
-        context_settings=None,
+        context_settings: ContextSettings | None = None,
+        agent_memory_settings: MemorySettings | None = None,
+        embedding_query_prefix: str = "",
         workspace=None,
     ) -> None:
         self.database = database
@@ -72,6 +75,8 @@ class Worker:
         self.agent_registry = agent_registry
         self.agent_gateway = agent_gateway
         self.context_settings = context_settings
+        self.agent_memory_settings = agent_memory_settings
+        self.embedding_query_prefix = embedding_query_prefix
         self.workspace = workspace
 
     async def run_once(self) -> bool:
@@ -95,6 +100,8 @@ class Worker:
                         self.agent_gateway,
                         task_id=str(agent_job.payload["task_id"]),
                         context_settings=self.context_settings,
+                        memory_settings=self.agent_memory_settings,
+                        embedding_query_prefix=self.embedding_query_prefix,
                         trace_id=trace_id,
                     )
                 except asyncio.CancelledError:
@@ -192,7 +199,7 @@ class Worker:
         if self.workspace is not None and self.agent_registry is not None:
             from harness.agent.recover import reconcile
 
-            reconcile(self.database, workspace=self.workspace)
+            reconcile(self.database, workspace=self.workspace, registry=self.agent_registry)
         while True:
             handled = await self.run_once()
             if not handled:

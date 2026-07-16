@@ -46,6 +46,10 @@ existed. Before any M13 code: re-ratify the provisional tool exemplars in
 list in `DECISIONS.md`. The Part I contracts (credentials, egress, receipt
 classes, disclosure) are stable and not subject to this checkpoint.
 
+**Checkpoint satisfied 2026-07-16.** The usage audit and ratified list are recorded in
+`DECISIONS.md`; §6.5 and M14–M15 are amended below. The production list is `web_search`,
+`web_fetch`, and `create_reminder`. `send_email` is not ratified as a production tool.
+
 **Ground rules.** Rules 1–7 of `BUILD_SPEC.md` §0 apply unchanged. Part I
 adds NO dependencies (Section 2). A Part II activation that needs a
 dependency must amend the allowlist inside its own activation entry.
@@ -81,7 +85,7 @@ the milestone's acceptance criteria are amended in place below.
    class-aware.** `agent/recover.py` reconciles a pending `write_file` by
    intent hash and marks EVERY other pending action failed-for-retry as a
    new attempt — correct for read-only tools, catastrophic for external
-   ones (a crashed `send_email` would auto-retry). M14/M15 MUST route
+   ones (a crashed fire-and-forget send would auto-retry). M14/M15 MUST route
    recovery by receipt class: `verifiable` → reconciliation query before
    any retry; `fire_and_forget` → leave the action `pending`, park the
    task in `waiting_for_user`, emit `external_ambiguity_routed`, never
@@ -115,8 +119,8 @@ ambiguous whether a bullet's remainder stayed in force):
 - `BUILD_SPEC.md` §9: "Side-effecting or network-enabled tools." — in full.
 - `BUILD_SPEC_PHASE3.md` §9: "External or network side effects; egress of
   any kind. No `web_search`." — in full. Egress becomes legal only through
-  Part I's contracts; `web_search` (or any other external tool) still
-  requires ratification per §6.5 and this file's §9.
+  Part I's contracts; `web_search` (or any other external tool) required
+  ratification per §6.5 and this file's §9. That ratification is now recorded.
 - `BUILD_SPEC_PHASE3.md` §9: "`fire_and_forget` tools; email/messaging/
   calendar anything." — in full; the same ratification requirement applies.
 - `BUILD_SPEC_PHASE3.md` §9: the reserved
@@ -292,21 +296,32 @@ before confirmation because the Phase 3 flow dispatches, then parks in
 `waiting_for_user`), and `GET /task/{id}` MUST expose it — never
 recomputed from model output or transient state.
 
-### 6.5 Tool Exemplars (provisional — §0 revision checkpoint applies)
+### 6.5 Ratified Tool List (checkpoint closed 2026-07-16)
 
-Two exemplars are specified to force the framework's two hard paths;
-the ratified production list may differ:
+The production list is the smallest set supported by Phase 3 usage:
 
-- `web_fetch(url)` — read-only external GET; class `verifiable`
-  (trivially: the receipt is the response itself); egress-allowlisted
-  hosts only; output through the existing 200 KB cap and untrusted
-  observation envelope.
-- `send_email(to, subject, body)` — the canonical `fire_and_forget`
-  exemplar (design §8.4's own example); always confirmed with
-  disclosure; never retried; crash → user routing.
+- `web_search(query)` — read-only external search through one configured provider; class
+  `verifiable` (the response is its receipt); exact provider host must be egress-allowlisted;
+  results pass through the existing 200 KB cap and untrusted observation envelope.
+- `web_fetch(url)` — read-only external GET; class `verifiable` (the response is its receipt);
+  HTTPS and exact-host allowlist only; no redirects; output uses the same cap and untrusted
+  observation envelope. It exists to inspect sources returned by `web_search`, not to grant
+  arbitrary-host browsing.
+- `create_reminder(title, remind_at, notes?)` — external reversible mutation; class `verifiable`;
+  `confirmation_policy: "always"`; disclosure includes provider, host, and the title/time/notes
+  categories leaving the machine. Dispatch supplies an idempotency key; reconciliation queries the
+  provider by stable reminder ID or that key before any retry. Deleting or editing reminders is not
+  ratified.
 
-Anything on the Section 9 stop lines cannot be an exemplar or a ratified
-tool.
+The evidence is five current-information requests (World Cup schedule/result and birthday weather)
+and three explicit reminder requests in the durable history. No task or user turn requested email,
+messaging, publishing, or a calendar-event mutation. Therefore `send_email`, messaging tools,
+`create_calendar_event`, publishing, and every payment/account action are not production tools.
+
+The stable `fire_and_forget` receipt-class contract remains in Part I, exercised through a test-only
+MockTransport send fixture in M15. That fixture MUST NOT register in the production registry, appear
+in the capability catalog, or receive real credentials/hosts. A future production fire-and-forget
+tool requires a new usage record and an explicit §6.5 amendment.
 
 ### 6.6 `waiting_for_external_condition`
 
@@ -452,26 +467,30 @@ scan in the test); registration of a tool with un-allowlisted hosts
 fails; a plan step declaring an `"external"`-level tool is subject to the
 §9.1 verifiability rule exactly as a `write_file` step is.
 
-### M14 — Verifiable class + `web_fetch`
+### M14 — Verifiable class + ratified production tools
 Build: verify-handler registration, reconciliation flow,
-`waiting_for_external_condition` transitions.
+`waiting_for_external_condition` transitions, `web_search`, `web_fetch`, and `create_reminder`.
 Done when: a retry never executes before a reconciliation query; crash
 at every dispatch/execute/receipt seam reconciles to exactly-once against
 a `MockTransport` provider — including through startup reconciliation,
 where the Phase 3 fail-and-retry default MUST NOT run for external
 receipt classes (§0.1 item 4); reconciliation delay parks the task in
 `waiting_for_external_condition` and deadline expiry routes to the user;
-fetched content arrives as an untrusted, capped observation.
+search/fetched content arrives as an untrusted, capped observation;
+`create_reminder` never executes without confirmation bound to arguments and disclosure, and its
+crash matrix reconciles by provider ID/idempotency key before any retry.
 
-### M15 — Fire-and-forget class + `send_email`
+### M15 — Fire-and-forget safety class (test-only exemplar)
 Build: always-confirm enforcement, send-attempt records, ambiguity
-routing.
+routing, and a test-only MockTransport send fixture. No production fire-and-forget tool is
+registered by this milestone.
 Done when: the send never executes without a confirmation bound to
 arguments AND disclosure (changed body, recipient, or disclosure
 re-gates); `max_retries` is structurally 0; crash between send-attempt
 record and outcome routes to the user with `external_ambiguity_routed`
 and the task NEVER auto-retries; disclosure text shown at confirmation
-matches the registry entry, not model output.
+matches the fixture registry entry, not model output; production registry and capability-catalog
+tests prove the fixture is absent.
 
 ### M16 — External scenario suite + posture report
 Build: scenario tests (unauthorized-host attempts from hostile context,

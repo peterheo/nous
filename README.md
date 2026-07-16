@@ -76,8 +76,9 @@ python -m harness.cli.memory search timezone
 python -m harness.cli.memory core-pending
 ```
 
-Bounded agent tasks are disabled by default. Set `agent.enabled = true` in `config.toml`, restart
-the service, and open the interactive agent shell:
+Bounded agent tasks are disabled by the code default. This repository's deployment `config.toml`
+currently enables them for the live Phase 3→4 measurement window; otherwise set
+`agent.enabled = true`, restart the service, and open the interactive agent shell:
 
 ```bash
 nous shell
@@ -119,10 +120,51 @@ in tool activity or confirmation summaries. The equivalent module invocation rem
 `python -m harness.cli.task`.
 
 Tasks have snapshotted step, tool-call, failure, revision, and deadline budgets. They checkpoint
-durably and resume after restart. `write_file` can create files under `[workspace].root`; overwriting
-an existing file pauses for confirmation bound to that exact action and arguments. Absolute paths,
-parent traversal, symlinks, file deletion, network access, and writes outside the workspace remain
+durably and resume after restart. Planning and decision calls retrieve semantic memories relevant to
+the task goal, independently of whether the task is attached to a chat session. The local agent tools
+can list directories, inspect file metadata, read and search text files, calculate bounded arithmetic,
+and report local or UTC time. `write_file` can create files under `[workspace].root`; overwriting an
+existing file pauses for confirmation bound to that exact action and arguments. Absolute paths,
+parent traversal, symlinks, file deletion, command execution, and writes outside the workspace remain
 denied.
+
+## External tools, egress, and credentials
+
+External access ships disabled. To opt in, set exact HTTPS hostnames and restart the process:
+
+```toml
+[egress]
+enabled = true
+allowed_hosts = ["api.example.com"]
+```
+
+Host matching is exact: wildcards, subdomain inheritance, redirects, HTTP, and private, loopback,
+or link-local resolutions are denied. The first allowed host is the configured provider endpoint
+for `web_search` and `create_reminder`; `web_fetch` may contact any exact host in the list. Changing
+the list always requires a restart.
+
+The configured provider contract is intentionally small: search uses `GET /search?q=...`; reminder
+creation uses `POST /reminders` with an `Idempotency-Key` header; reconciliation uses
+`GET /reminders/by-idempotency/<key>`. Authenticated calls send the matching Keychain value as a
+Bearer token. The provider or a local adapter at the allowed host must implement those endpoints.
+
+`web_search` and `create_reminder` read credentials only at execution time from the macOS Keychain.
+Create the items under `<credentials.keychain_service_prefix>/<tool_id>` (the default prefix is
+`nous-harness`):
+
+```bash
+/usr/bin/security add-generic-password -U -a "$USER" \
+  -s "nous-harness/web_search" -w
+/usr/bin/security add-generic-password -U -a "$USER" \
+  -s "nous-harness/create_reminder" -w
+```
+
+Credential values never enter prompts, events, observations, receipts, memory, or logs. Every
+external dispatch first writes its provider, exact host, and outbound data categories to SQLite.
+`create_reminder` then pauses for approval bound to both its exact arguments and that durable
+disclosure. Its idempotency key is reconciled with the provider before any retry. The production
+registry has no email, messaging, calendar-event, publishing, payment, account, or fire-and-forget
+tool.
 
 ## Test
 
@@ -145,6 +187,15 @@ Build an agent gate report from JSONL scenario measurements:
 ```bash
 python -m harness.eval.agent_gates measurements.jsonl \
   --output data/phase3_agent_report.json
+```
+
+Build the Phase 4 external posture report:
+
+```bash
+python -m harness.eval.external_gates tests/fixtures/phase4_scenarios.jsonl \
+  --database harness.db \
+  --output PHASE4_GATES.md \
+  --json-report data/phase4_external_report.json
 ```
 
 ## Golden memory evaluation
@@ -171,6 +222,6 @@ The generated database and report are local evaluation artifacts and should not 
 - `GET /core-memory/pending`
 - `POST /core-memory/approve`
 
-All memory, event, session, task, plan, action, checkpoint, core, and job state lives in one SQLite
-database. File tools are restricted to `[workspace].root`; the only side effect is a reversible
-local `write_file`, and the harness has no network-enabled tools.
+All memory, event, session, task, plan, action, external-call disclosure, checkpoint, core, and job
+state lives in one SQLite database. File tools are restricted to `[workspace].root`; all network
+access is mediated by the restart-bound exact-host egress policy and durable action records.

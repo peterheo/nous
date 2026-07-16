@@ -50,6 +50,8 @@ large_diff_fraction = 0.30
 root = "~/harness-workspace"
 
 [agent]
+# Deployment override for the live Phase 3→4 task-measurement window.
+# The code default remains false, as required by BUILD_SPEC_PHASE3 §4.
 enabled = true
 max_steps = 20
 max_tool_calls = 30
@@ -60,3 +62,10 @@ max_output_tokens_plan = 900
 max_output_tokens_decision = 400
 checkpoint_every_read_steps = 5
 write_file_max_bytes = 262144
+
+[egress]
+enabled = false
+allowed_hosts = []
+
+[credentials]
+keychain_service_prefix = "nous-harness"

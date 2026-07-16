@@ -9,7 +9,7 @@ from harness.store import tasks
 from harness.store.db import Database
 
 
-def reconcile(database: Database, *, workspace: str | Path) -> int:
+def reconcile(database: Database, *, workspace: str | Path, registry=None) -> int:
     workspace_path = Path(workspace).expanduser().resolve()
     reconciled = 0
     for task in tasks.list_all(database):
@@ -86,6 +86,24 @@ def reconcile(database: Database, *, workspace: str | Path) -> int:
                         trace_id=trace_id,
                     )
                     decision = "write_failed_no_matching_effect"
+            elif (
+                registry is not None
+                and registry.get(action.tool_id) is not None
+                and registry.get(action.tool_id).receipt_class == "verifiable"
+                and registry.get(action.tool_id).side_effect_level == "external"
+            ):
+                tasks.park_for_reconciliation(database, action.action_id, trace_id=trace_id)
+                decision = "external_verifiable_parked_for_reconciliation"
+            elif (
+                registry is not None
+                and registry.get(action.tool_id) is not None
+                and registry.get(action.tool_id).receipt_class == "fire_and_forget"
+            ):
+                tasks.route_external_ambiguity(database, action.action_id, trace_id=trace_id)
+                decision = "fire_and_forget_ambiguity_routed"
+            elif tasks.get_external_call(database, action.action_id) is not None:
+                tasks.route_external_ambiguity(database, action.action_id, trace_id=trace_id)
+                decision = "unavailable_external_tool_routed_to_user"
             else:
                 tasks.complete_action(
                     database,
@@ -112,6 +130,9 @@ def reconcile(database: Database, *, workspace: str | Path) -> int:
         ):
             tasks.enqueue_step(database, current.task_id, trace_id=trace_id)
             decision += "_resumed"
+        elif current.status == "waiting_for_external_condition":
+            tasks.enqueue_step(database, current.task_id, trace_id=trace_id)
+            decision += "_reconciliation_enqueued"
         tasks.record_event(
             database,
             task.task_id,

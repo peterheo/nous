@@ -23,7 +23,7 @@ Json = dict[str, Any]
 InjectionHook = Callable[[sqlite3.Connection], None]
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
-WAITING_STATUSES = frozenset({"waiting_for_user", "paused"})
+WAITING_STATUSES = frozenset({"waiting_for_user", "waiting_for_external_condition", "paused"})
 LEGAL_TRANSITIONS: dict[str, frozenset[str]] = {
     "queued": frozenset({"planning", "cancelled"}),
     "planning": frozenset({"running", "failed", "cancelled", "waiting_for_user"}),
@@ -38,10 +38,14 @@ LEGAL_TRANSITIONS: dict[str, frozenset[str]] = {
             "expired",
         }
     ),
-    "waiting_for_tool": frozenset({"running", "failed", "cancelled", "expired"}),
+    "waiting_for_tool": frozenset(
+        {"running", "waiting_for_external_condition", "failed", "cancelled", "expired"}
+    ),
     "waiting_for_user": frozenset({"running", "cancelled", "expired"}),
     "paused": frozenset({"running", "cancelled", "expired"}),
-    "waiting_for_external_condition": frozenset(),
+    "waiting_for_external_condition": frozenset(
+        {"running", "waiting_for_user", "failed", "cancelled", "expired"}
+    ),
     "completed": frozenset(),
     "failed": frozenset(),
     "cancelled": frozenset(),
@@ -117,6 +121,7 @@ class Action:
     receipt: Json | None
     requires_confirmation: bool
     confirmed_at: str | None
+    disclosure_hash: str | None
     created_at: str
     updated_at: str
 
@@ -129,6 +134,18 @@ class Checkpoint:
     step_id: str | None
     reason: str
     state: Json
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalCall:
+    call_id: str
+    action_id: str
+    tool_id: str
+    provider: str
+    host: str
+    data_categories: list[str]
+    opt_in_source: str
     created_at: str
 
 
@@ -195,8 +212,22 @@ def _action(row: sqlite3.Row) -> Action:
         receipt=json.loads(row["receipt"]) if row["receipt"] else None,
         requires_confirmation=bool(row["requires_confirmation"]),
         confirmed_at=row["confirmed_at"],
+        disclosure_hash=row["disclosure_hash"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _external_call(row: sqlite3.Row) -> ExternalCall:
+    return ExternalCall(
+        call_id=row["call_id"],
+        action_id=row["action_id"],
+        tool_id=row["tool_id"],
+        provider=row["provider"],
+        host=row["host"],
+        data_categories=json.loads(row["data_categories"]),
+        opt_in_source=row["opt_in_source"],
+        created_at=row["created_at"],
     )
 
 
@@ -368,8 +399,6 @@ def transition(
     checkpoint_reason: str | None = None,
     after_update: InjectionHook | None = None,
 ) -> Task:
-    if to_status == "waiting_for_external_condition":
-        raise IllegalTransition("waiting_for_external_condition is reserved for Phase 4")
     version = get(database, task_id).version if expected_version is None else expected_version
     for attempt in range(2):
         try:
@@ -762,6 +791,24 @@ def list_actions(database: Database, task_id: str) -> list[Action]:
     return [_action(row) for row in rows]
 
 
+def list_external_calls(database: Database, task_id: str) -> list[ExternalCall]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT external_calls.* FROM external_calls JOIN actions USING(action_id) "
+            "WHERE actions.task_id = ? ORDER BY external_calls.created_at, external_calls.rowid",
+            (task_id,),
+        ).fetchall()
+    return [_external_call(row) for row in rows]
+
+
+def get_external_call(database: Database, action_id: str) -> ExternalCall | None:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM external_calls WHERE action_id = ?", (action_id,)
+        ).fetchone()
+    return _external_call(row) if row else None
+
+
 def action_attempt(database: Database, task_id: str, step_id: str) -> int:
     with closing(database.connect()) as connection:
         return int(
@@ -785,10 +832,20 @@ def dispatch_action(
     prior_state: Json | None = None,
     requires_confirmation: bool = False,
     prior_state_loader: Callable[[], tuple[Json, bool]] | None = None,
+    external_disclosure: Json | None = None,
 ) -> Action:
     now = utc_now()
     arg_hash = arguments_hash(arguments)
     action_id = new_id("action")
+    if external_disclosure is not None:
+        external_disclosure = dict(external_disclosure)
+        if external_disclosure.get("opt_in_source") == "confirmation":
+            external_disclosure["opt_in_source"] = f"confirmation:{action_id}"
+    disclosure_hash = (
+        content_hash(canonical_json(external_disclosure))
+        if external_disclosure is not None
+        else None
+    )
     with transaction(database) as connection:
         replay = connection.execute(
             "SELECT * FROM actions WHERE idempotency_key = ?", (idempotency_key,)
@@ -812,8 +869,8 @@ def dispatch_action(
         next_status = "waiting_for_user" if requires_confirmation else "waiting_for_tool"
         connection.execute(
             "INSERT INTO actions(action_id, task_id, step_id, tool_id, arguments, arguments_hash, "
-            "idempotency_key, intent_hash, prior_state, requires_confirmation, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "idempotency_key, intent_hash, prior_state, requires_confirmation, disclosure_hash, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 action_id,
                 task_id,
@@ -825,10 +882,42 @@ def dispatch_action(
                 intent_hash,
                 canonical_json(prior_state) if prior_state is not None else None,
                 int(requires_confirmation),
+                disclosure_hash,
                 now,
                 now,
             ),
         )
+        if external_disclosure is not None:
+            if external_disclosure.get("tool_id") != tool_id:
+                raise ValueError("external disclosure tool mismatch")
+            call_id = new_id("call")
+            connection.execute(
+                "INSERT INTO external_calls(call_id, action_id, tool_id, provider, host, "
+                "data_categories, opt_in_source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    call_id,
+                    action_id,
+                    tool_id,
+                    external_disclosure["provider"],
+                    external_disclosure["host"],
+                    canonical_json(external_disclosure["data_categories"]),
+                    external_disclosure["opt_in_source"],
+                    now,
+                ),
+            )
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=task_row["session_id"],
+                task_id=task_id,
+                event_type="external_call_recorded",
+                payload={
+                    "action_id": action_id,
+                    "call_id": call_id,
+                    "host": external_disclosure["host"],
+                    "tool_id": tool_id,
+                },
+            )
         connection.execute(
             "UPDATE tasks SET pending_action_id = ?, status = ?, spent = ?, version = version + 1, "
             "updated_at = ? WHERE task_id = ?",
@@ -857,7 +946,12 @@ def dispatch_action(
                 session_id=task_row["session_id"],
                 task_id=task_id,
                 event_type="confirmation_requested",
-                payload={"action_id": action_id, "arguments_hash": arg_hash, "tool_id": tool_id},
+                payload={
+                    "action_id": action_id,
+                    "arguments_hash": arg_hash,
+                    "disclosure_hash": disclosure_hash,
+                    "tool_id": tool_id,
+                },
             )
             _write_checkpoint(
                 connection,
@@ -948,6 +1042,149 @@ def complete_action(
     return _action(updated)
 
 
+def park_for_reconciliation(database: Database, action_id: str, *, trace_id: str) -> Task:
+    now = utc_now()
+    with transaction(database) as connection:
+        action_row = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        if action_row is None:
+            raise ActionNotFound(action_id)
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (action_row["task_id"],)
+        ).fetchone()
+        if action_row["status"] != "pending" or task_row["pending_action_id"] != action_id:
+            raise IllegalTransition("action cannot await reconciliation")
+        if task_row["status"] not in {
+            "running",
+            "waiting_for_tool",
+            "waiting_for_external_condition",
+        }:
+            raise IllegalTransition("task cannot await reconciliation")
+        old_status = task_row["status"]
+        connection.execute(
+            "UPDATE tasks SET status = 'waiting_for_external_condition', version = version + 1, "
+            "updated_at = ? WHERE task_id = ?",
+            (now, action_row["task_id"]),
+        )
+        if old_status != "waiting_for_external_condition":
+            _write_checkpoint(
+                connection,
+                task_id=action_row["task_id"],
+                reason="waiting_for_external_condition",
+                trace_id=trace_id,
+                step_id=action_row["step_id"],
+            )
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=task_row["session_id"],
+                task_id=action_row["task_id"],
+                event_type="task_transition",
+                payload={"from": old_status, "to": "waiting_for_external_condition"},
+            )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=action_row["task_id"],
+            event_type="reconciliation_started",
+            payload={"action_id": action_id, "tool_id": action_row["tool_id"]},
+        )
+        updated = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (action_row["task_id"],)
+        ).fetchone()
+    return _task(updated)
+
+
+def record_send_attempt(database: Database, action_id: str, *, trace_id: str) -> bool:
+    """Commit the ambiguity marker before a fire-and-forget network send."""
+    with transaction(database) as connection:
+        action_row = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        if action_row is None:
+            raise ActionNotFound(action_id)
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (action_row["task_id"],)
+        ).fetchone()
+        if (
+            action_row["status"] != "pending"
+            or not action_row["requires_confirmation"]
+            or action_row["confirmed_at"] is None
+        ):
+            raise IllegalTransition("send is not confirmed and pending")
+        prior = connection.execute(
+            "SELECT 1 FROM events WHERE task_id = ? AND type = 'send_attempt_recorded' "
+            "AND json_extract(payload, '$.action_id') = ? LIMIT 1",
+            (action_row["task_id"], action_id),
+        ).fetchone()
+        if prior is not None:
+            return False
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=action_row["task_id"],
+            event_type="send_attempt_recorded",
+            payload={"action_id": action_id, "tool_id": action_row["tool_id"]},
+        )
+    return True
+
+
+def route_external_ambiguity(database: Database, action_id: str, *, trace_id: str) -> Task:
+    """Park an ambiguous fire-and-forget action for an explicit user decision."""
+    now = utc_now()
+    with transaction(database) as connection:
+        action_row = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        if action_row is None:
+            raise ActionNotFound(action_id)
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (action_row["task_id"],)
+        ).fetchone()
+        if action_row["status"] != "pending":
+            return _task(task_row)
+        old_status = task_row["status"]
+        connection.execute(
+            "UPDATE tasks SET status = 'waiting_for_user', result = ?, version = version + 1, "
+            "updated_at = ? WHERE task_id = ?",
+            (
+                "The external send may have happened. Resolve it explicitly; it will not retry automatically.",
+                now,
+                action_row["task_id"],
+            ),
+        )
+        _write_checkpoint(
+            connection,
+            task_id=action_row["task_id"],
+            reason="waiting_for_user",
+            trace_id=trace_id,
+            step_id=action_row["step_id"],
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=action_row["task_id"],
+            event_type="external_ambiguity_routed",
+            payload={"action_id": action_id, "tool_id": action_row["tool_id"]},
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=action_row["task_id"],
+            event_type="task_transition",
+            payload={"from": old_status, "to": "waiting_for_user"},
+        )
+        updated = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (action_row["task_id"],)
+        ).fetchone()
+    return _task(updated)
+
+
 def deny_decision(
     database: Database,
     task_id: str,
@@ -990,6 +1227,21 @@ def confirm_action(database: Database, task_id: str, action_id: str, *, trace_id
             or not row["requires_confirmation"]
         ):
             raise ValueError("action is not awaiting confirmation")
+        if arguments_hash(json.loads(row["arguments"])) != row["arguments_hash"]:
+            raise ValueError("action arguments changed; a new confirmation is required")
+        external_row = connection.execute(
+            "SELECT * FROM external_calls WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        if external_row is not None:
+            disclosure = {
+                "tool_id": external_row["tool_id"],
+                "provider": external_row["provider"],
+                "host": external_row["host"],
+                "data_categories": json.loads(external_row["data_categories"]),
+                "opt_in_source": external_row["opt_in_source"],
+            }
+            if content_hash(canonical_json(disclosure)) != row["disclosure_hash"]:
+                raise ValueError("external disclosure changed; a new confirmation is required")
         connection.execute(
             "UPDATE actions SET confirmed_at = ?, updated_at = ? WHERE action_id = ?",
             (now, now, action_id),
@@ -1008,6 +1260,7 @@ def confirm_action(database: Database, task_id: str, action_id: str, *, trace_id
             payload={
                 "action_id": action_id,
                 "arguments_hash": row["arguments_hash"],
+                "disclosure_hash": row["disclosure_hash"],
                 "tool_id": row["tool_id"],
             },
         )
@@ -1091,7 +1344,13 @@ def cancel(database: Database, task_id: str, *, trace_id: str) -> Task:
     )
 
 
-def enqueue_step(database: Database, task_id: str, *, trace_id: str) -> str | None:
+def enqueue_step(
+    database: Database,
+    task_id: str,
+    *,
+    trace_id: str,
+    run_after: str | None = None,
+) -> str | None:
     """Enqueue one P1 step unless one is already queued or running."""
     with transaction(database) as connection:
         rows = connection.execute(
@@ -1104,6 +1363,7 @@ def enqueue_step(database: Database, task_id: str, *, trace_id: str) -> str | No
             kind="agent_step",
             payload={"task_id": task_id, "trace_id": trace_id},
             priority=1,
+            run_after=run_after,
         )
 
 
@@ -1162,5 +1422,6 @@ def task_detail(database: Database, task_id: str) -> Json:
         "plan": plan,
         "steps": get_steps(database, task.plan_id),
         "actions": list_actions(database, task_id),
+        "external_calls": list_external_calls(database, task_id),
         "checkpoint": get_checkpoint(database, task.checkpoint_id),
     }

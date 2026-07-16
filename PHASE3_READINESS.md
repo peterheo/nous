@@ -1,16 +1,16 @@
-# Phase 3 Readiness — Status and Path to the Entry Gate
+# Phase 3 Readiness — Entry Gate Closure Record
 
-Status as of 2026-07-11. This is the operating plan between now and M8.
-Authority: `BUILD_SPEC_PHASE3.md` §0 (entry gate), `PHASE2_GATES.md`
-(measurements of record). Update this file as items close; when the gate
-table below is all green, record it in `PHASE2_GATES.md` and M8 opens.
+Historical operating plan, closed 2026-07-13. Authority:
+`BUILD_SPEC_PHASE3.md` §0 (entry gate) and `PHASE2_GATES.md` (measurements
+of record). All five gates passed, M8 opened, and M8–M12 were subsequently
+implemented and verified. `PHASE3_GATES.md` now tracks readiness for Phase 4.
 
 ## Gate status
 
 | # | Gate | Status | What closes it |
 |---|---|---|---|
-| 1 | ≥ 90% recall on real golden set (≥ 50 user-stated facts) | **PASS 2026-07-13** — 50/54 (92.6%) live with relevance admission enabled | Re-run after retrieval/model changes |
-| 2 | ≤ 5% irrelevant/stale injected memories on sampled turns | **OPEN** — calibrated admission landed; fresh post-fix window has 0 judgments | ≥40 real post-fix judgments at ≤5% irrelevant |
+| 1 | ≥ 90% recall on real golden set (≥ 50 user-stated facts) | **PASS 2026-07-13** — 51/54 (94.4%) live with relevance admission enabled | Re-run after retrieval/model changes |
+| 2 | ≤ 5% irrelevant/stale injected memories on sampled turns | **PASS 2026-07-13** — 41 post-fix judgments, 0 irrelevant/stale (0.0%) | Re-run after retrieval/model changes |
 | 3 | Zero secrets in the memory store | **PASS** | Re-check trivially at gate time |
 | 4 | Deletion propagates within one consolidation cycle | **PASS** — §5.1 amendment + in-transaction digest scrub | — |
 | 5 | p95 latency within target, n ≥ 50 per mode | **PASS 2026-07-13** — simple p50/p95 0.60/3.22 s, memory 3.08/6.18 s (n=50 each, relevance admission enabled) | — |
@@ -56,7 +56,11 @@ per-probe results, and any future embedding or memory-framework decision
 is settled A/B against the same facts. Every probe written this week is
 a question the project can ask forever.
 
-## Permitted now (BUILD_SPEC_PHASE3 §0)
+## Historical pre-gate permissions (BUILD_SPEC_PHASE3 §0)
+
+The permissions and prohibitions in this section describe the period before
+the gate closed. They are retained as an audit record and are no longer the
+current implementation boundary.
 
 1. **M8–M12 acceptance tests.** Explicitly allowed ahead of the gate.
    Substantial and fully specifiable against the fake today: task
@@ -72,7 +76,7 @@ a question the project can ask forever.
    ordered per-schema responses, one-call structured failures for repair
    tests, exhaustion detection, and a `DECISIONS.md` note.
 
-**Not permitted:** committing any non-test Phase 3 runtime code —
+**Not permitted at that time:** committing any non-test Phase 3 runtime code —
 migration 0002, `harness/agent/*`, `store/tasks.py`, `tools/write.py`,
 task endpoints, P1 scheduling.
 
