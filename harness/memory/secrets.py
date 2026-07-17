@@ -34,8 +34,25 @@ _PATTERNS = (
     ),
     ("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)),
     ("password_assignment", re.compile(r"\bpassword\s*=\s*\S+", re.IGNORECASE)),
+    (
+        "webhook_url",
+        re.compile(
+            r"https?://hooks\.slack\.com/services/[^\s/?#]+/[^\s/?#]+/[^\s/?#]+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "webhook_url",
+        re.compile(
+            r"https?://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/"
+            r"api(?:/v\d+)?/webhooks/\d+/[^\s/?#]+",
+            re.IGNORECASE,
+        ),
+    ),
 )
 _TOKEN = re.compile(r"\S{20,}")
+_HIGH_ENTROPY_PATH_MIN_CHARS = 20
+_HIGH_ENTROPY_PATH_THRESHOLD = 4.2
 
 
 def _entropy(token: str) -> float:
@@ -61,12 +78,28 @@ def _queryless_public_url(token: str) -> bool:
     )
 
 
+def _public_url_has_high_entropy_path_segment(token: str) -> bool:
+    normalized = token.strip("'\"[]{}(),")
+    try:
+        path = urlsplit(normalized).path
+    except ValueError:
+        return False
+    return any(
+        len(segment) >= _HIGH_ENTROPY_PATH_MIN_CHARS
+        and _entropy(segment) > _HIGH_ENTROPY_PATH_THRESHOLD
+        for segment in path.split("/")
+    )
+
+
 def check(value: str) -> SecretMatch | None:
     """Return the first matched pattern name without retaining the secret value."""
     for name, pattern in _PATTERNS:
         if pattern.search(value):
             return SecretMatch(name)
     for token in _TOKEN.findall(value):
-        if not _queryless_public_url(token) and _entropy(token) > 4.5:
+        if _queryless_public_url(token):
+            if _public_url_has_high_entropy_path_segment(token):
+                return SecretMatch("high_entropy")
+        elif _entropy(token) > 4.5:
             return SecretMatch("high_entropy")
     return None

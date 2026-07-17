@@ -1,5 +1,13 @@
 # Progress
 
+## Post-Phase 4 repair plan — URL-path credential gap closed (2026-07-17)
+
+Added explicit Slack and Discord webhook detection and calibrated high-entropy scanning for each
+long path segment in otherwise queryless public URLs. Tests retain Weather.com and documentation
+URLs, allow long lowercase-hex resource IDs, and reject representative random path tokens. The M16
+full-store credential scan was regenerated against the current database with zero hits and the
+Phase 4 posture remains PASS.
+
 ## Post-Phase 4 repair plan — Finish-result heuristic narrowed (2026-07-17)
 
 Limited the deterministic past-tense meta-completion check to trimmed results of 300 characters or

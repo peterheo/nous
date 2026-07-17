@@ -316,9 +316,11 @@ The production list is the smallest set supported by Phase 3 usage:
   returns no more than eight normalized results, and does not cache responses. The direct response
   is the receipt, so one search dispatch performs exactly one provider request. Any provider HTTP
   status of 300 or greater fails the tool. The Worker strips URL query strings and fragments before
-  returning results. Queryless public HTTP(S) result URLs are treated as structured public values by
-  the high-entropy scan, while every explicit credential pattern remains enforced; any result that
-  is actually redacted fails the tool with `secret_detected` instead of becoming usable evidence.
+  returning results. Queryless public HTTP(S) result URLs are treated as structured public values,
+  but path segments of at least 20 characters above 4.2 bits/character are still rejected and known
+  Slack/Discord webhook shapes are explicit credential matches. Every other explicit credential
+  pattern remains enforced; any result that is actually redacted fails the tool with
+  `secret_detected` instead of becoming usable evidence.
 - `web_fetch(url)` — read-only external GET; class `verifiable` (the response is its receipt);
   HTTPS and exact-host allowlist only; no redirects; output uses the same cap and untrusted
   observation envelope. It exists to inspect sources returned by `web_search`, not to grant

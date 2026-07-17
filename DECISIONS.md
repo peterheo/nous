@@ -1,5 +1,19 @@
 # Decisions
 
+## Public URLs are secret-scanned per path segment (2026-07-17)
+
+The queryless-public-URL exception fixed a Weather.com false positive, but exempting the entire URL
+also created a deterministic blind spot for credentials embedded in a path. Queryless HTTP(S) URLs
+now remain structured public values only when no individual path segment of at least 20 characters
+exceeds 4.2 bits of Shannon entropy per character. The threshold detects representative random
+base64/base62 identifiers while allowing ordinary documentation paths and 64-character lowercase
+hex resource IDs, whose maximum measured alphabet entropy is 4.0.
+
+Known Slack and Discord webhook URL shapes are explicit `webhook_url` matches independent of the
+generic entropy threshold. Query strings, fragments, userinfo, malformed URLs, and non-URL tokens
+retain the previous whole-token handling. The full-store M16 credential scan remains the phase-gate
+authority and passed against the current database after this detector change.
+
 ## Accepted operational risks have one phase-gated ledger (2026-07-17)
 
 Create `RISKS.md` as the canonical index for consciously accepted risks that previously appeared

@@ -136,6 +136,10 @@ SECRET_FIXTURES = [
     ("bearer_token", "Bearer abcdefghijklmnopqrstuvwxyz012345"),
     ("jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue"),
     ("password_assignment", "password=hunter2"),
+    (
+        "webhook_url",
+        "https://hooks.slack.com/services/T00000000/B00000000/Ab3dE5fG7hI9jK1mN3pQ5rS7",
+    ),
     ("high_entropy", "aB3$dE5&gH7*jK9@mN1#pQ4%tV6!xZ8"),
 ]
 
@@ -149,6 +153,41 @@ def test_queryless_public_url_is_not_a_high_entropy_secret_but_query_token_is():
     assert match is not None and match.pattern == "high_entropy"
     userinfo = secrets.check(f"https://{query_token}@weather.com/weather")
     assert userinfo is not None and userinfo.pattern == "high_entropy"
+
+
+@pytest.mark.parametrize(
+    "webhook_url",
+    [
+        "https://hooks.slack.com/services/T00000000/B00000000/Ab3dE5fG7hI9jK1mN3pQ5rS7",
+        "https://discord.com/api/webhooks/123456789012345678/Ab3dE5fG7hI9jK1mN3pQ5rS7",
+    ],
+)
+def test_known_webhook_urls_are_detected_explicitly(webhook_url):
+    match = secrets.check(webhook_url)
+
+    assert match is not None and match.pattern == "webhook_url"
+
+
+def test_queryless_public_url_rejects_a_high_entropy_path_segment():
+    match = secrets.check("https://example.com/hooks/Ab3dE5fG7hI9jK1mN3pQ5rS7")
+
+    assert match is not None and match.pattern == "high_entropy"
+
+
+@pytest.mark.parametrize(
+    "public_url",
+    [
+        "https://weather.com/weather/hourbyhour/l/Falls+Church+Virginia+22046",
+        "https://docs.python.org/3/library/urllib.parse.html",
+        "https://example.com/release-notes-for-version-three",
+        (
+            "https://api.example.com/resources/"
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ),
+    ],
+)
+def test_ordinary_queryless_public_url_paths_remain_allowed(public_url):
+    assert secrets.check(public_url) is None
 
 
 @pytest.mark.asyncio
