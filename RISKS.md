@@ -1,0 +1,12 @@
+# Accepted Risks
+
+This ledger centralizes risks that are consciously accepted but not forgotten. Review every open or
+monitoring row at each phase gate. A mitigated row remains as history unless its evidence is removed.
+
+| Status | Risk | Accepted | Evidence | Revisit condition |
+|---|---|---|---|---|
+| Open | A reminder due while Vikunja is unavailable can be created durably but silently miss delivery because Vikunja v2.3.0 has no startup catch-up. | 2026-07-16 | [Vikunja provider pilot](build_history/phase4/verification/VIKUNJA_PROVIDER_PILOT.md) | Close only after the adapter auditor detects an uncovered due minute, re-fires exactly once after a crash, and passes a live downtime check. |
+| Open | A queryless public URL is exempted as one structured token, so a high-entropy secret embedded in its path can evade the generic entropy check. Known credential patterns still apply. | 2026-07-17 | [Agent memory retrieval repair](build_history/phase4/implementation/AGENT_MEMORY_RETRIEVAL_REPAIR.md) | Revisit when calibrated per-segment entropy tests separate ordinary public paths from random secret segments; otherwise retain explicit webhook patterns and this residual risk. |
+| Monitoring | Live confirmation enforcement was measured on only one gated execution: 1/1 confirmed, 0 violations. | 2026-07-15 | [M12 verification](build_history/phase3/verification/M12_VERIFICATION.md) | Re-measure at every phase gate until at least 20 representative live confirmation opportunities exist; any bypass is an immediate stop-line incident. |
+| Accepted | Specification-mandated 32-bit random IDs reach an approximately 50% birthday-collision probability near 77,000 IDs of one prefix. A collision aborts the SQLite transaction rather than corrupting state. | 2026-06-16 | [M1 implementation](build_history/phase1/implementation/M1_IMPLEMENTATION.md) | Revisit before any ID prefix approaches 10,000 persisted rows, before multi-user operation, or after any primary-key collision. |
+| Open | One UI-created Vikunja reminder failed after restart roughly two minutes before due; the controlled API-created restart case succeeded, so the cause is unresolved. | 2026-07-16 | [Vikunja provider pilot](build_history/phase4/verification/VIKUNJA_PROVIDER_PILOT.md) | Close after one controlled UI/restart reproduction: reproduced means file upstream and retain; non-reproduction with captured timestamps/logs retires the anomaly. |

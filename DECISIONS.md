@@ -1,5 +1,18 @@
 # Decisions
 
+## Accepted operational risks have one phase-gated ledger (2026-07-17)
+
+Create `RISKS.md` as the canonical index for consciously accepted risks that previously appeared
+only in milestone decisions and verification narratives. Each row carries status, acceptance date,
+primary evidence, and an objective revisit condition. Phase-gate workflow now reviews this ledger
+alongside the Phase 4 §7 sophistication ledger. The source records remain authoritative evidence;
+the new file is the ongoing posture index, not a replacement for history.
+
+The initial rows cover reminder downtime delivery, the URL-path entropy gap, the small live
+confirmation sample, specification-mandated 32-bit ID collision probability, and the unexplained
+UI-created Vikunja reminder miss. Corrective Parts B and C update the relevant statuses rather than
+deleting the history.
+
 ## `finish.result` is the sole user-facing completion payload (2026-07-17)
 
 Live task `task_3742b07b` completed an asserted-only step whose criteria claimed that strategic

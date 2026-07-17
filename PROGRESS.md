@@ -1,5 +1,12 @@
 # Progress
 
+## Post-Phase 4 repair plan — Central risk ledger established (2026-07-17)
+
+Added `RISKS.md` with evidence-linked, phase-gated revisit conditions for the five accepted risks
+identified by the post-M16 repair review. Updated the workflow to review it beside the Phase 4 §7
+ledger, and committed the repair plan that governs the remaining finish-check, URL-detector, and
+reminder-delivery work. No runtime behavior or authority changed in this documentation-only part.
+
 ## Post-Phase 4 — User-facing result boundary repaired (2026-07-17)
 
 Fixed the latest live interaction, `task_3742b07b`, where Nous displayed “Provided strategic

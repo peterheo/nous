@@ -27,6 +27,7 @@ trigger, attribution test, and recorded spec amendment.
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.
+- At each phase gate, review every row in `RISKS.md` alongside the Phase 4 §7 sophistication ledger.
 - Commit per milestone with message `M<n>: <summary>`.
 
 ## Commands
