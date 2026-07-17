@@ -11,8 +11,10 @@ provider HTTP status 300 or greater as a failed receipt. Acceptance tests prove 
 secret isolation, query bounds, response caps, error sanitization, separate-host registration, and
 one outbound request per search. The complete offline suite passes 209 tests with two live tests
 deselected, all 98 Python files pass Ruff lint and format, and all six Worker tests pass. Deployment
-and the live Brave query remain pending Cloudflare and Brave credentials. This is provider
-completion after M16, not M17 or Phase 4 Part II.
+to `nous-search.nous-provider.workers.dev` succeeded and its public health route returns HTTP 200
+with `Cache-Control: no-store`; the Worker bearer is synchronized with the Mac Keychain. Adding the
+user-held Brave API key and running a live query remain pending. This is provider completion after
+M16, not M17 or Phase 4 Part II.
 
 ## Post-Phase 4 — Reminder plan and completion repair (2026-07-16)
 
