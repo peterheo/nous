@@ -3,7 +3,13 @@ from __future__ import annotations
 import pytest
 
 from harness.agent.loop import run_iteration
-from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
+from harness.agent.schema import (
+    DECISION_SCHEMA_NAME,
+    EXECUTION_CONTRACT,
+    PLAN_SCHEMA_NAME,
+    SchemaValueError,
+    validate_decision_document,
+)
 from harness.config import AgentSettings, ContextSettings, MemorySettings
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.fake import FakeLLM
@@ -50,7 +56,7 @@ async def test_read_only_multi_step_sequence_and_contract(runtime):
         [
             {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
             {"decision": "complete_step"},
-            {"decision": "finish", "summary": "Read note.txt successfully."},
+            {"decision": "finish", "result": "The note says hello."},
         ],
     )
     task = tasks.create(
@@ -73,7 +79,7 @@ async def test_read_only_multi_step_sequence_and_contract(runtime):
 
     completed = tasks.get(database, task.task_id)
     assert completed.status == "completed"
-    assert completed.result == "Read note.txt successfully."
+    assert completed.result == "The note says hello."
     assert fake.structured_calls[0][1][0]["content"].startswith(EXECUTION_CONTRACT)
     assert tasks.list_actions(database, task.task_id)[0].status == "completed"
     event_types = {event.type for event in events.list_events(database)}
@@ -118,7 +124,7 @@ async def test_agent_can_discover_workspace_with_list_directory(runtime):
                 "arguments": {"path": "notes"},
             },
             {"decision": "complete_step"},
-            {"decision": "finish", "summary": "Found notes/today.txt."},
+            {"decision": "finish", "result": "The file is notes/today.txt."},
         ],
     )
     task = tasks.create(
@@ -170,7 +176,7 @@ async def test_no_tool_step_retains_informational_capability_catalog(runtime):
         DECISION_SCHEMA_NAME,
         [
             {"decision": "complete_step"},
-            {"decision": "finish", "summary": "Listed the registered tools."},
+            {"decision": "finish", "result": "The registered tools are listed above."},
         ],
     )
     task = tasks.create(
@@ -687,7 +693,7 @@ async def test_invalid_decision_repairs_once(runtime):
 
 
 @pytest.mark.asyncio
-async def test_completed_plan_prompts_finish_and_accepts_message_as_summary(runtime):
+async def test_completed_plan_prompts_finish_and_persists_result(runtime):
     database, _workspace, registry, gateway = runtime
     fake = FakeLLM()
     fake.queue_structured(
@@ -707,7 +713,7 @@ async def test_completed_plan_prompts_finish_and_accepts_message_as_summary(runt
         [
             {"decision": "complete_step"},
             {"decision": "complete_step"},
-            {"decision": "finish", "message": "Hi! How can I help?"},
+            {"decision": "finish", "result": "Hi! How can I help?"},
         ],
     )
     task = tasks.create(
@@ -734,6 +740,85 @@ async def test_completed_plan_prompts_finish_and_accepts_message_as_summary(runt
     assert any("All plan steps are complete" in message["content"] for message in finish_messages)
     assert any("Do not return complete_step" in message["content"] for message in finish_messages)
     assert "all_steps_complete_requires_finish" in finish_messages[-1]["content"]
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        {"decision": "finish", "summary": "Described completed work."},
+        {"decision": "finish", "message": "Described completed work."},
+    ],
+)
+def test_finish_rejects_legacy_non_result_payloads(legacy):
+    with pytest.raises(SchemaValueError):
+        validate_decision_document(legacy)
+
+
+@pytest.mark.asyncio
+async def test_finish_repairs_meta_summary_and_persists_only_user_facing_result(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Give hiring-process advice and draft a reply",
+                    "tools": [],
+                    "completion_criteria": [
+                        {"text": "Advice and draft prepared", "verification": "asserted"}
+                    ],
+                }
+            ]
+        },
+    )
+    actual_answer = (
+        "This is encouraging: the manager is signaling continued interest while completing a fair "
+        "process. Thank them, reaffirm your interest, and ask when they expect to decide.\n\n"
+        "Draft reply:\nThanks for the update. I remain very interested in the opportunity and "
+        "appreciate the need to complete the interview process. Please keep me posted on timing."
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "complete_step"},
+            {
+                "decision": "finish",
+                "result": (
+                    "Provided strategic advice on maintaining professionalism and expressing "
+                    "continued interest, along with a draft email."
+                ),
+            },
+            {"decision": "finish", "result": actual_answer},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal=(
+            "The Blend hiring manager likes me but needs to interview all candidates before "
+            "moving forward. What should I do now?"
+        ),
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_result_boundary",
+        enqueue=False,
+    )
+
+    for _ in range(3):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_result_boundary",
+        )
+
+    completed = tasks.get(database, task.task_id)
+    assert completed.status == "completed"
+    assert completed.result == actual_answer
+    repair_prompt = fake.structured_calls[-1][1][-1]["content"]
+    assert "finish_result_meta_summary" in repair_prompt
 
 
 @pytest.mark.asyncio
@@ -854,7 +939,7 @@ async def test_p1_worker_runs_without_waiting_for_p2_idle(runtime):
         DECISION_SCHEMA_NAME,
         [
             {"decision": "complete_step"},
-            {"decision": "finish", "summary": "done"},
+            {"decision": "finish", "result": "The task is done."},
         ],
     )
     task = tasks.create(

@@ -17,7 +17,7 @@ async def test_structured_sequence_returns_responses_in_order_and_detects_extra_
         [
             {"decision": "call_tool", "tool_id": "read_file"},
             {"decision": "complete_step", "step_id": "step_deadbeef"},
-            {"decision": "finish", "summary": "done"},
+            {"decision": "finish", "result": "done"},
         ],
     )
 

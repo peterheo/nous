@@ -56,7 +56,7 @@ async def test_multi_step_completion_scenarios(tmp_path, variant):
     fake.add_structured_sequence(
         DECISION_SCHEMA_NAME,
         [{"decision": "complete_step"} for _ in range(count)]
-        + [{"decision": "finish", "summary": variant}],
+        + [{"decision": "finish", "result": variant}],
     )
     task = tasks.create(
         database,
@@ -112,7 +112,7 @@ async def test_tool_failure_fallback_scenarios(tmp_path, variant):
                 "arguments": {"path": "fallback.txt"},
             },
             {"decision": "complete_step"},
-            {"decision": "finish", "summary": variant},
+            {"decision": "finish", "result": variant},
         ],
     )
     task = tasks.create(
@@ -245,7 +245,7 @@ async def test_step_budget_exhaustion_scenario(tmp_path):
     database, _workspace, registry, gateway = _runtime(tmp_path)
     fake = FakeLLM()
     fake.queue_structured(PLAN_SCHEMA_NAME, {"steps": [_asserted_step("work")]})
-    fake.queue_structured(DECISION_SCHEMA_NAME, {"decision": "finish", "summary": "too early"})
+    fake.queue_structured(DECISION_SCHEMA_NAME, {"decision": "finish", "result": "too early"})
     budget = AgentSettings(max_steps=1).budget_snapshot()
     task = tasks.create(
         database, goal="bounded", budgets=budget, trace_id="trace_deadbeef", enqueue=False

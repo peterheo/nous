@@ -1,5 +1,25 @@
 # Decisions
 
+## `finish.result` is the sole user-facing completion payload (2026-07-17)
+
+Live task `task_3742b07b` completed an asserted-only step whose criteria claimed that strategic
+advice and a draft email had been prepared. No answer content is stored by `complete_step`; the next
+decision returned “Provided strategic advice…” in `finish.summary`, and that internal description
+was persisted as the task result. The terminal renderer behaved correctly—it displayed the only
+result the state machine gave it—so hiding the line in the UI would have concealed rather than fixed
+the data-boundary error.
+
+The finish decision now requires `result`, whose schema and prompt define it as the exact complete
+answer intended for the user. `summary` and the legacy finish-message fallback are no longer accepted.
+A bounded deterministic check rejects common past-tense meta-completions (“provided,” “prepared,”
+“completed,” and equivalents), allowing the existing one-retry structured-output path to request the
+actual advice, draft, facts, or other deliverable. The validated result alone is written to
+`tasks.result`; decision wrappers and completion claims remain internal.
+
+Live replay `task_1358c532` used the same Blend request and completed without a repair retry. Its
+persisted result contains the actual recommended response, a sendable email draft, continued-search
+advice, preparation guidance, and follow-up timing. It completed in two decisions with no tool calls.
+
 ## Bare `nous` is the primary agent interface (2026-07-17)
 
 The interactive shell is now the default command: invoking `nous` with no subcommand opens it, while

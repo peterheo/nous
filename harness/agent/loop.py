@@ -580,8 +580,11 @@ async def run_iteration(
         value.status in {"completed", "skipped"} for value in steps
     )
     instruction = (
-        "All plan steps are complete. Return the finish decision with a concise summary string. "
-        "Do not return complete_step and do not call another tool."
+        "All plan steps are complete. Return finish with result set to the exact complete answer "
+        "that should be shown to the user. Directly answer the original goal and include every "
+        "requested deliverable, such as the actual advice, draft, explanation, or facts. Do not "
+        "describe the plan or say what you provided, prepared, or completed. The decision wrapper "
+        "is internal and is never user-facing. Do not return complete_step or call another tool."
         if all_steps_complete
         else "Choose exactly one next decision for the active plan step."
     )
@@ -788,7 +791,7 @@ async def run_iteration(
             task_id,
             "completed",
             trace_id=trace_id,
-            result=decision["summary"],
+            result=decision["result"],
         )
     else:
         tasks.transition(

@@ -1,5 +1,16 @@
 # Progress
 
+## Post-Phase 4 — User-facing result boundary repaired (2026-07-17)
+
+Fixed the latest live interaction, `task_3742b07b`, where Nous displayed “Provided strategic
+advice…” rather than the advice and draft itself. The finish schema now uses a required `result`
+field instead of the ambiguous `summary` field, and the completion prompt requires the complete
+answer to the original goal. A deterministic meta-summary check routes descriptions of completed
+work through the existing single repair attempt. The terminal result is now populated only from the
+validated user-facing field; plans, decisions, and asserted completion claims stay internal.
+The full offline suite passes 224 tests with two live tests deselected, all 99 Python files pass Ruff,
+and live replay `task_1358c532` returned the concrete Blend advice and draft in two decisions.
+
 ## Post-Phase 4 — Agent CLI streamlined (2026-07-17)
 
 Made the interactive agent the primary interface: bare `nous` now opens the same durable shell that
