@@ -7,9 +7,10 @@
 - **Ruff lint and format:** 98 files clean
 - **Deployment:** `nous-search.nous-provider.workers.dev` live; health HTTP 200
 - **Worker bearer:** Cloudflare secret and macOS Keychain value synchronized
-- **Brave API secret:** pending user-held Brave credential
-- **Live search:** pending Brave secret
-- **Verdict:** implementation and Worker deployment complete; Brave-backed query pending
+- **Brave API secret:** configured as a Cloudflare Worker secret
+- **Direct live search:** HTTP 200 with eight normalized results
+- **Nous live task:** `task_c894e16a` completed with one tool call
+- **Verdict:** implementation, deployment, and end-to-end Brave search complete
 
 ## Acceptance Evidence
 
@@ -25,6 +26,9 @@
 | Single search charge | each search action generates exactly one provider transport request |
 | Provider failure semantics | HTTP status 300 or greater returns a failed Nous tool receipt |
 | Cloudflare deployment | Wrangler deployed `nous-search`; public `/health` returned 200 and `no-store` |
+| Direct provider query | Keychain-authenticated query returned eight normalized Brave results |
+| End-to-end Nous task | `action_5b54631d` disclosed the query to the exact Worker host and persisted an HTTP 200 receipt |
 
-The remaining live query requires the user-held Brave API credential and therefore remains an
-explicit operator step.
+The completed task reported `Overview · Cloudflare Workers docs` at
+`https://developers.cloudflare.com/workers/`. It used four decisions, one tool call, no confirmation,
+and no retry. The receipt contains normalized search output and no credential value.
