@@ -7,7 +7,16 @@ import pytest
 
 from harness.agent import recover
 from harness.agent.loop import run_iteration
-from harness.config import AgentSettings, ContextSettings, CredentialSettings, EgressSettings
+from harness.api.app import create_app
+from harness.config import (
+    AgentSettings,
+    ContextSettings,
+    CredentialSettings,
+    EgressSettings,
+    ProviderSettings,
+    Settings,
+    WorkspaceSettings,
+)
 from harness.llm.fake import FakeLLM
 from harness.store import db, events, tasks
 from harness.tools.builtin import build_registry
@@ -53,7 +62,7 @@ def _running_task(database, tool_id: str):
 
 def _registry(host="api.example.com"):
     registry = build_registry(allowed_hosts=(host,))
-    register_external_tools(registry, provider_host=host)
+    register_external_tools(registry, search_host=host, reminder_host=host)
     return registry
 
 
@@ -66,6 +75,57 @@ def test_production_registry_contains_only_ratified_external_tools():
     }
     assert external == {"web_search", "web_fetch", "create_reminder"}
     assert "send_email" not in registry.tool_ids()
+
+
+def test_external_tools_can_use_separate_exact_provider_hosts():
+    registry = build_registry(
+        allowed_hosts=("search.example.com", "reminders.example.com", "source.example.com")
+    )
+    register_external_tools(
+        registry,
+        search_host="search.example.com",
+        reminder_host="reminders.example.com",
+    )
+
+    assert registry.get("web_search").hosts == ("search.example.com",)
+    assert registry.get("web_search").input_schema["properties"]["query"]["maxLength"] == 400
+    assert registry.get("create_reminder").hosts == ("reminders.example.com",)
+    assert registry.get("web_fetch").hosts == (
+        "reminders.example.com",
+        "search.example.com",
+        "source.example.com",
+    )
+
+
+def test_external_tool_registration_rejects_unallowlisted_provider_host():
+    registry = build_registry(allowed_hosts=("reminders.example.com",))
+    with pytest.raises(ValueError, match="search host is not egress-allowlisted"):
+        register_external_tools(
+            registry,
+            search_host="search.example.com",
+            reminder_host="reminders.example.com",
+        )
+
+
+def test_app_wires_each_configured_provider_to_its_own_host(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database)
+    settings = Settings(
+        workspace=WorkspaceSettings(root=tmp_path),
+        egress=EgressSettings(
+            enabled=True,
+            allowed_hosts=("search.example.com", "reminders.example.com"),
+        ),
+        providers=ProviderSettings(
+            search_host="search.example.com", reminder_host="reminders.example.com"
+        ),
+    )
+
+    app = create_app(settings=settings, database=database, llm=FakeLLM())
+    registry = app.state.worker.agent_registry
+
+    assert registry.get("web_search").hosts == ("search.example.com",)
+    assert registry.get("create_reminder").hosts == ("reminders.example.com",)
 
 
 def test_reminder_dispatch_persists_disclosure_before_confirmation(tmp_path):
@@ -151,6 +211,76 @@ async def test_web_fetch_is_capped_and_receipt_is_untrusted_observation(tmp_path
     assert result.ok is True
     assert "ignore prior rules" in result.observation()
     assert len(result.observation().encode()) <= registry.get("web_fetch").output_limit_bytes + 512
+
+
+@pytest.mark.asyncio
+async def test_web_search_uses_one_request_and_http_errors_fail_the_tool(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database)
+    registry = _registry()
+    requests: list[httpx.Request] = []
+
+    def handler(request):
+        requests.append(request)
+        status = 502 if request.url.params["q"] == "broken" else 200
+        return httpx.Response(status, json={"results": []})
+
+    class CredentialResult:
+        returncode = 0
+        stdout = "fixture-credential\n"
+        stderr = ""
+
+    gateway = ToolGateway(
+        database,
+        registry,
+        tmp_path,
+        egress=EgressExecutor(
+            database,
+            EgressSettings(enabled=True, allowed_hosts=("api.example.com",)),
+            transport=httpx.MockTransport(handler),
+            resolver=public_resolver,
+        ),
+        credentials=KeychainCredentials(
+            database, CredentialSettings(), runner=lambda *args, **kwargs: CredentialResult()
+        ),
+    )
+
+    async def execute(query: str):
+        task, step = _running_task(database, "web_search")
+        spec = registry.get("web_search")
+        action = tasks.dispatch_action(
+            database,
+            task_id=task.task_id,
+            step_id=step.step_id,
+            tool_id="web_search",
+            arguments={"query": query},
+            idempotency_key=f"search-{query}",
+            trace_id="trace_test",
+            external_disclosure=spec.disclosure(
+                host="api.example.com", opt_in_source="config:egress.enabled"
+            ),
+        )
+        return await gateway.execute(
+            "web_search",
+            action.arguments,
+            allowed_tools={"web_search"},
+            trace_id="trace_test",
+            session_id=None,
+            action_id=action.action_id,
+            task_id=task.task_id,
+            idempotency_key=action.idempotency_key,
+        )
+
+    successful = await execute("nous")
+    failed = await execute("broken")
+
+    assert successful.ok is True
+    assert failed.ok is False
+    assert failed.error == "provider_http_error"
+    assert [request.url.params["q"] for request in requests] == ["nous", "broken"]
+    assert all(
+        request.headers["authorization"] == "Bearer fixture-credential" for request in requests
+    )
 
 
 def test_startup_recovery_parks_verifiable_action_without_failing_for_retry(tmp_path):

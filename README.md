@@ -135,18 +135,29 @@ External access ships disabled. To opt in, set exact HTTPS hostnames and restart
 ```toml
 [egress]
 enabled = true
-allowed_hosts = ["api.example.com"]
+allowed_hosts = ["nous-search.example.workers.dev", "reminders.example.com"]
+
+[providers]
+search_host = "nous-search.example.workers.dev"
+reminder_host = "reminders.example.com"
 ```
 
 Host matching is exact: wildcards, subdomain inheritance, redirects, HTTP, and private, loopback,
-or link-local resolutions are denied. The first allowed host is the configured provider endpoint
-for `web_search` and `create_reminder`; `web_fetch` may contact any exact host in the list. Changing
-the list always requires a restart.
+or link-local resolutions are denied. Each provider host must also be present in `allowed_hosts`;
+`web_fetch` may contact any exact host in that list. Empty provider fields retain the original
+first-host behavior during migration, but production deployments should configure both explicitly.
+Changing either section always requires a restart.
 
 The configured provider contract is intentionally small: search uses `GET /search?q=...`; reminder
 creation uses `POST /reminders` with an `Idempotency-Key` header; reconciliation uses
 `GET /reminders/by-idempotency/<key>`. Authenticated calls send the matching Keychain value as a
 Bearer token. The provider or a local adapter at the allowed host must implement those endpoints.
+
+The checked-in Cloudflare Worker implements the search endpoint and keeps the Brave API key outside
+Nous. Its tests, secret setup, deployment, and health-check commands are in
+[`deploy/cloudflare-search-worker/README.md`](deploy/cloudflare-search-worker/README.md). Vikunja and
+the reminder adapter remain tailnet-only through Tailscale Serve; they do not require Cloudflare
+Tunnel.
 
 `web_search` and `create_reminder` read credentials only at execution time from the macOS Keychain.
 Create the items under `<credentials.keychain_service_prefix>/<tool_id>` (the default prefix is

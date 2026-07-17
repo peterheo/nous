@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.config import CredentialSettings, EgressSettings, Settings
+from harness.config import CredentialSettings, EgressSettings, ProviderSettings, Settings
 from harness.store import db, events
 from harness.tools.credentials import KeychainCredentials
 from harness.tools.egress import EgressDenied, EgressExecutor
@@ -33,6 +33,7 @@ def _external_spec(*, host: str = "api.example.com", receipt_class: str = "verif
 def test_phase4_defaults_and_migration(tmp_path):
     settings = Settings()
     assert settings.egress == EgressSettings(enabled=False, allowed_hosts=())
+    assert settings.providers == ProviderSettings(search_host="", reminder_host="")
     assert settings.credentials == CredentialSettings(keychain_service_prefix="nous-harness")
 
     database = db.Database(tmp_path / "harness.db")

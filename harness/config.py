@@ -102,6 +102,11 @@ class EgressSettings(_Config):
     allowed_hosts: tuple[str, ...] = ()
 
 
+class ProviderSettings(_Config):
+    search_host: str = ""
+    reminder_host: str = ""
+
+
 class CredentialSettings(_Config):
     keychain_service_prefix: str = "nous-harness"
 
@@ -117,6 +122,7 @@ class Settings(_Config):
     workspace: WorkspaceSettings = WorkspaceSettings()
     agent: AgentSettings = AgentSettings()
     egress: EgressSettings = EgressSettings()
+    providers: ProviderSettings = ProviderSettings()
     credentials: CredentialSettings = CredentialSettings()
 
 

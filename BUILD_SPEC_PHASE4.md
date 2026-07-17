@@ -190,6 +190,10 @@ All values below are the defaults the code MUST ship with.
 enabled = false            # master switch; false denies ALL external calls
 allowed_hosts = []         # exact hostnames; no wildcards, no CIDR
 
+[providers]
+search_host = ""           # exact web_search provider; must be allowlisted
+reminder_host = ""         # exact create_reminder provider; must be allowlisted
+
 [credentials]
 keychain_service_prefix = "nous-harness"   # keychain items: <prefix>/<tool_id>
 ```
@@ -197,6 +201,11 @@ keychain_service_prefix = "nous-harness"   # keychain items: <prefix>/<tool_id>
 A tool whose registry entry declares hosts not present in
 `allowed_hosts` MUST fail registration. Changing `[egress]` requires a
 process restart; the gateway MUST NOT hot-reload the allowlist.
+
+Post-M16 operational amendment (2026-07-17): search and reminders use distinct provider hosts.
+During migration only, an empty provider field resolves to the first `allowed_hosts` entry to
+preserve the deployed reminder configuration. Operators SHOULD set both fields explicitly. This
+changes provider routing, not the ratified tool list or Part II trigger ledger.
 
 ---
 
@@ -302,7 +311,11 @@ The production list is the smallest set supported by Phase 3 usage:
 
 - `web_search(query)` — read-only external search through one configured provider; class
   `verifiable` (the response is its receipt); exact provider host must be egress-allowlisted;
-  results pass through the existing 200 KB cap and untrusted observation envelope.
+  results pass through the existing 200 KB cap and untrusted observation envelope. The production
+  provider is a bearer-protected Cloudflare Worker that holds the Brave API key as a Worker secret,
+  returns no more than eight normalized results, and does not cache responses. The direct response
+  is the receipt, so one search dispatch performs exactly one provider request. Any provider HTTP
+  status of 300 or greater fails the tool.
 - `web_fetch(url)` — read-only external GET; class `verifiable` (the response is its receipt);
   HTTPS and exact-host allowlist only; no redirects; output uses the same cap and untrusted
   observation envelope. It exists to inspect sources returned by `web_search`, not to grant

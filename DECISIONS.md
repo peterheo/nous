@@ -1,5 +1,27 @@
 # Decisions
 
+## Brave Search is isolated behind a Cloudflare Worker (2026-07-17)
+
+Use Brave Search API through a narrow Cloudflare Worker for the already-ratified `web_search`
+capability. Nous sends a search query and a tool-specific bearer credential only to the Worker. The
+Worker checks that credential, keeps the Brave API key in a Cloudflare secret, calls Brave with
+`X-Subscription-Token`, and returns at most eight normalized title/URL/snippet records. It disables
+response caching and observability, caps every returned field, rejects invalid queries before
+upstream access, and converts upstream failures to sanitized non-success responses. Nous now treats
+all external HTTP responses at status 300 or above as failed tool receipts.
+
+Search and reminders have separate exact provider hosts under `[providers]`; both hosts must still
+appear in the restart-bound `[egress].allowed_hosts` list. An empty provider field temporarily falls
+back to the first allowlisted host so the already-deployed reminder configuration continues to start
+during migration, but production configuration should set both fields explicitly. This supersedes
+the initial M13 compromise below that assigned both tools to the first allowlisted host.
+
+The Brave credential never enters the Mac Keychain or Nous. The Mac stores only the Worker's
+`NOUS_SEARCH_TOKEN` under `nous-harness/web_search`. Vikunja and its reminder adapter remain on
+Tailscale Serve; Cloudflare Tunnel and Cloudflare Access are not added because they would expand the
+reminder disclosure boundary and Access service-token authentication does not match the single
+Bearer credential gateway. This is post-M16 provider implementation, not M17 or Phase 4 Part II.
+
 ## Self-hosted Vikunja is the reminder provider behind a Nous adapter (2026-07-16)
 
 Use the independently deployable private `peterheo/nous-reminders` repository, pinned into Nous as
@@ -31,11 +53,12 @@ allowlist, fetches a credential, performs network I/O, caps and secret-scans res
 events. This keeps the credential value within one execution scope and prevents a provider handler
 from bypassing egress policy.
 
-The normative config defines one host list but no per-tool provider host. To avoid inventing another
-configuration contract, the first exact `allowed_hosts` entry is the configured provider endpoint
-for `web_search` and `create_reminder`; `web_fetch` declares the full exact list. External production
-tools register only when that list is non-empty. The shipped list is empty and egress is disabled, so
-default startup exposes no network capability. Operators must restart after changing the list.
+The original M13 config defined one host list but no per-tool provider host, so the first exact
+`allowed_hosts` entry initially configured both `web_search` and `create_reminder`; `web_fetch`
+declared the full exact list. The 2026-07-17 Brave/Cloudflare decision above supersedes that
+temporary provider selection while preserving the same deny-by-default exact-host gateway. The
+shipped list remains empty and egress disabled, so default startup exposes no network capability.
+Operators must restart after changing the list.
 
 `external_calls` is inserted in the action-dispatch transaction. An external confirmation binds the
 stored argument hash and a canonical hash of provider, exact host, data categories, tool ID, and

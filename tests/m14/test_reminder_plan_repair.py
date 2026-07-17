@@ -16,7 +16,9 @@ async def test_reminder_plan_repairs_asserted_step_before_side_effect(tmp_path):
     database = db.Database(tmp_path / "harness.db")
     db.initialize(database)
     registry = build_registry(allowed_hosts=("api.example.com",))
-    register_external_tools(registry, provider_host="api.example.com")
+    register_external_tools(
+        registry, search_host="api.example.com", reminder_host="api.example.com"
+    )
     task = tasks.create(
         database,
         goal="Create a reminder named Nous end-to-end test for 3 minutes from now.",

@@ -61,10 +61,14 @@ def _verify_reminder(host: str):
     return handler
 
 
-def register_external_tools(registry: ToolRegistry, *, provider_host: str) -> None:
+def register_external_tools(
+    registry: ToolRegistry, *, search_host: str, reminder_host: str
+) -> None:
     allowed = tuple(sorted(registry.allowed_hosts))
-    if provider_host not in registry.allowed_hosts:
-        raise ValueError("provider host is not egress-allowlisted")
+    if search_host not in registry.allowed_hosts:
+        raise ValueError("search host is not egress-allowlisted")
+    if reminder_host not in registry.allowed_hosts:
+        raise ValueError("reminder host is not egress-allowlisted")
     registry.register(
         ToolSpec(
             tool_id="web_search",
@@ -73,14 +77,14 @@ def register_external_tools(registry: ToolRegistry, *, provider_host: str) -> No
                 "type": "object",
                 "required": ["query"],
                 "additionalProperties": False,
-                "properties": {"query": {"type": "string", "maxLength": 4096}},
+                "properties": {"query": {"type": "string", "maxLength": 400}},
             },
-            handler=_web_search(provider_host),
-            verify=_web_search(provider_host),
+            handler=_web_search(search_host),
+            verify=_web_search(search_host),
             receipt_class="verifiable",
             side_effect_level="external",
             provider="Configured web provider",
-            hosts=(provider_host,),
+            hosts=(search_host,),
             data_categories=("search query",),
             credential_required=True,
         )
@@ -133,13 +137,13 @@ def register_external_tools(registry: ToolRegistry, *, provider_host: str) -> No
                     },
                 },
             },
-            handler=_create_reminder(provider_host),
-            verify=_verify_reminder(provider_host),
+            handler=_create_reminder(reminder_host),
+            verify=_verify_reminder(reminder_host),
             receipt_class="verifiable",
             side_effect_level="external",
             confirmation_policy="always",
             provider="Configured reminder provider",
-            hosts=(provider_host,),
+            hosts=(reminder_host,),
             data_categories=("reminder title", "reminder time", "reminder notes"),
             credential_required=True,
         )

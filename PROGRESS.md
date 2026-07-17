@@ -1,5 +1,19 @@
 # Progress
 
+## Post-Phase 4 — Brave search provider implemented (2026-07-17)
+
+Implemented the concrete provider for the already-ratified `web_search` capability as a
+dependency-free Cloudflare Worker backed by Brave Search API. The Worker enforces a distinct bearer
+secret, validates bounded queries, sends the Brave key only in `X-Subscription-Token`, normalizes at
+most eight title/URL/snippet results, disables caching and observability, and sanitizes upstream
+failures. Nous now maps search and reminder tools to separate exact allowlisted hosts and treats
+provider HTTP status 300 or greater as a failed receipt. Acceptance tests prove authentication,
+secret isolation, query bounds, response caps, error sanitization, separate-host registration, and
+one outbound request per search. The complete offline suite passes 209 tests with two live tests
+deselected, all 98 Python files pass Ruff lint and format, and all six Worker tests pass. Deployment
+and the live Brave query remain pending Cloudflare and Brave credentials. This is provider
+completion after M16, not M17 or Phase 4 Part II.
+
 ## Post-Phase 4 — Reminder plan and completion repair (2026-07-16)
 
 The first live end-to-end adapter request failed safely before dispatch because two model plans put

@@ -259,6 +259,12 @@ class ToolGateway:
             )
             return ToolResult(ok=False, tool_id=tool_id, error="execution_error")
 
+        provider_failed = (
+            spec.side_effect_level == "external"
+            and isinstance(output, dict)
+            and isinstance(output.get("status_code"), int)
+            and output["status_code"] >= 300
+        )
         serialized = json.dumps(output, ensure_ascii=False, default=str)
         match = secrets.check(serialized)
         if match is not None:
@@ -267,10 +273,20 @@ class ToolGateway:
         self._event(
             trace_id=trace_id,
             session_id=session_id,
-            event_type="tool_completed",
-            payload={"tool_id": tool_id, "truncated": truncated},
+            event_type="tool_failed" if provider_failed else "tool_completed",
+            payload=(
+                {"reason": "provider_http_error", "tool_id": tool_id}
+                if provider_failed
+                else {"tool_id": tool_id, "truncated": truncated}
+            ),
         )
-        return ToolResult(ok=True, tool_id=tool_id, output=output, truncated=truncated)
+        return ToolResult(
+            ok=not provider_failed,
+            tool_id=tool_id,
+            output=output,
+            truncated=truncated,
+            error="provider_http_error" if provider_failed else None,
+        )
 
     async def _execute_external(
         self,

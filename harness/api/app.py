@@ -231,7 +231,12 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         allowed_hosts=settings.egress.allowed_hosts,
     )
     if settings.egress.allowed_hosts:
-        register_external_tools(registry, provider_host=settings.egress.allowed_hosts[0])
+        fallback_host = settings.egress.allowed_hosts[0]
+        register_external_tools(
+            registry,
+            search_host=settings.providers.search_host or fallback_host,
+            reminder_host=settings.providers.reminder_host or fallback_host,
+        )
     gateway = ToolGateway(
         database,
         registry,
