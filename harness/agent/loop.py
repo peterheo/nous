@@ -102,10 +102,14 @@ def _criteria(
                 task_id=task_id,
                 workspace=workspace,
                 validator=criterion["validator"],
+                step_id=step.step_id,
             )
         else:
             result = validators.evaluate_observational(
-                database, task_id=task_id, evidence=criterion["evidence"]
+                database,
+                task_id=task_id,
+                evidence=criterion["evidence"],
+                step_id=step.step_id,
             )
         if not result.passed:
             failures.append({"criterion": criterion["text"], "detail": result.detail})
@@ -579,6 +583,11 @@ async def run_iteration(
     all_steps_complete = bool(steps) and all(
         value.status in {"completed", "skipped"} for value in steps
     )
+    active_step_ready = (
+        step is not None
+        and any(action.step_id == step.step_id for action in observed)
+        and not _criteria(database, task_id, step, gateway.workspace)[0]
+    )
     instruction = (
         "All plan steps are complete. Return finish with result set to the exact complete answer "
         "that should be shown to the user. Directly answer the original goal and include every "
@@ -586,7 +595,12 @@ async def run_iteration(
         "describe the plan or say what you provided, prepared, or completed. The decision wrapper "
         "is internal and is never user-facing. Do not return complete_step or call another tool."
         if all_steps_complete
-        else "Choose exactly one next decision for the active plan step."
+        else (
+            "The active step's completion criteria are already satisfied by durable evidence. "
+            "Return complete_step now. Do not return finish and do not call or repeat a tool."
+            if active_step_ready
+            else "Choose exactly one next decision for the active plan step."
+        )
     )
     messages = assemble_agent_context(
         settings=context_settings,
@@ -627,6 +641,8 @@ async def run_iteration(
             candidate = validate_decision_document(raw)
             if all_steps_complete and candidate["decision"] == "complete_step":
                 raise SchemaValueError("all_steps_complete_requires_finish")
+            if active_step_ready and candidate["decision"] in {"call_tool", "finish"}:
+                raise SchemaValueError("active_step_satisfied_requires_complete_step")
             decision = candidate
             break
         except StructuredOutputError:

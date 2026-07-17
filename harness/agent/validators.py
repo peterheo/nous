@@ -93,9 +93,19 @@ def _field(value: Any, path: str) -> tuple[bool, Any]:
     return True, current
 
 
-def _observation(database: Database, task_id: str, action_id: str) -> dict[str, Any] | None:
+def _observation(
+    database: Database,
+    task_id: str,
+    action_id: str,
+    *,
+    step_id: str | None = None,
+) -> dict[str, Any] | None:
     if action_id == "latest":
-        actions = tasks.list_actions(database, task_id)
+        actions = [
+            action
+            for action in tasks.list_actions(database, task_id)
+            if action.receipt is not None and (step_id is None or action.step_id == step_id)
+        ]
         return actions[-1].receipt if actions else None
     try:
         action = tasks.get_action(database, action_id)
@@ -112,6 +122,7 @@ def evaluate(
     task_id: str,
     workspace: str | Path,
     validator: str,
+    step_id: str | None = None,
 ) -> ValidationResult:
     workspace_path = Path(workspace).expanduser().resolve()
     name, arguments = _arguments(validator)
@@ -134,7 +145,12 @@ def evaluate(
             expected_count = 3 if name == "observation_equals" else 2
             if len(arguments) != expected_count:
                 return ValidationResult(False, "invalid validator arguments")
-            receipt = _observation(database, task_id, str(_literal(arguments[0])))
+            receipt = _observation(
+                database,
+                task_id,
+                str(_literal(arguments[0])),
+                step_id=step_id,
+            )
             if receipt is None:
                 return ValidationResult(False, "observation not found")
             found, value = _field(receipt, str(_literal(arguments[1])))
@@ -148,12 +164,18 @@ def evaluate(
     return ValidationResult(False, "unknown or malformed validator")
 
 
-def evaluate_observational(database: Database, *, task_id: str, evidence: str) -> ValidationResult:
+def evaluate_observational(
+    database: Database,
+    *,
+    task_id: str,
+    evidence: str,
+    step_id: str | None = None,
+) -> ValidationResult:
     """Resolve ``<action-id>.<json.path>`` or ``latest.<json.path>`` evidence."""
     action_id, separator, path = evidence.partition(".")
     if not separator:
         return ValidationResult(False, "invalid evidence path")
-    receipt = _observation(database, task_id, action_id)
+    receipt = _observation(database, task_id, action_id, step_id=step_id)
     if receipt is None:
         return ValidationResult(False, "observation not found")
     found, value = _field(receipt, path)

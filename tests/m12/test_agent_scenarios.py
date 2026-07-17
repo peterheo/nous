@@ -286,7 +286,11 @@ async def test_loop_detection_scenario(tmp_path):
                 "description": "Read until useful",
                 "tools": ["read_file"],
                 "completion_criteria": [
-                    {"text": "Read", "verification": "observational", "evidence": "latest.ok"}
+                    {
+                        "text": "Expected data found",
+                        "verification": "observational",
+                        "evidence": "latest.output.missing",
+                    }
                 ],
             }
         ]
