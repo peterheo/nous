@@ -64,4 +64,5 @@ the expected `404 not_found` for an unknown key. Final task `task_784eb0d0` comp
 `get_current_time`, `add_duration`, and one confirmed `create_reminder` call produced Vikunja
 reminder ID 15 for `2026-07-17T17:31:05.425558Z`. Creation returned HTTP 201, immediate
 idempotency reconciliation returned HTTP 200, and Nous completed in seven decisions with three tool
-calls. This closes the live adapter integration check.
+calls. The user subsequently confirmed receipt of the scheduled notification. This closes the live
+adapter integration check.

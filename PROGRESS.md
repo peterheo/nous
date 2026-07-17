@@ -32,7 +32,7 @@ actual `Nous Reminders` project ID 2. Final task `task_784eb0d0` completed `get_
 `add_duration`, confirmation-bound `create_reminder`, and idempotency reconciliation. Vikunja
 created reminder ID 15 for `2026-07-17T17:31:05.425558Z` (HTTP 201 create, HTTP 200 verify); Nous
 completed in seven decisions and three tool calls. The failed/past-due attempts did not produce a
-verified provider effect.
+verified provider effect. The user confirmed receipt of the final scheduled notification.
 
 ## Phase 4 Vikunja reminder adapter implemented (2026-07-16)
 
