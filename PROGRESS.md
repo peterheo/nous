@@ -13,9 +13,17 @@ the receipt path `latest.output.iso8601`, so two successful time observations we
 refused step-completion decisions and `max_steps` exhaustion. Planning now validates receipt-envelope
 roots, teaches exact time/calculation output paths and the reminder timestamp format, and revises a
 plan after two identical completion refusals instead of consuming the remaining decision budget.
-Three regressions cover both live failures and the bounded runtime fallback. The complete offline
-suite now passes 202 tests with two live tests deselected; all 98 Python files pass Ruff lint and
-format. No external call or provider mutation occurred in either failed live attempt.
+Three regressions cover the first two live failures and the bounded runtime fallback. No external
+call or provider mutation occurred in any of the three failed live attempts.
+
+A third live retry completed the repaired time-observation step, then exposed a missing capability:
+the plan tried to add three minutes by passing timestamps to the numeric-only calculator. Three safe
+`execution_error` receipts exhausted the consecutive-failure budget before any external call. Nous
+now provides a bounded, read-only `add_duration` tool for timezone-aware timestamps and explicitly
+reserves `calculate` for numeric arithmetic. The tool rejects naive or invalid timestamps and
+durations beyond 365 days, returning its result at the observational path `output.iso8601`.
+The complete offline suite now passes 205 tests with two live tests deselected; all 98 Python files
+pass Ruff lint and format.
 
 ## Phase 4 Vikunja reminder adapter implemented (2026-07-16)
 

@@ -1,10 +1,10 @@
 # Phase 4 Reminder Plan and Completion Repair
 
 - **Verified:** 2026-07-16
-- **Triggers:** live tasks `task_371c28a9` and `task_cbc37665`
-- **Failures:** `P3_SIDE_EFFECT_VERIFIABILITY`, then `budget exhausted: max_steps`
-- **Effect:** neither task made an external call, disclosure, or provider mutation
-- **Regression:** 3 targeted cases; full suite 202 passed with 2 live tests deselected
+- **Triggers:** live tasks `task_371c28a9`, `task_cbc37665`, and `task_25f41196`
+- **Failures:** `P3_SIDE_EFFECT_VERIFIABILITY`, `max_steps`, then `max_consecutive_failures`
+- **Effect:** none of the tasks made an external call, disclosure, or provider mutation
+- **Regression:** full suite 205 passed with 2 live tests deselected
 
 The live request `Create a reminder named Nous end-to-end test for 3 minutes from now.` correctly
 authorized `create_reminder`, but both model-produced plans contained an asserted-only completion
@@ -34,5 +34,17 @@ envelope, and permits only its top-level fields; returned tool values use
 and the reminder input describes its required timezone-aware RFC3339 value. A separate execution
 guard detects two identical completion-criterion refusals for the same step and spends one bounded
 plan revision instead of exhausting decisions. Regressions cover both plan-time path repair and the
-runtime revision fallback. The live end-to-end provider call remains to be repeated after server
-restart.
+runtime revision fallback.
+
+The next retry, `task_25f41196`, proved the receipt repair in the live loop: it called
+`get_current_time` once and completed that step. Its second step then sent timestamp expressions to
+the numeric-only `calculate` tool three times. All three failed safely with `execution_error`, and
+the task stopped at `max_consecutive_failures` after five decisions and four local tool calls. The
+registered local tools had no date/time arithmetic operation, so the plan had no executable way to
+derive a verifiable relative reminder timestamp.
+
+A new read-only `add_duration` tool accepts a timezone-aware RFC3339/ISO 8601 timestamp plus a signed
+whole-number amount in seconds, minutes, hours, or days; it rejects naive/invalid timestamps and
+durations beyond 365 days, and returns the result at `output.iso8601`. Its contract explicitly sends
+date/time arithmetic away from the numeric calculator. The live end-to-end provider call remains to
+be repeated after server restart.

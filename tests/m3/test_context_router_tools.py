@@ -18,7 +18,14 @@ from harness.context.assemble import ContextItem, assemble
 from harness.llm.fake import FakeLLM
 from harness.router.rules import decide
 from harness.store import db, events
-from harness.tools.builtin import build_registry, calculate, file_info, list_directory, search_files
+from harness.tools.builtin import (
+    add_duration,
+    build_registry,
+    calculate,
+    file_info,
+    list_directory,
+    search_files,
+)
 from harness.tools.gateway import ToolGateway
 
 
@@ -374,6 +381,7 @@ def test_basic_local_tools_are_registered_and_bounded(tmp_path):
     registry = build_registry()
 
     assert registry.tool_ids() == [
+        "add_duration",
         "calculate",
         "file_info",
         "get_current_time",
@@ -393,6 +401,13 @@ def test_basic_local_tools_are_registered_and_bounded(tmp_path):
     assert info["type"] == "file"
     assert info["size_bytes"] == 5
     assert calculate(workspace, {"expression": "(12 + 3) * 4"})["result"] == 60
+    assert (
+        add_duration(
+            workspace,
+            {"timestamp": "2026-07-17T14:44:40+00:00", "amount": 3, "unit": "minutes"},
+        )["iso8601"]
+        == "2026-07-17T14:47:40+00:00"
+    )
 
 
 @pytest.mark.parametrize(
@@ -402,6 +417,19 @@ def test_basic_local_tools_are_registered_and_bounded(tmp_path):
 def test_calculate_rejects_code_and_unbounded_work(tmp_path, expression):
     with pytest.raises((SyntaxError, ValueError)):
         calculate(tmp_path, {"expression": expression})
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"timestamp": "2026-07-17T14:44:40", "amount": 3, "unit": "minutes"},
+        {"timestamp": "not-a-time", "amount": 3, "unit": "minutes"},
+        {"timestamp": "2026-07-17T14:44:40Z", "amount": 366, "unit": "days"},
+    ],
+)
+def test_add_duration_requires_aware_bounded_timestamp(tmp_path, arguments):
+    with pytest.raises(ValueError):
+        add_duration(tmp_path, arguments)
 
 
 @pytest.mark.asyncio

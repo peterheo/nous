@@ -6,7 +6,7 @@ import ast
 import fnmatch
 import math
 import operator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +104,32 @@ def get_current_time(_workspace: Path, arguments: dict[str, Any]) -> dict[str, o
     }
 
 
+def add_duration(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
+    """Add a bounded duration to a timezone-aware ISO 8601 timestamp."""
+    value = arguments["timestamp"]
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("invalid_timestamp") from error
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+        raise ValueError("timezone_required")
+    amount = arguments["amount"]
+    unit = arguments["unit"]
+    duration = timedelta(**{unit: amount})
+    if abs(duration) > timedelta(days=365):
+        raise ValueError("duration_out_of_range")
+    try:
+        result = timestamp + duration
+    except OverflowError as error:
+        raise ValueError("timestamp_out_of_range") from error
+    return {
+        "timestamp": value,
+        "amount": amount,
+        "unit": unit,
+        "iso8601": result.isoformat(),
+    }
+
+
 def _evaluate_expression(node: ast.AST) -> int | float:
     if isinstance(node, ast.Expression):
         return _evaluate_expression(node.body)
@@ -145,10 +171,43 @@ def build_registry(
     registry = ToolRegistry(allowed_hosts=set(allowed_hosts))
     registry.register(
         ToolSpec(
+            tool_id="add_duration",
+            description=(
+                "Add a relative duration to a timezone-aware RFC3339/ISO 8601 timestamp, such as "
+                "3 minutes to the output of get_current_time. Use this instead of calculate for "
+                "date/time arithmetic; the result is returned at receipt path output.iso8601."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["timestamp", "amount", "unit"],
+                "additionalProperties": False,
+                "properties": {
+                    "timestamp": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "description": "Timezone-aware RFC3339/ISO 8601 timestamp.",
+                    },
+                    "amount": {
+                        "type": "integer",
+                        "description": "Signed whole-number duration, bounded to 365 days.",
+                    },
+                    "unit": {
+                        "type": "string",
+                        "enum": ["seconds", "minutes", "hours", "days"],
+                    },
+                },
+            },
+            handler=add_duration,
+        )
+    )
+    registry.register(
+        ToolSpec(
             tool_id="calculate",
             description=(
-                "Evaluate arithmetic using numbers, parentheses, +, -, *, /, //, %, and **; "
-                "the numeric answer is returned at receipt path output.result."
+                "Evaluate numeric-only arithmetic using numbers, parentheses, +, -, *, /, //, %, "
+                "and **. Never use this for dates, times, timestamps, or durations; use "
+                "add_duration instead. The numeric answer is returned at receipt path "
+                "output.result."
             ),
             input_schema={
                 "type": "object",

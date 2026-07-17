@@ -197,6 +197,7 @@ async def test_no_tool_step_retains_informational_capability_catalog(runtime):
     system = decision_messages[0]["content"]
     assert "[AGENT CAPABILITY CATALOG informational_only=true]" in system
     for tool_id in (
+        "add_duration",
         "calculate",
         "file_info",
         "get_current_time",
@@ -381,7 +382,8 @@ async def test_advice_goal_does_not_offer_unrequested_write_tool(runtime):
     _schema_name, messages = fake.structured_calls[-1]
     rendered = "\n".join(message["content"] for message in messages)
     assert (
-        'Registered tool IDs are exactly: ["calculate","file_info","get_current_time",'
+        'Registered tool IDs are exactly: ["add_duration","calculate","file_info",'
+        '"get_current_time",'
         '"list_directory","read_file","search_files"]'
     ) in rendered
     assert '"tool_id":"write_file"' in rendered
@@ -482,7 +484,8 @@ async def test_unknown_tool_replan_names_allowed_tools_and_repairs(runtime):
     assert tasks.get_steps(database, repaired.plan_id)[0].tools == []
     repair_instruction = fake.structured_calls[1][1][-1]["content"]
     assert (
-        'Registered tool IDs are exactly: ["calculate","file_info","get_current_time",'
+        'Registered tool IDs are exactly: ["add_duration","calculate","file_info",'
+        '"get_current_time",'
         '"list_directory","read_file","search_files"]'
     ) in repair_instruction
     assert '"unknown_tools":["respond"]' in repair_instruction
