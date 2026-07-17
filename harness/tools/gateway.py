@@ -265,27 +265,36 @@ class ToolGateway:
             and isinstance(output.get("status_code"), int)
             and output["status_code"] >= 300
         )
+        secret_failed = isinstance(output, dict) and output.get("redacted") is True
         serialized = json.dumps(output, ensure_ascii=False, default=str)
         match = secrets.check(serialized)
         if match is not None:
             output = {"redacted": True, "secret_pattern": match.pattern}
+            secret_failed = True
         output, truncated = _cap_output(output, spec.output_limit_bytes)
+        failure_reason = (
+            "provider_http_error"
+            if provider_failed
+            else "secret_detected"
+            if secret_failed
+            else None
+        )
         self._event(
             trace_id=trace_id,
             session_id=session_id,
-            event_type="tool_failed" if provider_failed else "tool_completed",
+            event_type="tool_failed" if failure_reason else "tool_completed",
             payload=(
-                {"reason": "provider_http_error", "tool_id": tool_id}
-                if provider_failed
+                {"reason": failure_reason, "tool_id": tool_id}
+                if failure_reason
                 else {"tool_id": tool_id, "truncated": truncated}
             ),
         )
         return ToolResult(
-            ok=not provider_failed,
+            ok=failure_reason is None,
             tool_id=tool_id,
             output=output,
             truncated=truncated,
-            error="provider_http_error" if provider_failed else None,
+            error=failure_reason,
         )
 
     async def _execute_external(

@@ -84,9 +84,10 @@ currently enables them for the live Phase 3→4 measurement window; otherwise se
 nous shell
 ```
 
-The shell accepts natural-language tasks one after another and renders plan progress, tool calls,
-questions, overwrite approvals, and final results as they happen. Slash commands provide durable
-task control:
+The shell accepts natural-language tasks one after another and renders plan progress, memory
+admission or degradation, tool calls, questions, overwrite approvals, and final results as they
+happen. One task session is created lazily and reused for the life of the shell, giving referential
+follow-ups bounded access to prior terminal tasks. Slash commands provide durable task control:
 
 ```text
 /tasks
@@ -157,7 +158,9 @@ The checked-in Cloudflare Worker implements the search endpoint and keeps the Br
 Nous. Its tests, secret setup, deployment, and health-check commands are in
 [`deploy/cloudflare-search-worker/README.md`](deploy/cloudflare-search-worker/README.md). Vikunja and
 the reminder adapter remain tailnet-only through Tailscale Serve; they do not require Cloudflare
-Tunnel.
+Tunnel. Search result URLs are normalized to public HTTP(S) origins and paths with query strings and
+fragments removed. A provider response that triggers secret redaction is failed with
+`secret_detected`, so redacted content cannot be treated as evidence.
 
 `web_search` and `create_reminder` read credentials only at execution time from the macOS Keychain.
 Create the items under `<credentials.keychain_service_prefix>/<tool_id>` (the default prefix is
@@ -232,6 +235,7 @@ The generated database and report are local evaluation artifacts and should not 
 ## HTTP surface
 
 - `POST /chat`
+- `POST /task-session`
 - `POST /task`; `GET /task/{id}`; `GET /tasks?status=`
 - `POST /task/{id}/confirm`, `/reply`, `/cancel`
 - `GET /health`

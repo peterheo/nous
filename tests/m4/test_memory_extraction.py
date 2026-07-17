@@ -7,6 +7,7 @@ import pytest
 from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.fake import FakeLLM
+from harness.memory import secrets
 from harness.memory.extraction import EXTRACTION_SCHEMA_NAME, extract_turn
 from harness.store import db, events, jobs, memories, sessions
 
@@ -137,6 +138,17 @@ SECRET_FIXTURES = [
     ("password_assignment", "password=hunter2"),
     ("high_entropy", "aB3$dE5&gH7*jK9@mN1#pQ4%tV6!xZ8"),
 ]
+
+
+def test_queryless_public_url_is_not_a_high_entropy_secret_but_query_token_is():
+    public_url = "https://weather.com/weather/hourbyhour/l/Falls+Church+Virginia+22046"
+    query_token = "aB3dE5fG7hI9jK1mN3pQ5rS7tV9xZ1"
+
+    assert secrets.check(public_url) is None
+    match = secrets.check(f"{public_url}?canonicalCityId={query_token}")
+    assert match is not None and match.pattern == "high_entropy"
+    userinfo = secrets.check(f"https://{query_token}@weather.com/weather")
+    assert userinfo is not None and userinfo.pattern == "high_entropy"
 
 
 @pytest.mark.asyncio

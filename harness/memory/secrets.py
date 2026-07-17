@@ -6,6 +6,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,12 +44,29 @@ def _entropy(token: str) -> float:
     return -sum((count / length) * math.log2(count / length) for count in counts.values())
 
 
+def _queryless_public_url(token: str) -> bool:
+    normalized = token.strip("'\"[]{}(),")
+    try:
+        parsed = urlsplit(normalized)
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in {"http", "https"}
+        and bool(hostname)
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
 def check(value: str) -> SecretMatch | None:
     """Return the first matched pattern name without retaining the secret value."""
     for name, pattern in _PATTERNS:
         if pattern.search(value):
             return SecretMatch(name)
     for token in _TOKEN.findall(value):
-        if _entropy(token) > 4.5:
+        if not _queryless_public_url(token) and _entropy(token) > 4.5:
             return SecretMatch("high_entropy")
     return None

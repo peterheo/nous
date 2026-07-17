@@ -328,6 +328,30 @@ def list_all(database: Database, *, status: str | None = None) -> list[Task]:
     return [_task(row) for row in rows]
 
 
+def prior_session_context(database: Database, task_id: str, *, limit: int = 3) -> list[Json]:
+    """Return bounded terminal task context preceding a task in the same session."""
+    if limit <= 0:
+        return []
+    task = get(database, task_id)
+    if task.session_id is None:
+        return []
+    placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT task_id, goal, status, result, created_at FROM tasks "
+            "WHERE session_id = ? AND task_id != ? AND created_at < ? "
+            f"AND status IN ({placeholders}) ORDER BY created_at DESC, task_id DESC LIMIT ?",  # noqa: S608
+            (
+                task.session_id,
+                task.task_id,
+                task.created_at,
+                *sorted(TERMINAL_STATUSES),
+                limit,
+            ),
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]
+
+
 def _transition_once(
     database: Database,
     *,
@@ -1417,11 +1441,36 @@ def partial_result(database: Database, task_id: str, reason: str) -> str:
 def task_detail(database: Database, task_id: str) -> Json:
     task = get(database, task_id)
     plan = get_plan(database, task.plan_id)
+    retrieval_events = [
+        value
+        for value in (
+            events.latest_for_task(database, task_id, "memory_retrieval_completed"),
+            events.latest_for_task(database, task_id, "degraded_retrieval"),
+        )
+        if value is not None and value.payload.get("scope", "agent") == "agent"
+    ]
+    latest_retrieval = max(retrieval_events, key=lambda value: value.event_seq, default=None)
+    memory_retrieval = None
+    if latest_retrieval is not None:
+        if latest_retrieval.type == "memory_retrieval_completed":
+            payload = dict(latest_retrieval.payload)
+            degraded_reason = payload.pop("degraded_reason", None)
+            memory_retrieval = {
+                "status": "degraded" if degraded_reason else "completed",
+                **payload,
+                **({"reason": degraded_reason} if degraded_reason else {}),
+            }
+        else:
+            memory_retrieval = {
+                "status": "degraded",
+                "reason": latest_retrieval.payload.get("reason", "error"),
+            }
     return {
         "task": task,
         "plan": plan,
         "steps": get_steps(database, task.plan_id),
         "actions": list_actions(database, task_id),
         "external_calls": list_external_calls(database, task_id),
+        "memory_retrieval": memory_retrieval,
         "checkpoint": get_checkpoint(database, task.checkpoint_id),
     }

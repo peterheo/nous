@@ -61,3 +61,51 @@ def test_task_api_create_get_list_cancel(database):
     assert client.get(f"/task/{task_id}").json()["task"]["status"] == "queued"
     assert len(client.get("/tasks", params={"status": "queued"}).json()) == 1
     assert client.post(f"/task/{task_id}/cancel").json()["status"] == "cancelled"
+
+
+def test_task_session_and_memory_retrieval_status_are_exposed(database):
+    settings = Settings(agent=AgentSettings(enabled=True))
+    client = TestClient(create_app(settings=settings, database=database, llm=FakeLLM()))
+    session_response = client.post("/task-session")
+    session_id = session_response.json()["session_id"]
+    created = client.post(
+        "/task", json={"goal": "Recall my location", "session_id": session_id}
+    ).json()
+    tasks.record_event(
+        database,
+        created["task_id"],
+        trace_id="trace_memory",
+        event_type="memory_retrieval_completed",
+        payload={
+            "candidate_memory_ids": ["mem_candidate"],
+            "admitted_memory_ids": [],
+            "rejected_memory_ids": ["mem_candidate"],
+        },
+    )
+
+    detail = client.get(f"/task/{created['task_id']}").json()
+
+    assert session_response.status_code == 200
+    assert created["session_id"] == session_id
+    assert detail["memory_retrieval"] == {
+        "status": "completed",
+        "candidate_memory_ids": ["mem_candidate"],
+        "admitted_memory_ids": [],
+        "rejected_memory_ids": ["mem_candidate"],
+    }
+
+    tasks.record_event(
+        database,
+        created["task_id"],
+        trace_id="trace_memory",
+        event_type="memory_retrieval_completed",
+        payload={
+            "candidate_memory_ids": ["mem_candidate"],
+            "admitted_memory_ids": ["mem_candidate"],
+            "rejected_memory_ids": [],
+            "degraded_reason": "judge_timeout",
+        },
+    )
+    degraded = client.get(f"/task/{created['task_id']}").json()["memory_retrieval"]
+    assert degraded["status"] == "degraded"
+    assert degraded["reason"] == "judge_timeout"

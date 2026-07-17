@@ -1,5 +1,29 @@
 # Decisions
 
+## Agent retrieval is visible, session-grounded, and location-aware (2026-07-17)
+
+The agent already attempted semantic retrieval on every planning and decision iteration, but a live
+weather task exposed three independent gaps. The extractor classified an explicit statement ending
+in a period as interrogative when the next sentence was a question; the stored location was therefore
+missing. Once backfilled, “my area” still did not rank `profile.home_city` in the top eight fused
+candidates. Finally, agent-shell tasks defaulted to `session_id = null`, so a referential follow-up
+could not see the task it referred to.
+
+Sentence classification now searches for the first terminator from the start of the provenance span,
+including a terminator inside the span. Location-intent goals add one deterministic subject-key query;
+this is bounded query expansion, not a reranker or Part II semantic reviewer. Every retrieval records
+candidate/admitted/rejected IDs, and task detail plus the shell expose the latest completed or degraded
+status. A shell lazily creates one standard session, reuses it, includes up to three bounded prior
+terminal tasks in context, and adds up to two prior goals to retrieval queries. This is short-lived
+conversation continuity, not cross-task plan learning.
+
+The same live test revealed that a public Weather.com path triggered the high-entropy detector. The
+Worker now strips query strings and fragments, the detector recognizes queryless public HTTP(S) URLs
+as structured public identifiers, and any actually redacted tool result is `ok=false` with
+`secret_detected`. This prevents evidence-free completion and preserves every explicit credential
+pattern check. The original Falls Church turn was replayed through the fixed extractor, creating and
+embedding `mem_db1062df` with its original source span and event.
+
 ## Brave Search is isolated behind a Cloudflare Worker (2026-07-17)
 
 Use Brave Search API through a narrow Cloudflare Worker for the already-ratified `web_search`

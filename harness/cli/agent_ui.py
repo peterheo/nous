@@ -163,6 +163,10 @@ class AgentUI:
         self.console.line(f"  {self.console.palette.dim(str(self.workspace))}")
         return task_id
 
+    def create_session(self) -> str:
+        response = self._request("POST", "/task-session")
+        return str(response.json()["session_id"])
+
     def _render_plan(self, detail: dict[str, Any]) -> None:
         steps = detail.get("steps") or []
         if not steps:
@@ -236,9 +240,24 @@ class AgentUI:
         if status in labels:
             self.console.line(f"{self.console.palette.cyan('●')} {labels[status]}")
 
+    def _render_memory(self, previous: dict[str, Any] | None, detail: dict[str, Any]) -> None:
+        current = detail.get("memory_retrieval")
+        if current is None or current == (previous or {}).get("memory_retrieval"):
+            return
+        if current.get("status") == "degraded":
+            reason = current.get("reason", "error")
+            self.console.line(self.console.palette.yellow(f"  Memory degraded: {reason}"))
+            return
+        admitted = len(current.get("admitted_memory_ids") or [])
+        rejected = len(current.get("rejected_memory_ids") or [])
+        self.console.line(
+            self.console.palette.dim(f"  Memory: {admitted} admitted, {rejected} rejected")
+        )
+
     def render(self, detail: dict[str, Any]) -> None:
         previous = self._previous
         self._render_status(previous, detail)
+        self._render_memory(previous, detail)
         old_plan = (previous or {}).get("task", {}).get("plan_id")
         new_plan = detail["task"].get("plan_id")
         if new_plan and new_plan != old_plan:
@@ -478,6 +497,7 @@ def run_shell(
     console.line(console.palette.bold("nous agent"))
     console.line(f"{console.palette.dim(str(ui.workspace))}")
     console.line(console.palette.dim("Enter a task or /help. Ctrl-D exits."))
+    shell_session_id = session_id
     while True:
         try:
             goal = console.prompt("\n› ").strip()
@@ -512,7 +532,9 @@ def run_shell(
             console.line(console.palette.yellow("Unknown command. Use /help."))
             continue
         try:
-            task_id = ui.create(goal, session_id=session_id)
+            if shell_session_id is None:
+                shell_session_id = ui.create_session()
+            task_id = ui.create(goal, session_id=shell_session_id)
             ui.watch(task_id)
         except RuntimeError as error:
             console.line(console.palette.red(f"Error: {error}"))

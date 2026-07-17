@@ -312,6 +312,10 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
             raise HTTPException(status_code=422, detail=str(error)) from error
         return asdict(value)
 
+    @app.post("/task-session")
+    async def create_task_session() -> dict[str, str]:
+        return {"session_id": sessions.create(database).session_id}
+
     @app.get("/task/{task_id}")
     async def get_task(task_id: str) -> dict[str, Any]:
         try:

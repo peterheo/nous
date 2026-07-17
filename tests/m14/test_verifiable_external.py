@@ -283,6 +283,71 @@ async def test_web_search_uses_one_request_and_http_errors_fail_the_tool(tmp_pat
     )
 
 
+@pytest.mark.asyncio
+async def test_secret_redacted_external_observation_fails_instead_of_claiming_success(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database)
+    registry = _registry()
+
+    class CredentialResult:
+        returncode = 0
+        stdout = "fixture-credential\n"
+        stderr = ""
+
+    gateway = ToolGateway(
+        database,
+        registry,
+        tmp_path,
+        egress=EgressExecutor(
+            database,
+            EgressSettings(enabled=True, allowed_hosts=("api.example.com",)),
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    json={"results": [{"url": "aB3$dE5&gH7*jK9@mN1#pQ4%tV6!xZ8"}]},
+                )
+            ),
+            resolver=public_resolver,
+        ),
+        credentials=KeychainCredentials(
+            database, CredentialSettings(), runner=lambda *args, **kwargs: CredentialResult()
+        ),
+    )
+    task, step = _running_task(database, "web_search")
+    spec = registry.get("web_search")
+    action = tasks.dispatch_action(
+        database,
+        task_id=task.task_id,
+        step_id=step.step_id,
+        tool_id="web_search",
+        arguments={"query": "nous"},
+        idempotency_key="search-secret",
+        trace_id="trace_test",
+        external_disclosure=spec.disclosure(
+            host="api.example.com", opt_in_source="config:egress.enabled"
+        ),
+    )
+
+    result = await gateway.execute(
+        "web_search",
+        action.arguments,
+        allowed_tools={"web_search"},
+        trace_id="trace_test",
+        session_id=None,
+        action_id=action.action_id,
+        task_id=task.task_id,
+        idempotency_key=action.idempotency_key,
+    )
+
+    assert result.ok is False
+    assert result.error == "secret_detected"
+    assert result.output == {
+        "redacted": True,
+        "secret_pattern": "high_entropy",
+        "status_code": 200,
+    }
+
+
 def test_startup_recovery_parks_verifiable_action_without_failing_for_retry(tmp_path):
     database = db.Database(tmp_path / "harness.db")
     db.initialize(database)

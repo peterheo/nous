@@ -45,7 +45,7 @@ test("search calls Brave with its secret header and returns capped normalized re
           results: [
             {
               title: "Nous result",
-              url: "https://example.com/nous",
+              url: "https://example.com/nous?canonicalCityId=aB3dE5fG7hI9jK1mN3pQ5rS7tV9xZ1",
               description: "A useful snippet",
               extra: "must not cross the boundary",
             },

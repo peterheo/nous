@@ -108,6 +108,29 @@ async def test_question_span_cannot_become_provenance(database, span):
 
 
 @pytest.mark.asyncio
+async def test_statement_before_question_remains_valid_provenance(database):
+    statement = "I live in Falls Church, Virginia."
+    session, commit = _commit(
+        database,
+        f"My wife wants to take a trip. {statement} Where should we go?",
+        "Here are several options.",
+    )
+    fake = FakeLLM()
+    fake.add_structured(
+        EXTRACTION_SCHEMA_NAME,
+        {"memories": [_candidate("profile.home_city", "Falls Church, Virginia", statement)]},
+    )
+
+    result = await _extract(database, fake, session, commit)
+
+    assert result.written == 1
+    assert result.rejected_interrogative == 0
+    assert [(memory.subject_key, memory.value) for memory in memories.list_current(database)] == [
+        ("profile.home_city", "Falls Church, Virginia")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_unpunctuated_interrogative_lead_is_rejected(database):
     session, commit = _commit(database, "which tea do I actually prefer", "Jasmine.")
     fake = FakeLLM()

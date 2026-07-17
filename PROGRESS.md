@@ -1,5 +1,29 @@
 # Progress
 
+## Post-Phase 4 — Agent memory retrieval repaired and made visible (2026-07-17)
+
+Fixed the live failure where the agent did not use retrievable memory unless prompted explicitly.
+The extractor now preserves a declarative span that ends before a following question, and the
+original “I live in Falls Church, Virginia.” turn was replayed with its original provenance to create
+and embed `mem_db1062df`. Location-intent tasks add a deterministic `profile.home_city` retrieval
+query, while every agent retrieval now persists candidate, admitted, and rejected memory IDs.
+
+The interactive shell creates and reuses one task session, includes up to three bounded prior terminal
+tasks in model context, and adds up to two prior goals to semantic retrieval. Task detail and the shell
+surface successful and degraded retrieval instead of making memory use invisible. This supplies
+bounded conversational continuity without enabling Phase 4 Part II plan or procedural memory.
+
+The live weather test also found a false-positive secret redaction on a public search-result URL. The
+Cloudflare Worker now strips query strings and fragments, queryless public HTTP(S) URLs are recognized
+as structured values, and any genuinely redacted tool output fails with `secret_detected` rather than
+supporting an evidence-free completion. Worker version
+`1927aded-6b0b-4400-965d-a3d3f8e0fb1c` is deployed.
+
+Final live task `task_802de020` admitted `mem_db1062df`, searched for current weather in Falls Church,
+received one non-redacted Worker receipt, and completed in four decisions and one tool call. The full
+offline suite passes 216 tests with two live tests deselected, all 98 Python files pass Ruff lint and
+format, and all six Worker tests pass.
+
 ## Post-Phase 4 — Brave search provider implemented (2026-07-17)
 
 Implemented the concrete provider for the already-ratified `web_search` capability as a

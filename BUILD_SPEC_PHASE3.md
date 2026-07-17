@@ -282,6 +282,13 @@ restricted by goal during planning and by the durable active-step allowlist duri
 gateway independently enforces that same step allowlist. This distinction lets a no-tool step answer
 capability questions without expanding authority.
 
+Post-build amendment (2026-07-17): the interactive shell lazily creates and reuses one standard
+session. Agent context may include the three most recent terminal tasks from that same session,
+bounded to 1,000 goal characters and 2,000 result characters per task, after current task state and
+before retrieved semantic memories. Retrieval may add the two most recent same-session goals as
+queries. This provides bounded conversational reference resolution; it does not create plan,
+procedure, or cross-session learning.
+
 Before every planning or decision call, the immutable task goal is the query
 for the Phase 2 hybrid retrieval pipeline. The deterministic stage (embed,
 FTS, KNN, fusion, filters, and budget) has the existing two-second deadline;
@@ -291,6 +298,12 @@ to the budgeted pre-judge candidates. Both paths emit `degraded_retrieval`
 with `scope: agent`, and neither fails the task. Subject keys MUST travel with
 values so terse facts remain interpretable. Retrieval obeys the existing
 `[memory]`, embedding-prefix, sensitivity, count, and context-token settings.
+
+Post-build amendment (2026-07-17): every completed agent retrieval records the exact candidate,
+admitted, and rejected memory IDs. `GET /task/{id}` exposes the latest completed or degraded agent
+retrieval, and the interactive shell renders its counts or degradation reason. Location-intent goals
+add one deterministic subject-key query for `profile.home_city`; this bounded expansion does not add
+a reranker or semantic reviewer.
 
 ### 6.3 Plan Production and Validation
 

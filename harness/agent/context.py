@@ -20,6 +20,7 @@ def assemble_agent_context(
     capability_catalog: list[dict[str, object]],
     core_memory: str | None,
     retrieved_memories: list[ContextItem] | None,
+    prior_tasks: list[dict[str, object]] | None = None,
     observations: list[dict[str, object]],
     instruction: str,
 ) -> list[Message]:
@@ -80,9 +81,25 @@ def assemble_agent_context(
         }
         for item in retrieved_memories or []
     ]
+    prior_message: Message | None = None
+    if prior_tasks:
+        bounded = [
+            {
+                "task_id": value.get("task_id"),
+                "goal": str(value.get("goal", ""))[:1000],
+                "status": value.get("status"),
+                "result": str(value.get("result") or "")[:2000],
+            }
+            for value in prior_tasks[-3:]
+        ]
+        prior_message = {
+            "role": "user",
+            "content": "[PRIOR TASK CONTEXT]\n" + canonical_json(bounded),
+        }
     fixed = (
         estimate_tokens(system)
         + estimate_tokens(task_block)
+        + (estimate_tokens(prior_message["content"]) if prior_message else 0)
         + max(estimate_tokens(instruction), settings.current_request_reserved)
     )
     available = max(0, settings.total_budget - fixed)
@@ -105,6 +122,7 @@ def assemble_agent_context(
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": task_block},
+        *([prior_message] if prior_message else []),
         *admitted_retrieval,
         *admitted_observations,
         {"role": "user", "content": instruction},

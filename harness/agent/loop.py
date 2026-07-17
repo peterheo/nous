@@ -18,6 +18,7 @@ from harness.agent.schema import (
     validate_decision_document,
 )
 from harness.config import ContextSettings, MemorySettings
+from harness.context.assemble import ContextItem
 from harness.ids import new_id
 from harness.llm.client import LLMProvider, StructuredOutputError
 from harness.store import core, events, tasks
@@ -275,6 +276,8 @@ async def _call_tool(
     trace_id: str,
     llm: LLMProvider,
     context_settings: ContextSettings,
+    retrieved_memories: list[ContextItem] | None = None,
+    prior_tasks: list[dict[str, object]] | None = None,
 ) -> None:
     tool_id = decision["tool_id"]
     if tool_id not in step.tools:
@@ -337,6 +340,8 @@ async def _call_tool(
                 context_settings=context_settings,
                 trace_id=trace_id,
                 revision=True,
+                retrieved_memories=retrieved_memories,
+                prior_tasks=prior_tasks,
             )
         else:
             tasks.transition(
@@ -500,6 +505,7 @@ async def run_iteration(
             await _execute_action(database, gateway, action, trace_id=trace_id)
         return
 
+    prior_tasks = tasks.prior_session_context(database, task_id)
     retrieved_memories = (
         await retrieve_for_task(
             database,
@@ -509,6 +515,7 @@ async def run_iteration(
             context_settings=context_settings,
             query_prefix=embedding_query_prefix,
             trace_id=trace_id,
+            prior_tasks=prior_tasks,
         )
         if memory_settings is not None
         else []
@@ -526,6 +533,7 @@ async def run_iteration(
                 context_settings=context_settings,
                 trace_id=trace_id,
                 retrieved_memories=retrieved_memories,
+                prior_tasks=prior_tasks,
             )
         except plan.PlanRejected:
             return
@@ -550,6 +558,7 @@ async def run_iteration(
                 trace_id=trace_id,
                 revision=True,
                 retrieved_memories=retrieved_memories,
+                prior_tasks=prior_tasks,
             )
         else:
             tasks.transition(
@@ -586,6 +595,7 @@ async def run_iteration(
         ),
         core_memory=core_value.content if core_value else None,
         retrieved_memories=retrieved_memories,
+        prior_tasks=prior_tasks,
         observations=tasks.recent_observations(database, task_id),
         instruction=instruction,
     )
@@ -658,6 +668,8 @@ async def run_iteration(
             trace_id=trace_id,
             llm=llm,
             context_settings=context_settings,
+            retrieved_memories=retrieved_memories,
+            prior_tasks=prior_tasks,
         )
     elif kind == "complete_step":
         if step is None or (decision.get("step_id") and decision["step_id"] != step.step_id):
@@ -706,6 +718,7 @@ async def run_iteration(
                         trace_id=trace_id,
                         revision=True,
                         retrieved_memories=retrieved_memories,
+                        prior_tasks=prior_tasks,
                     )
                 else:
                     tasks.transition(
@@ -748,6 +761,8 @@ async def run_iteration(
             context_settings=context_settings,
             trace_id=trace_id,
             revision=True,
+            retrieved_memories=retrieved_memories,
+            prior_tasks=prior_tasks,
         )
     elif kind == "ask_user":
         tasks.transition(

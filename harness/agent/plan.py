@@ -175,6 +175,7 @@ async def produce(
     trace_id: str,
     revision: bool = False,
     retrieved_memories: list[ContextItem] | None = None,
+    prior_tasks: list[dict[str, object]] | None = None,
 ) -> tasks.Plan:
     """Produce and commit a plan, repairing/replanning once on any rejection."""
     last_rule = "P0_STRUCTURED_OUTPUT"
@@ -193,6 +194,7 @@ async def produce(
             capability_catalog=capability_catalog,
             core_memory=core_value.content if core_value else None,
             retrieved_memories=retrieved_memories,
+            prior_tasks=prior_tasks,
             observations=tasks.recent_observations(database, task_id),
             instruction=(
                 (

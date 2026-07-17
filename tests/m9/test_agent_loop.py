@@ -7,7 +7,7 @@ from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_
 from harness.config import AgentSettings, ContextSettings, MemorySettings
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.fake import FakeLLM
-from harness.store import db, events, memories, tasks
+from harness.store import db, events, memories, sessions, tasks
 from harness.tools.builtin import build_registry
 from harness.tools.gateway import ToolGateway
 
@@ -281,6 +281,13 @@ async def test_agent_planning_retrieves_relevant_semantic_memory(runtime):
     assert memory_messages[0]["role"] == "user"
     assert "profile.date_of_birth: July 16, 1996" in memory_messages[0]["content"]
     assert sum(message["role"] == "system" for message in messages) == 1
+    retrieval_event = events.latest_for_task(database, task.task_id, "memory_retrieval_completed")
+    assert retrieval_event is not None
+    assert retrieval_event.payload == {
+        "admitted_memory_ids": [stored.memory_id],
+        "candidate_memory_ids": [stored.memory_id],
+        "rejected_memory_ids": [],
+    }
 
     await run_iteration(
         database,
@@ -295,6 +302,146 @@ async def test_agent_planning_retrieves_relevant_semantic_memory(runtime):
     schema_name, messages = fake.structured_calls[-1]
     assert schema_name == DECISION_SCHEMA_NAME
     assert any("profile.date_of_birth: July 16, 1996" in message["content"] for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_agent_weather_for_my_area_retrieves_home_city_without_memory_instruction(runtime):
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    stored = memories.write_candidate(
+        database,
+        subject_key="profile.home_city",
+        value="Falls Church, Virginia",
+        memory_type="semantic",
+        source_type="user_statement",
+        confidence="explicit",
+        source_span="I live in Falls Church, Virginia.",
+        source_event_id=None,
+        trace_id="trace_weather",
+        session_id=None,
+    ).memory
+    assert stored is not None
+    memories.write_embedding(
+        database,
+        stored.memory_id,
+        await fake.embed(stored.value),
+        dimension=fake.dimension,
+    )
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Find local weather",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Answered", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    task = tasks.create(
+        database,
+        goal="What is the weather like for my area today?",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_weather",
+        enqueue=False,
+    )
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        memory_settings=MemorySettings(relevance_judge_enabled=False),
+        trace_id="trace_weather",
+    )
+
+    messages = fake.structured_calls[-1][1]
+    assert any(
+        "profile.home_city: Falls Church, Virginia" in message["content"] for message in messages
+    )
+    assert "profile home city location residence" in fake.embed_calls
+
+
+@pytest.mark.asyncio
+async def test_agent_receives_bounded_prior_task_context_from_same_session(runtime):
+    database, _workspace, registry, gateway = runtime
+    session = sessions.create(database)
+    other_session = sessions.create(database)
+    unrelated = tasks.create(
+        database,
+        goal="A task from another session",
+        budgets=AgentSettings().budget_snapshot(),
+        session_id=other_session.session_id,
+        trace_id="trace_unrelated",
+        enqueue=False,
+    )
+    tasks.transition(database, unrelated.task_id, "planning", trace_id="trace_unrelated")
+    tasks.transition(database, unrelated.task_id, "running", trace_id="trace_unrelated")
+    tasks.transition(
+        database,
+        unrelated.task_id,
+        "completed",
+        trace_id="trace_unrelated",
+        result="Must not enter the current session context.",
+    )
+    previous = tasks.create(
+        database,
+        goal="Find today's weather for my area",
+        budgets=AgentSettings().budget_snapshot(),
+        session_id=session.session_id,
+        trace_id="trace_previous",
+        enqueue=False,
+    )
+    tasks.transition(database, previous.task_id, "planning", trace_id="trace_previous")
+    tasks.transition(database, previous.task_id, "running", trace_id="trace_previous")
+    tasks.transition(
+        database,
+        previous.task_id,
+        "failed",
+        trace_id="trace_previous",
+        result="I need your city or zip code.",
+    )
+    current = tasks.create(
+        database,
+        goal="Is that information not in memory?",
+        budgets=AgentSettings().budget_snapshot(),
+        session_id=session.session_id,
+        trace_id="trace_current",
+        enqueue=False,
+    )
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Answer with prior task context",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Answered", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=current.task_id,
+        context_settings=ContextSettings(),
+        trace_id="trace_current",
+    )
+
+    messages = fake.structured_calls[-1][1]
+    prior = [message for message in messages if "[PRIOR TASK CONTEXT]" in message["content"]]
+    assert len(prior) == 1
+    assert "Find today's weather for my area" in prior[0]["content"]
+    assert "I need your city or zip code." in prior[0]["content"]
+    assert "A task from another session" not in prior[0]["content"]
 
 
 @pytest.mark.asyncio

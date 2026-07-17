@@ -35,11 +35,30 @@ function clipped(value, maximum) {
   return typeof value === "string" ? value.slice(0, maximum) : "";
 }
 
+function normalizedUrl(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      return "";
+    }
+    // Search-provider tracking and canonical IDs are not needed by Nous and
+    // can resemble credentials to the high-entropy detector.
+    url.search = "";
+    url.hash = "";
+    return clipped(url.toString(), 2048);
+  } catch {
+    return "";
+  }
+}
+
 function normalizeResults(payload) {
   const results = Array.isArray(payload?.web?.results) ? payload.web.results : [];
   return results.slice(0, MAX_RESULTS).map((result) => ({
     title: clipped(result?.title, 300),
-    url: clipped(result?.url, 2048),
+    url: normalizedUrl(result?.url),
     snippet: clipped(result?.description, 1200),
   }));
 }

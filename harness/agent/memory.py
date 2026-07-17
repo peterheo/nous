@@ -13,6 +13,27 @@ from harness.store.db import Database
 
 DETERMINISTIC_RETRIEVAL_DEADLINE_S = 2.0
 RELEVANCE_JUDGE_DEADLINE_S = 15.0
+_LOCATION_INTENT_TERMS = (
+    "my area",
+    "near me",
+    "nearby",
+    "local weather",
+    "weather",
+    "forecast",
+)
+
+
+def _retrieval_queries(goal: str, prior_tasks: list[dict[str, object]] | None) -> list[str]:
+    queries = [goal]
+    lowercase = goal.lower()
+    if any(term in lowercase for term in _LOCATION_INTENT_TERMS):
+        queries.append("profile home city location residence")
+    queries.extend(
+        str(value["goal"])
+        for value in (prior_tasks or [])[-2:]
+        if isinstance(value.get("goal"), str) and value["goal"]
+    )
+    return list(dict.fromkeys(queries))
 
 
 async def retrieve_for_task(
@@ -24,9 +45,10 @@ async def retrieve_for_task(
     context_settings: ContextSettings,
     query_prefix: str,
     trace_id: str,
+    prior_tasks: list[dict[str, object]] | None = None,
 ) -> list[ContextItem]:
     """Retrieve goal-relevant facts without making memory availability a task failure."""
-    queries = [task.goal]
+    queries = _retrieval_queries(task.goal, prior_tasks)
     try:
         found = await asyncio.wait_for(
             retrieval.search(
@@ -52,6 +74,8 @@ async def retrieve_for_task(
         )
         return []
 
+    candidates = list(found)
+    degraded_reason: str | None = None
     if memory_settings.relevance_judge_enabled and found:
         try:
             found = await asyncio.wait_for(
@@ -71,6 +95,26 @@ async def retrieve_for_task(
                     "scope": "agent",
                 },
             )
+            degraded_reason = "judge_timeout" if isinstance(error, TimeoutError) else "judge_error"
+
+    admitted_ids = [item.memory.memory_id for item in found]
+    admitted = set(admitted_ids)
+    tasks.record_event(
+        database,
+        task.task_id,
+        trace_id=trace_id,
+        event_type="memory_retrieval_completed",
+        payload={
+            "candidate_memory_ids": [item.memory.memory_id for item in candidates],
+            "admitted_memory_ids": admitted_ids,
+            "rejected_memory_ids": [
+                item.memory.memory_id
+                for item in candidates
+                if item.memory.memory_id not in admitted
+            ],
+            **({"degraded_reason": degraded_reason} if degraded_reason else {}),
+        },
+    )
 
     return [
         ContextItem(

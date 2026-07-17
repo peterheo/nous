@@ -58,6 +58,7 @@ def _detail(task, *, actions=None, step_status="active"):
         if task["plan_id"]
         else [],
         "actions": actions or [],
+        "memory_retrieval": None,
         "checkpoint": None,
     }
 
@@ -253,6 +254,8 @@ def test_shell_lists_tasks_and_exits_without_creating_one():
     console = Console(output=output, input_fn=lambda _prompt: next(inputs), color=False)
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/task-session":
+            return _response(request, {"session_id": "sess_shell"})
         assert request.method == "GET" and request.url.path == "/tasks"
         return _response(request, [_task("completed", result="done")])
 
@@ -264,3 +267,38 @@ def test_shell_lists_tasks_and_exits_without_creating_one():
     assert "nous agent" in rendered
     assert "task_deadbeef" in rendered
     assert "Update the release notes" in rendered
+
+
+def test_shell_reuses_generated_session_and_renders_memory_admission():
+    inputs = iter(
+        ["What is the weather for my area?", "Use that result for tomorrow too.", "/quit"]
+    )
+    output = io.StringIO()
+    console = Console(output=output, input_fn=lambda _prompt: next(inputs), color=False)
+    calls: list[tuple[str, str, object]] = []
+    completed = _detail(_task("completed", result="Weather found."), step_status="completed")
+    completed["memory_retrieval"] = {
+        "status": "completed",
+        "candidate_memory_ids": ["mem_home", "mem_other"],
+        "admitted_memory_ids": ["mem_home"],
+        "rejected_memory_ids": ["mem_other"],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        calls.append((request.method, request.url.path, body))
+        if request.url.path == "/task-session":
+            return _response(request, {"session_id": "sess_shell"})
+        if request.method == "POST" and request.url.path == "/task":
+            return _response(request, _task("queued"))
+        return _response(request, completed)
+
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        run_shell(AgentUI(client, console=console, workspace="/workspace"))
+
+    session_calls = [call for call in calls if call[1] == "/task-session"]
+    created = [call for call in calls if call[1] == "/task"]
+    assert len(session_calls) == 1
+    assert len(created) == 2
+    assert all(call[2]["session_id"] == "sess_shell" for call in created)
+    assert "Memory: 1 admitted, 1 rejected" in output.getvalue()

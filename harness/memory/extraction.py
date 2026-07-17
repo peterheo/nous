@@ -117,7 +117,11 @@ def _span_sentence_is_question(content: str, span: str) -> bool:
     start = content.find(span)
     if start < 0:
         return False
-    for character in content[start + len(span) :]:
+    # Search from the beginning of the span so a terminator included in the
+    # verbatim provenance closes that sentence. Starting after the span made
+    # a following question mark classify the preceding statement as a
+    # question ("I live in Falls Church. Where should we go?").
+    for character in content[start:]:
         if character in _SENTENCE_TERMINATORS:
             if character == "?":
                 return True
