@@ -13,10 +13,14 @@ from harness.config import load
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="nous", description="Create and manage agent tasks.")
+    parser = argparse.ArgumentParser(
+        prog="nous",
+        description="Talk to and manage your local Nous agent.",
+        epilog="Run without a command to open the interactive agent.",
+    )
     parser.add_argument("--config", default="config.toml")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI color")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")
     run = commands.add_parser("run", help="create a task and follow it interactively")
     run.add_argument("goal", nargs="?")
     run.add_argument("--session-id")
@@ -52,6 +56,10 @@ def main() -> None:
     cancel = commands.add_parser("cancel")
     cancel.add_argument("task_id")
     args = parser.parse_args()
+    if args.command is None:
+        args.command = "shell"
+        args.poll = 0.5
+        args.session_id = None
     if getattr(args, "poll", 0.5) <= 0:
         parser.error("--poll must be positive")
 

@@ -4,8 +4,9 @@ import io
 import json
 
 import httpx
+import pytest
 
-from harness.cli.agent_ui import AgentUI, Console, run_shell
+from harness.cli.agent_ui import AgentUI, Console, _action_label, run_shell
 
 
 def _task(
@@ -125,7 +126,8 @@ def test_watch_renders_plan_and_handles_exact_overwrite_confirmation_without_con
     assert "Plan" in rendered
     assert "Write RELEASE.md" in rendered
     assert "Overwrite confirmation required" in rendered
-    assert "Task completed" in rendered
+    assert "Nous" in rendered
+    assert "Done · 3 decisions · 1 tool call" in rendered
     assert secret_old not in rendered
     assert secret_new not in rendered
 
@@ -264,9 +266,11 @@ def test_shell_lists_tasks_and_exits_without_creating_one():
         run_shell(ui)
 
     rendered = output.getvalue()
-    assert "nous agent" in rendered
+    assert "nous" in rendered
+    assert "Type a request" in rendered
+    assert "Recent tasks" in rendered
+    assert "✓ Update the release notes" in rendered
     assert "task_deadbeef" in rendered
-    assert "Update the release notes" in rendered
 
 
 def test_shell_reuses_generated_session_and_renders_memory_admission():
@@ -301,4 +305,83 @@ def test_shell_reuses_generated_session_and_renders_memory_admission():
     assert len(session_calls) == 1
     assert len(created) == 2
     assert all(call[2]["session_id"] == "sess_shell" for call in created)
-    assert "Memory: 1 admitted, 1 rejected" in output.getvalue()
+    assert "Memory · 1 relevant fact" in output.getvalue()
+    assert "1 rejected" not in output.getvalue()
+
+
+def test_shell_new_starts_a_fresh_conversation_session():
+    inputs = iter(["First request", "/new", "Second request", "/quit"])
+    output = io.StringIO()
+    console = Console(output=output, input_fn=lambda _prompt: next(inputs), color=False)
+    calls: list[tuple[str, str, object]] = []
+    sessions = iter(["sess_first", "sess_second"])
+    completed = _detail(_task("completed", result="Done."), step_status="completed")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        calls.append((request.method, request.url.path, body))
+        if request.url.path == "/task-session":
+            return _response(request, {"session_id": next(sessions)})
+        if request.method == "POST" and request.url.path == "/task":
+            return _response(request, _task("queued"))
+        return _response(request, completed)
+
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        run_shell(AgentUI(client, console=console, workspace="/workspace"))
+
+    created = [call for call in calls if call[1] == "/task"]
+    assert [call[2]["session_id"] for call in created] == ["sess_first", "sess_second"]
+    assert "New conversation started" in output.getvalue()
+
+
+def test_action_labels_are_human_readable_without_exposing_external_arguments():
+    assert _action_label({"tool_id": "get_current_time", "arguments": {"zone": "UTC"}}) == (
+        "Check current UTC time"
+    )
+    assert (
+        _action_label({"tool_id": "add_duration", "arguments": {"amount": 3, "unit": "minutes"}})
+        == "Add 3 minutes"
+    )
+    assert (
+        _action_label({"tool_id": "add_duration", "arguments": {"amount": 1, "unit": "minutes"}})
+        == "Add 1 minute"
+    )
+    assert (
+        _action_label({"tool_id": "web_search", "arguments": {"query": "private search terms"}})
+        == "Search the web"
+    )
+    assert (
+        _action_label({"tool_id": "create_reminder", "arguments": {"title": "Private title"}})
+        == "Create reminder"
+    )
+
+
+class _TTYBuffer(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_interactive_transient_statuses_do_not_fill_the_conversation_transcript():
+    output = _TTYBuffer()
+    console = Console(output=output, color=False)
+    with httpx.Client(base_url="http://test") as client:
+        ui = AgentUI(client, console=console, workspace="/workspace")
+        ui._render_status(None, _detail(_task("queued")))
+        ui._render_status(None, _detail(_task("planning")))
+        ui._render_status(None, _detail(_task("running")))
+
+    assert output.getvalue() == ""
+
+
+def test_connection_failure_has_actionable_message():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    output = io.StringIO()
+    console = Console(output=output, color=False)
+    with httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:8321"
+    ) as client:
+        ui = AgentUI(client, console=console, workspace="/workspace")
+        with pytest.raises(RuntimeError, match="Cannot reach Nous at http://127.0.0.1:8321"):
+            ui.create("Hello")

@@ -458,6 +458,13 @@ HTTP (bearer rules unchanged): `POST /task` (create), `GET /task/{id}`
 `POST /task/{id}/confirm`, `POST /task/{id}/reply` (answer an `ask_user`),
 `POST /task/{id}/cancel`. `cli/task.py` wraps these. No web UI.
 
+Post-build amendment (2026-07-17): invoking `nous` without a subcommand opens the interactive shell;
+all existing scriptable subcommands remain unchanged. Interactive work states use transient terminal
+output, while plans, safe tool summaries, user gates, results, and failures remain durable transcript
+lines. The shell provides `/new` to start a fresh task session, renders human-readable tool labels,
+keeps exact task IDs available for reattachment, and turns connection failures into actionable local
+service guidance. This remains a dependency-free CLI and does not add a web UI.
+
 ### 6.9 Startup Recovery
 
 On worker startup, before any claiming: for every non-terminal task,

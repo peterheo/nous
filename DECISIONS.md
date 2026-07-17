@@ -1,5 +1,22 @@
 # Decisions
 
+## Bare `nous` is the primary agent interface (2026-07-17)
+
+The interactive shell is now the default command: invoking `nous` with no subcommand opens it, while
+`shell`, `run`, `watch`, and every JSON-oriented control subcommand remain compatible. The previous
+renderer repeated the goal and workspace for every task, persisted queued/planning/running states,
+showed raw tool IDs, exposed admitted/rejected implementation counts, and framed the final response
+as an operational task record. Those details made the durable machinery more prominent than the
+conversation.
+
+The revised interface shows workspace guidance once, keeps task IDs in a compact reattachment line,
+uses transient spinners for active states, human-readable privacy-preserving tool labels, concise
+relevant-memory status, and a natural `Nous` answer followed by one dim completion summary. `/new`
+starts a fresh conversation session without restarting the CLI. Recent-task output is goal-first,
+pluralization is correct, and connection failures explain that the local service must be running.
+Safety disclosures, exact confirmation binding, durable task state, and scriptable JSON behavior are
+unchanged. No UI dependency or web surface was added.
+
 ## Agent retrieval is visible, session-grounded, and location-aware (2026-07-17)
 
 The agent already attempted semantic retrieval on every planning and decision iteration, but a live

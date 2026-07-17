@@ -98,6 +98,10 @@ def _step_glyph(status: str) -> str:
     }.get(status, "○")
 
 
+def _count(value: int, singular: str) -> str:
+    return f"{value} {singular if value == 1 else singular + 's'}"
+
+
 def _action_label(action: dict[str, Any]) -> str:
     tool_id = action.get("tool_id", "tool")
     arguments = action.get("arguments") or {}
@@ -111,7 +115,28 @@ def _action_label(action: dict[str, Any]) -> str:
         content = arguments.get("content", "")
         size = len(content.encode("utf-8")) if isinstance(content, str) else 0
         return f"Write {_truncate(arguments.get('path', '?'))} ({size} bytes)"
-    return f"{tool_id}"
+    if tool_id == "list_directory":
+        return f"List {_truncate(arguments.get('path', '.'))}"
+    if tool_id == "file_info":
+        return f"Inspect {_truncate(arguments.get('path', '?'))}"
+    if tool_id == "get_current_time":
+        zone = arguments.get("zone", "local")
+        return f"Check current {zone} time"
+    if tool_id == "add_duration":
+        amount = arguments.get("amount", "?")
+        unit = str(arguments.get("unit", "units"))
+        if isinstance(amount, int) and abs(amount) == 1 and unit.endswith("s"):
+            unit = unit[:-1]
+        return f"Add {amount} {unit}"
+    if tool_id == "calculate":
+        return "Calculate"
+    if tool_id == "web_search":
+        return "Search the web"
+    if tool_id == "web_fetch":
+        return "Read web page"
+    if tool_id == "create_reminder":
+        return "Create reminder"
+    return str(tool_id).replace("_", " ").capitalize()
 
 
 def _error_detail(response: httpx.Response) -> str:
@@ -150,17 +175,22 @@ class AgentUI:
             return response
         except httpx.HTTPStatusError as error:
             raise RuntimeError(_error_detail(error.response)) from error
+        except httpx.ConnectError as error:
+            endpoint = str(self.client.base_url).rstrip("/")
+            raise RuntimeError(
+                f"Cannot reach Nous at {endpoint}. Check that the local service is running."
+            ) from error
+        except httpx.TimeoutException as error:
+            raise RuntimeError(
+                "Nous did not respond in time. The task can be retried safely."
+            ) from error
         except httpx.HTTPError as error:
             raise RuntimeError(str(error)) from error
 
     def create(self, goal: str, *, session_id: str | None = None) -> str:
         response = self._request("POST", "/task", json={"goal": goal, "session_id": session_id})
         task_id = str(response.json()["task_id"])
-        self.console.line(
-            f"{self.console.palette.bold('Task')} {self.console.palette.cyan(task_id)}"
-        )
-        self.console.line(f"  {_truncate(goal, 100)}")
-        self.console.line(f"  {self.console.palette.dim(str(self.workspace))}")
+        self.console.line(self.console.palette.dim(f"task {task_id}"))
         return task_id
 
     def create_session(self) -> str:
@@ -237,6 +267,13 @@ class AgentUI:
             "waiting_for_user": "Waiting for you",
             "paused": "Paused",
         }
+        if self.console.interactive and status in {
+            "queued",
+            "planning",
+            "running",
+            "waiting_for_tool",
+        }:
+            return
         if status in labels:
             self.console.line(f"{self.console.palette.cyan('●')} {labels[status]}")
 
@@ -246,13 +283,12 @@ class AgentUI:
             return
         if current.get("status") == "degraded":
             reason = current.get("reason", "error")
-            self.console.line(self.console.palette.yellow(f"  Memory degraded: {reason}"))
+            self.console.line(self.console.palette.yellow(f"  Memory unavailable · {reason}"))
             return
         admitted = len(current.get("admitted_memory_ids") or [])
-        rejected = len(current.get("rejected_memory_ids") or [])
-        self.console.line(
-            self.console.palette.dim(f"  Memory: {admitted} admitted, {rejected} rejected")
-        )
+        if admitted:
+            label = _count(admitted, "relevant fact")
+            self.console.line(self.console.palette.dim(f"  Memory · {label}"))
 
     def render(self, detail: dict[str, Any]) -> None:
         previous = self._previous
@@ -384,7 +420,7 @@ class AgentUI:
             return False
 
         question = task.get("result") or "The agent needs more information."
-        self.console.line(self.console.palette.yellow("Question"))
+        self.console.line(self.console.palette.yellow("Nous needs your input"))
         self.console.line(f"  {question}")
         try:
             answer = self.console.prompt("› ").strip()
@@ -404,13 +440,13 @@ class AgentUI:
         status = task["status"]
         self.console.line()
         if status == "completed":
-            self.console.line(self.console.palette.green("✓ Task completed"))
+            self.console.line(self.console.palette.bold("Nous"))
         elif status == "cancelled":
-            self.console.line(self.console.palette.dim("– Task cancelled"))
+            self.console.line(self.console.palette.dim("Cancelled"))
         elif status == "expired":
-            self.console.line(self.console.palette.red("× Task deadline expired"))
+            self.console.line(self.console.palette.red("Deadline expired"))
         else:
-            self.console.line(self.console.palette.red("× Task failed"))
+            self.console.line(self.console.palette.red("Failed"))
         if task.get("result"):
             result = task["result"]
             try:
@@ -418,18 +454,20 @@ class AgentUI:
             except (json.JSONDecodeError, TypeError):
                 parsed = None
             if isinstance(parsed, dict) and parsed.get("reason"):
-                self.console.line(f"  {parsed['reason']}")
+                self.console.line(str(parsed["reason"]))
                 completed = parsed.get("completed_steps") or []
                 if completed:
-                    self.console.line(f"  Completed before stop: {', '.join(completed)}")
+                    self.console.line(f"Completed before stop: {', '.join(completed)}")
             else:
-                self.console.line(f"  {result}")
+                self.console.line(str(result))
         spent = task.get("spent") or {}
+        decisions = int(spent.get("steps", 0))
+        tool_calls = int(spent.get("tool_calls", 0))
         summary = (
-            f"{int(spent.get('steps', 0))} decisions · "
-            f"{int(spent.get('tool_calls', 0))} tool calls · {elapsed:.1f}s"
+            f"{_count(decisions, 'decision')} · {_count(tool_calls, 'tool call')} · {elapsed:.1f}s"
         )
-        self.console.line(f"  {self.console.palette.dim(summary)}")
+        prefix = "✓ Done · " if status == "completed" else f"{task['task_id']} · "
+        self.console.line(self.console.palette.dim(prefix + summary))
 
     def watch(self, task_id: str) -> dict[str, Any] | None:
         self._previous = None
@@ -481,6 +519,7 @@ class AgentUI:
 
 def shell_help(console: Console) -> None:
     console.line("Commands")
+    console.line("  /new                start a fresh conversation")
     console.line("  /tasks              list recent tasks")
     console.line("  /watch TASK_ID      attach to a task")
     console.line("  /cancel TASK_ID     cancel a task")
@@ -494,9 +533,9 @@ def run_shell(
     session_id: str | None = None,
 ) -> None:
     console = ui.console
-    console.line(console.palette.bold("nous agent"))
-    console.line(f"{console.palette.dim(str(ui.workspace))}")
-    console.line(console.palette.dim("Enter a task or /help. Ctrl-D exits."))
+    console.line(f"{console.palette.bold('nous')} {console.palette.dim('· personal agent')}")
+    console.line(console.palette.dim(f"Workspace · {ui.workspace}"))
+    console.line(console.palette.dim("Type a request. /help for commands."))
     shell_session_id = session_id
     while True:
         try:
@@ -511,14 +550,32 @@ def run_shell(
         if goal == "/help":
             shell_help(console)
             continue
+        if goal == "/new":
+            try:
+                shell_session_id = ui.create_session()
+                console.line(console.palette.green("✓ New conversation started"))
+            except RuntimeError as error:
+                console.line(console.palette.red(f"Could not start a new conversation: {error}"))
+            continue
         if goal == "/tasks":
-            tasks_response = ui._request("GET", "/tasks").json()
+            try:
+                tasks_response = ui._request("GET", "/tasks").json()
+            except RuntimeError as error:
+                console.line(console.palette.red(f"Could not list tasks: {error}"))
+                continue
             if not tasks_response:
                 console.line(console.palette.dim("No tasks yet."))
+                continue
+            console.line(console.palette.bold("Recent tasks"))
             for task in reversed(tasks_response[-10:]):
-                console.line(
-                    f"{task['task_id']}  {task['status']:<18} {_truncate(task['goal'], 60)}"
-                )
+                glyph = {
+                    "completed": "✓",
+                    "failed": "×",
+                    "cancelled": "–",
+                    "expired": "×",
+                }.get(task["status"], "●")
+                console.line(f"  {glyph} {_truncate(task['goal'], 72)}")
+                console.line(console.palette.dim(f"    {task['task_id']} · {task['status']}"))
             continue
         command, separator, argument = goal.partition(" ")
         if command == "/watch" and separator and argument.strip():
@@ -529,7 +586,7 @@ def run_shell(
             console.line(console.palette.dim("Cancellation requested."))
             continue
         if goal.startswith("/"):
-            console.line(console.palette.yellow("Unknown command. Use /help."))
+            console.line(console.palette.yellow("Unknown command. /help lists commands."))
             continue
         try:
             if shell_session_id is None:

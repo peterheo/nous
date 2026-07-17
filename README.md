@@ -81,15 +81,18 @@ currently enables them for the live Phase 3→4 measurement window; otherwise se
 `agent.enabled = true`, restart the service, and open the interactive agent shell:
 
 ```bash
-nous shell
+nous
 ```
 
-The shell accepts natural-language tasks one after another and renders plan progress, memory
-admission or degradation, tool calls, questions, overwrite approvals, and final results as they
-happen. One task session is created lazily and reused for the life of the shell, giving referential
-follow-ups bounded access to prior terminal tasks. Slash commands provide durable task control:
+`nous shell` remains an explicit alias. The shell accepts natural-language tasks one after another
+and renders a conversational result alongside concise plan progress, relevant-memory use, readable
+tool activity, questions, and approval gates. Transient work states animate in place instead of
+filling the transcript. One task session is created lazily and reused for the life of the shell,
+giving referential follow-ups bounded access to prior terminal tasks. Slash commands provide durable
+task control:
 
 ```text
+/new
 /tasks
 /watch task_1234abcd
 /cancel task_1234abcd

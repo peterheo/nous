@@ -1,5 +1,16 @@
 # Progress
 
+## Post-Phase 4 — Agent CLI streamlined (2026-07-17)
+
+Made the interactive agent the primary interface: bare `nous` now opens the same durable shell that
+remains available as `nous shell`. Existing single-run, watch, and JSON control commands are
+unchanged. The shell has a concise one-time header, compact task IDs, transient active states,
+goal-first recent-task history, a `/new` conversation reset, human-readable tool activity, quieter
+memory status, natural answer-first terminal output, correct singular/plural summaries, and
+actionable connection and timeout errors. Approval disclosures and file-content privacy remain
+unchanged. Eleven focused CLI/renderer tests pass; full-suite results are recorded in the matching
+verification history.
+
 ## Post-Phase 4 — Agent memory retrieval repaired and made visible (2026-07-17)
 
 Fixed the live failure where the agent did not use retrievable memory unless prompted explicitly.
