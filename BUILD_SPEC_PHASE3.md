@@ -474,7 +474,9 @@ completion instruction define it as the exact answer shown to the user, includin
 deliverable. Past-tense meta-completions such as “Provided advice and prepared a draft” are invalid
 because they describe a decision instead of containing the advice or draft; they receive the normal
 single structured-output repair attempt. Only the validated `result` string is persisted as the
-terminal task result.
+terminal task result. The deterministic prefix check applies only when the trimmed result is at most
+300 characters: short retrospective status lines are the targeted failure, while longer substantive
+answers may legitimately open with the same participles.
 
 ### 6.9 Startup Recovery
 

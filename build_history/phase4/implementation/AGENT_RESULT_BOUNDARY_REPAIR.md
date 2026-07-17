@@ -24,6 +24,9 @@ missing content to recover and correctly rendered the inadequate persisted value
   user-facing result explicitly.
 - Added a deterministic meta-completion check for common retrospective prefixes. Rejection uses the
   existing single structured-output repair path and does not add another model call budget class.
+- Limited that prefix check to trimmed results of at most 300 characters. This keeps the guard on
+  concise retrospective status lines without rejecting longer prose whose opening word happens to
+  match the heuristic.
 - Persisted only `decision["result"]` during the terminal transition.
 - Migrated scripted agent scenarios from `summary` to `result` and made read tests return their
   actual observed content rather than an execution-status sentence.

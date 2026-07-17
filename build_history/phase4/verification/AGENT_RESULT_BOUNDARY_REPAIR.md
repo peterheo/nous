@@ -3,7 +3,9 @@
 - **Verified:** 2026-07-17
 - **Trigger:** live task `task_3742b07b`
 - **Focused result-boundary regression:** passed
-- **Full offline Python suite:** 224 passed, 2 live tests deselected
+- **Original full offline Python suite:** 224 passed, 2 live tests deselected
+- **Post-M16 length-gate regression:** 8 passed
+- **Post-M16 full offline Python suite:** 232 passed, 2 live tests deselected
 - **Ruff lint and format:** 99 files clean
 - **Live replay:** `task_1358c532` completed with a substantive answer in 2 decisions
 - **Verdict:** internal decisions no longer substitute for the user-facing result
@@ -14,6 +16,8 @@
 |---|---|
 | Exact failure reproduced | regression first returns the observed “Provided strategic advice…” form |
 | Internal summary refused | validator emits `finish_result_meta_summary` |
+| Length boundary pinned | flagged 300-character results are rejected; 301-character results pass |
+| Legitimate prose retained | long answers beginning “Created,” “Listed,” and “Completed” pass |
 | Bounded repair | existing second structured-output attempt supplies the concrete answer |
 | Requested deliverables retained | persisted result contains both strategic advice and the actual draft reply |
 | Decision isolation | terminal transition reads only `decision["result"]` |

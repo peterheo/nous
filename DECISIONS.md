@@ -29,6 +29,12 @@ A bounded deterministic check rejects common past-tense meta-completions (“pro
 actual advice, draft, facts, or other deliverable. The validated result alone is written to
 `tasks.result`; decision wrappers and completion claims remain internal.
 
+Post-M16 repair narrows that heuristic to trimmed results of at most 300 characters. The observed
+failure mode is a short retrospective status line; applying the opening-word pattern to longer
+answers also rejected legitimate prose such as “Created in 1889…” or “Listed below…”. The inclusive
+300-character boundary retains the original repair for concise meta-completions while allowing
+substantive answers whose first word is incidentally one of the guarded participles.
+
 Live replay `task_1358c532` used the same Blend request and completed without a repair retry. Its
 persisted result contains the actual recommended response, a sendable email draft, continued-search
 advice, preparation guidance, and follow-up timing. It completed in two decisions with no tool calls.

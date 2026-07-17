@@ -24,6 +24,7 @@ _META_FINISH_RESULT = re.compile(
     r"listed|summarized|answered|gave)\b|^(?:the task|this task|the request)\s+(?:was|has been)\b",
     re.IGNORECASE,
 )
+_META_FINISH_RESULT_MAX_CHARS = 300
 
 PLAN_SCHEMA_NAME = "agent_plan"
 PLAN_SCHEMA: dict[str, Any] = {
@@ -169,7 +170,7 @@ def validate_decision_document(value: object) -> dict[str, Any]:
         if not isinstance(result, str) or not result.strip():
             raise SchemaValueError("finish_result")
         result = result.strip()
-        if _META_FINISH_RESULT.search(result):
+        if len(result) <= _META_FINISH_RESULT_MAX_CHARS and _META_FINISH_RESULT.search(result):
             raise SchemaValueError("finish_result_meta_summary")
         value = {**value, "result": result}
     elif "result" in value:

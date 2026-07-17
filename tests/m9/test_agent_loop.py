@@ -754,6 +754,51 @@ def test_finish_rejects_legacy_non_result_payloads(legacy):
         validate_decision_document(legacy)
 
 
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "Created in 1889, the Eiffel Tower was built as the entrance to the World's Fair.",
+        "Listed below are the three options: first, wait; second, follow up; third, move on.",
+        "Completed applications should include a résumé, cover letter, and two references.",
+    ],
+)
+def test_long_substantive_finish_result_may_open_with_flagged_participle(opening):
+    substantive = opening + " " + ("This is substantive supporting detail. " * 10)
+
+    validated = validate_decision_document({"decision": "finish", "result": substantive})
+
+    assert len(substantive) > 300
+    assert validated["result"] == substantive.strip()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "Provided strategic advice and prepared a draft email.",
+        "I have prepared the requested draft and recommendations.",
+        "Nous completed the analysis and listed the available options.",
+    ],
+)
+def test_short_retrospective_finish_result_remains_rejected(result):
+    with pytest.raises(SchemaValueError, match="finish_result_meta_summary"):
+        validate_decision_document({"decision": "finish", "result": result})
+
+
+def test_meta_finish_result_length_gate_is_inclusive_at_300_characters():
+    result = "Provided " + ("x" * 291)
+
+    with pytest.raises(SchemaValueError, match="finish_result_meta_summary"):
+        validate_decision_document({"decision": "finish", "result": result})
+
+
+def test_meta_finish_result_length_gate_allows_301_characters():
+    result = "Provided " + ("x" * 292)
+
+    validated = validate_decision_document({"decision": "finish", "result": result})
+
+    assert validated["result"] == result
+
+
 @pytest.mark.asyncio
 async def test_finish_repairs_meta_summary_and_persists_only_user_facing_result(runtime):
     database, _workspace, registry, gateway = runtime

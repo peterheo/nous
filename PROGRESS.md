@@ -1,5 +1,12 @@
 # Progress
 
+## Post-Phase 4 repair plan — Finish-result heuristic narrowed (2026-07-17)
+
+Limited the deterministic past-tense meta-completion check to trimmed results of 300 characters or
+fewer. Short retrospective lines still receive the existing one-retry repair, while longer,
+substantive answers can begin naturally with words such as “Created,” “Listed,” or “Completed.”
+Regression coverage pins both sides of the inclusive length boundary and representative prose.
+
 ## Post-Phase 4 repair plan — Central risk ledger established (2026-07-17)
 
 Added `RISKS.md` with evidence-linked, phase-gated revisit conditions for the five accepted risks
