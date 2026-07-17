@@ -25,6 +25,15 @@ durations beyond 365 days, returning its result at the observational path `outpu
 The complete offline suite now passes 205 tests with two live tests deselected; all 98 Python files
 pass Ruff lint and format.
 
+The live reminder path is now complete. After safe retries identified an offline Tailscale node, an
+empty macOS Keychain value caused by the documented bare `security -w` invocation, and a stale
+Vikunja project ID, deployment was corrected to use an explicitly prompted Keychain value and the
+actual `Nous Reminders` project ID 2. Final task `task_784eb0d0` completed `get_current_time`,
+`add_duration`, confirmation-bound `create_reminder`, and idempotency reconciliation. Vikunja
+created reminder ID 15 for `2026-07-17T17:31:05.425558Z` (HTTP 201 create, HTTP 200 verify); Nous
+completed in seven decisions and three tool calls. The failed/past-due attempts did not produce a
+verified provider effect.
+
 ## Phase 4 Vikunja reminder adapter implemented (2026-07-16)
 
 Implemented the concrete `create_reminder` provider in the independent `nous-reminders` submodule.

@@ -1,6 +1,6 @@
 # Phase 4 Reminder Plan and Completion Repair
 
-- **Verified:** 2026-07-16
+- **Verified:** 2026-07-17
 - **Triggers:** live tasks `task_371c28a9`, `task_cbc37665`, and `task_25f41196`
 - **Failures:** `P3_SIDE_EFFECT_VERIFIABILITY`, `max_steps`, then `max_consecutive_failures`
 - **Effect:** none of the tasks made an external call, disclosure, or provider mutation
@@ -46,5 +46,22 @@ derive a verifiable relative reminder timestamp.
 A new read-only `add_duration` tool accepts a timezone-aware RFC3339/ISO 8601 timestamp plus a signed
 whole-number amount in seconds, minutes, hours, or days; it rejects naive/invalid timestamps and
 durations beyond 365 days, and returns the result at `output.iso8601`. Its contract explicitly sends
-date/time arithmetic away from the numeric calculator. The live end-to-end provider call remains to
-be repeated after server restart.
+date/time arithmetic away from the numeric calculator.
+
+The remaining live retries validated the safety boundaries and exposed deployment state rather than
+code failures. `task_35629a9d` reached confirmation, then entered ambiguity reconciliation while
+`peter-sys` was offline on Tailscale; it was cancelled after its reminder time passed.
+`task_1009bbac` reached the adapter but received 401 from both creation and reconciliation. The
+documented bare macOS `security ... -w` command had stored an empty password, so both deployment
+READMEs now use a hidden zsh variable and pass its value explicitly to `-w`.
+`task_eac39444` authenticated successfully and durably registered its idempotency key, but the
+adapter returned `processing`: its configured Vikunja project ID was 1 while the actual
+`Nous Reminders` project was ID 2. The deployment example now requires the actual numeric project
+ID instead of assuming 1. All three past-due tasks were stopped without a verified provider effect.
+
+After synchronizing the bearer token and setting project ID 2, authenticated reconciliation returned
+the expected `404 not_found` for an unknown key. Final task `task_784eb0d0` completed end to end:
+`get_current_time`, `add_duration`, and one confirmed `create_reminder` call produced Vikunja
+reminder ID 15 for `2026-07-17T17:31:05.425558Z`. Creation returned HTTP 201, immediate
+idempotency reconciliation returned HTTP 200, and Nous completed in seven decisions with three tool
+calls. This closes the live adapter integration check.

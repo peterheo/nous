@@ -152,11 +152,18 @@ Bearer token. The provider or a local adapter at the allowed host must implement
 Create the items under `<credentials.keychain_service_prefix>/<tool_id>` (the default prefix is
 `nous-harness`):
 
-```bash
+```zsh
+read -r -s "TOKEN?Web-search bearer token: "
+printf '\n'
 /usr/bin/security add-generic-password -U -a "$USER" \
-  -s "nous-harness/web_search" -w
+  -s "nous-harness/web_search" -w "$TOKEN"
+unset TOKEN
+
+read -r -s "TOKEN?Reminder-adapter bearer token: "
+printf '\n'
 /usr/bin/security add-generic-password -U -a "$USER" \
-  -s "nous-harness/create_reminder" -w
+  -s "nous-harness/create_reminder" -w "$TOKEN"
+unset TOKEN
 ```
 
 Credential values never enter prompts, events, observations, receipts, memory, or logs. Every
