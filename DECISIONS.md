@@ -1,5 +1,18 @@
 # Decisions
 
+## The reminder anomaly retires on a payload-shape reproduction, not a browser one (2026-07-18)
+
+Part C.5 of the post-M16 repair plan called for "one controlled UI/restart reproduction" of the
+pilot's UI-created-reminder miss. The original anomalous task was deleted during pilot cleanup, and
+a literal browser reproduction requires the human user's Vikunja password, which the assistant does
+not hold. The reproduction therefore used the API carrying the exact payload shape only the UI
+produces — a `relative_to: "due_date"` reminder — under the pilot's restart-two-minutes-before-due
+protocol, with delivery judged from Vikunja's own `notifications` table rather than inbox
+observation. It fired on schedule, so the anomaly is retired with the transport caveat recorded in
+the verification doc and `RISKS.md`; any future UI-created miss reopens the row with its
+`task_reminders` artifact preserved before cleanup. Deviation scope: evidence protocol only; no
+code or spec change.
+
 ## One dirty search result costs the item, not the tool (2026-07-18)
 
 The folded-entropy repair survived one live task and failed the next: `task_965f661c`'s

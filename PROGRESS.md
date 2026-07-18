@@ -1,5 +1,22 @@
 # Progress
 
+## Post-Phase 4 repair plan — Part C reminder delivery durability closed (2026-07-18)
+
+Completed the last part of the post-M16 repair plan. The adapter (submodule `efaf471`) already
+implemented the due-time ledger migration, the once-per-minute heartbeat-coverage auditor, the
+bearer-protected audit endpoint with `check.sh` alerting, and marker-idempotent `MISSED:` re-fire;
+this session supplied the live proof. A fully observed downtime run on the production host created a
+reminder through the adapter, held Vikunja down across its due minute, captured the suspected audit
+row at due+grace and the non-zero `check.sh` alert while still down, then observed exactly one
+recovery task and its delivered notification after restart. An unrecorded 2026-07-17 downtime run
+was reconstructed from the coverage, audit, and notifications tables, adding live evidence of the
+covered-minute-untouched arm. The restore drill ran for real (integrity ok, 10/10 rows), and the
+pilot's UI-created-reminder anomaly was retired by a controlled non-reproduction: a
+relative-to-due-date reminder fired on schedule across a restart two minutes before due. Both open
+`RISKS.md` rows are resolved (mitigated / retired); the 19-test adapter suite passes and no adapter
+code changed, so the submodule pin is unchanged. Records in
+`build_history/phase4/{implementation,verification}/REMINDER_DELIVERY_DURABILITY.md`.
+
 ## Post-Phase 4 — Finish refusals made actionable (2026-07-17)
 
 Complementing the committed post-tool completion repair: when finish is refused because steps
