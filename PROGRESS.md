@@ -1,5 +1,40 @@
 # Progress
 
+## M17 — Phase 5 governance recorded: general MCP client specified, nothing built (2026-07-18)
+
+Wrote the complete governance set for Phase 5, the operator-directed adoption of a general MCP
+client (runtime server management, HTTP and stdio transports, dynamic tool discovery), before any
+implementation. `BUILD_SPEC_PHASE5.md` is the new normative spec: its §0.2 exhaustively names the
+four stop-line amendments (hot-reload relaxed only for a separate operator-mutated MCP host
+partition; the §6.3 restart requirement relaxed for that partition while the context-sourced-
+authority prohibition is retained verbatim; arbitrary-code-execution narrowed to operator-configured
+argv-exec stdio spawns; the §6.5 closed set moving from tools to servers), and its §9 adds Phase 5's
+own stop lines (no model-initiated management, no annotation-based policy relaxation, no
+fire-and-forget MCP registrations, no server→client capabilities). Three DECISIONS.md entries record
+the governance rewrite and the declined narrower alternative, the first-ever dependency allowlist
+amendment (`mcp` SDK, importable only under `harness/mcp/`), and the receipt-class rule
+(transactional-with-ambiguity-routing default, key-verifiable by operator override, ID-based verify
+documented but deferred). Four RISKS.md rows accept the residuals pre-build: description poisoning,
+behavioral drift behind unchanged schemas, unsandboxed stdio processes, and the runtime-mutable host
+partition. CLAUDE.md gains the authority-order slot, M17→M21 workflow, and amended hard rules. No
+source file changed; the phase lands dormant by spec and M18 is gated on PHASE4_GATES.md remaining
+green.
+
+## Phone push private-network delivery repaired (2026-07-18)
+
+Repaired the live Vikunja-to-ntfy failure introduced by Vikunja v2.3.0's default outbound SSRF
+guard: the `task.reminder.fired` event was generated, but Vikunja rejected the adapter's
+`172.18.0.3` Compose address before the request could reach the durable push ledger. The reminder
+deployment now explicitly enables non-routable outbound destinations for this single-user Compose
+network, with the security tradeoff documented. `check.sh` also counts Vikunja's own poisoned
+webhook-delivery log markers without printing payloads, closing the pre-ingress monitoring gap that
+previously returned a false clean result. Regression coverage exercises the Compose invariant,
+clean check, failing check, and payload suppression; all 48 submodule tests pass with Ruff and
+Compose validation clean. Live verification recreated Vikunja with the setting present, proved the
+old failure was detected before recreation, then delivered task 29 through Vikunja → signed webhook
+→ adapter ledger → ntfy at `2026-07-18T20:34:00Z` with zero retries; the final operational check is
+clean.
+
 ## Phone push relay for reminders (2026-07-18)
 
 Reminders now push to the user's iPhone. The change is entirely provider-side in the

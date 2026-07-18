@@ -6,7 +6,10 @@ SQLite database, one llama.cpp-served model. Phases 1–4 Part I are built and
 verified (M1–M16), including the bounded agent loop, reversible local writes,
 and deny-by-default external actions. Phase 4 Part II remains governed by
 `BUILD_SPEC_PHASE4.md` §7 and MUST NOT be implemented without its metric
-trigger, attribution test, and recorded spec amendment.
+trigger, attribution test, and recorded spec amendment. Phase 5 (general MCP
+client) is specified and governance-recorded (M17, 2026-07-18) but NOT yet
+implemented; `BUILD_SPEC_PHASE5.md` governs it, including the four stop-line
+amendments its §0.2 names exhaustively.
 
 ## Authority order
 1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
@@ -15,8 +18,11 @@ trigger, attribution test, and recorded spec amendment.
 3. `BUILD_SPEC_PHASE4.md` — normative for Phase 4 work only; double-gated:
    its §0 entry gate governs Part I, and each Part II item additionally
    requires its §7 metric trigger recorded before any code.
-4. `cognitive_agent_harness_design_v5.md` — rationale and background only.
-5. This file — working conventions.
+4. `BUILD_SPEC_PHASE5.md` — normative for MCP scope only; where it and
+   prior text differ on MCP scope, it wins, but only through the stop-line
+   amendments named in its §0.2. Its §0 entry gate governs M18+.
+5. `cognitive_agent_harness_design_v5.md` — rationale and background only.
+6. This file — working conventions.
 
 ## Workflow
 - Follow BUILD_SPEC milestones M1→M7 and BUILD_SPEC_PHASE3 milestones
@@ -24,6 +30,8 @@ trigger, attribution test, and recorded spec amendment.
   when its acceptance tests pass. Phase 4 Part I starts at M13 only after
   the BUILD_SPEC_PHASE4 §0 entry gate and revision checkpoint both pass;
   M13–M16 are now complete. Part II has no generally buildable milestone.
+  Phase 5 proceeds M17→M21 strictly in order per BUILD_SPEC_PHASE5; M17
+  (governance) is complete, M18 MUST NOT start before its §0 entry gate.
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.
@@ -40,7 +48,9 @@ trigger, attribution test, and recorded spec amendment.
 
 ## Hard rules
 - Dependency allowlist: fastapi uvicorn httpx pydantic sqlite-vec pytest
-  pytest-asyncio ruff. Nothing else without a DECISIONS.md entry.
+  pytest-asyncio ruff, plus `mcp` for Phase 5 only (DECISIONS 2026-07-18;
+  importable only under `harness/mcp/`). Nothing else without a
+  DECISIONS.md entry.
 - All SQLite access goes through `harness/store/`. No raw SQL elsewhere.
 - The three transaction contracts in BUILD_SPEC §5.1 (turn commit,
   supersession, deletion) are inviolable — never split them.
@@ -48,11 +58,13 @@ trigger, attribution test, and recorded spec amendment.
   record only the pattern name.
 - Structured LLM output only via `response_format json_schema`; never parse
   JSON out of free text.
-- Respect the stop lines in BUILD_SPEC §9, BUILD_SPEC_PHASE3 §9, and
-  BUILD_SPEC_PHASE4 §9. Do not build ahead of the spec; Phase 3 items stay
-  forbidden until its entry gate passes, Phase 4 Part I proceeds only in
-  M13→M16 order, and Phase 4 Part II items stay forbidden until their metric
-  triggers are recorded per its §7.1 protocol.
+- Respect the stop lines in BUILD_SPEC §9, BUILD_SPEC_PHASE3 §9,
+  BUILD_SPEC_PHASE4 §9, and BUILD_SPEC_PHASE5 §9. Do not build ahead of the
+  spec; Phase 3 items stay forbidden until its entry gate passes, Phase 4
+  Part I proceeds only in M13→M16 order, Phase 4 Part II items stay
+  forbidden until their metric triggers are recorded per its §7.1 protocol,
+  and Phase 5 amends prior stop lines only as its §0.2 names — every bullet
+  not named there remains in force.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 

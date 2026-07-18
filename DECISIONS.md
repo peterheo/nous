@@ -1,5 +1,60 @@
 # Decisions
 
+## Phase 5 adopts a general MCP client, rewriting four named stop lines (2026-07-18)
+
+The operator directed adoption of a general Model Context Protocol client — runtime server
+management, HTTP and stdio transports, dynamic tool discovery — so that future integrations attach
+as existing MCP servers instead of bespoke provider services (the reminder path cost a 1,375-line
+adapter service; the search path a Cloudflare Worker). This is an authority decision by the spec's
+author, made after the stop-line rationale (prompt-injection containment, config-plus-restart
+checkability, the closed tool list) was explicitly reviewed, and after a narrower alternative — a
+statically-pinned MCP provider transport with per-tool config and setup-time schema pinning — was
+presented as the recommended spec-compatible shape and declined in favor of extensibility. It is
+recorded as what it is: a deliberate governance rewrite, not a §7 activation and not evidence that
+the measured-sophistication discipline is abandoned (Phase 4 §7 survives untouched).
+
+`BUILD_SPEC_PHASE5.md` is now the normative spec for this scope. Its §0.2 names the four amended
+bullets exhaustively — the hot-reload prohibition (relaxed only for a separate MCP server-host
+partition mutated solely by the authenticated operator surface), the §6.3 config-plus-restart
+sentence (the context-sourced-authority prohibition is retained verbatim; only the restart
+requirement is relaxed, only for the partition), the arbitrary-code-execution bullet (narrowed to
+operator-configured stdio server spawns, argv-exec, no shell), and the §6.5 closed tool list (the
+closed set moves from tools to servers; attaching a server with a recorded purpose is the
+ratification act). Everything else survives: the model has no path to the management surface,
+discovered tools default to external/always-confirm/transactional, disclosures still come from
+registry and durable dispatch records, credentials stay in the gateway's scope, payment and
+account actions stay forbidden, and the phase lands dormant (`[mcp].enabled = false`, zero server
+rows). Accepted residual risks carry four new `RISKS.md` rows (description poisoning, behavioral
+drift, unsandboxed stdio processes, runtime-mutable host partition).
+
+## Dependency allowlist amendment: the official `mcp` SDK, importable only under harness/mcp/ (2026-07-18)
+
+Phase 5 adds the `mcp` package (the protocol maintainers' Python SDK) to the BUILD_SPEC §2
+allowlist — the first amendment since the list was written. Justification: the general client needs
+stdio framing, Streamable HTTP with SSE event parsing, session lifecycle, and `tools/list_changed`
+notifications; hand-rolling that is roughly a thousand lines of protocol plumbing whose
+compatibility burden (protocol-version churn, server quirks) would be permanently ours, against a
+single maintained dependency. The narrower static-transport design had avoided the SDK by speaking
+bare JSON-RPC over `httpx`; the general client's scope is what changes the calculus. Containment
+mirrors the credentials module: `mcp` is importable only under `harness/mcp/`, enforced by an
+import-scan test from M18 on, so the SDK's other machinery (OAuth flows, sampling, client-side
+server spawning helpers beyond what §6.4 specifies) cannot leak into the harness at large.
+
+## MCP receipt classes: transactional-with-ambiguity-routing by default, key-verifiable by override, ID-verify deferred (2026-07-18)
+
+MCP has no receipt or verification concept, so discovered tools default to `transactional` with one
+added routing rule (PHASE5 §6.5): an external MCP action interrupted ambiguously — in flight or at
+recovery — routes to the user via `external_ambiguity_routed` and never auto-retries, because a
+call with no verify path cannot prove "did not happen". The transactional label therefore inherits
+fire-and-forget crash semantics rather than Phase 3's local fail-and-retry default, which would
+risk duplicate external effects (the exact catastrophe Phase 4 §0.1 item 4 repaired). `verifiable`
+is an operator override only, requiring a same-server verify tool addressed by idempotency key —
+the `create_reminder` reconciliation shape. Deferred with its requirements documented in §6.5:
+verification by server-returned ID, which needs the returned ID persisted into the action receipt,
+a verify binding addressed by receipt path, and reconciliation-by-id in the recovery router;
+activation is a DECISIONS entry naming the first server that needs it plus a §6.5 amendment, not a
+new phase. `fire_and_forget` MCP registrations are stop-lined outright.
+
 ## Phone push rides the provider side via hosted ntfy.sh, not a harness tool (2026-07-18)
 
 Push notifications for reminders are delivered by the `nous-reminders` submodule (Vikunja webhook →
