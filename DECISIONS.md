@@ -1,5 +1,19 @@
 # Decisions
 
+## Phone push rides the provider side via hosted ntfy.sh, not a harness tool (2026-07-18)
+
+Push notifications for reminders are delivered by the `nous-reminders` submodule (Vikunja webhook →
+adapter relay → ntfy), not by a new harness send tool. A harness-side push channel would need §6.5
+ratification and would collide with the Phase 4 §9 stop lines (no autonomous egress outside a task
+action, no self-scheduling to fire at reminder time); the provider side already owns delivery and
+its README named a push relay as the planned next stage. Hosted ntfy.sh was chosen over self-hosted
+ntfy because the user is on iOS, where instant delivery requires ntfy.sh's APNs relay regardless —
+self-hosting would add a container and a tailnet dependency without removing the third party.
+Consequences accepted: reminder titles transit ntfy.sh (mitigable with `NTFY_PRIVATE_MODE`, which
+sends a generic message), and the topic name is the only ntfy authorization, so it lives in the
+gitignored `.env` and must be treated as a secret. Only `task.reminder.fired` is registered;
+`task.overdue` would double-notify because adapter tasks set `due_date` equal to the reminder time.
+
 ## The reminder anomaly retires on a payload-shape reproduction, not a browser one (2026-07-18)
 
 Part C.5 of the post-M16 repair plan called for "one controlled UI/restart reproduction" of the

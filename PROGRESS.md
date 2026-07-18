@@ -1,5 +1,24 @@
 # Progress
 
+## Phone push relay for reminders (2026-07-18)
+
+Reminders now push to the user's iPhone. The change is entirely provider-side in the
+`deploy/nous-reminders` submodule (now pinned at `a9cadab`); the harness, its specs, and the
+ratified tool list are untouched, and no Phase 4 Part II item is activated. Vikunja's
+`task.reminder.fired` user webhook posts to a new `/webhooks/vikunja` route on the adapter,
+authenticated by HMAC-SHA256 over the raw body (hex or base64 signature) rather than the bearer
+token, with requests carrying `X-Forwarded-*` headers rejected so the route is unreachable through
+the Tailscale proxy (verified live: 404 via `peter-sys.tail8078de.ts.net`, 401 on a bad signature
+locally). Events land in a durable `push_ledger` keyed by `(event, task, fired minute)` before the
+webhook is acknowledged — Vikunja sends webhooks once with no retry — and a background worker
+delivers the title to a secret ntfy.sh topic with capped exponential backoff (~4 hours before a row
+is marked failed). `MISSED:` recovery tasks carry reminders, so they push through the same path.
+The audit endpoint and `check.sh` now report pending/stuck/failed push counts and alert on the
+latter two. 26 new stdlib unittest cases (45 total, all passing). Smoke-verified end to end on the
+production host: signed fake webhook → queued → sent → message observed on the ntfy.sh topic.
+Remaining human steps: register the webhook in Vikunja (requires the user's password; command in
+the submodule README) and subscribe the iOS ntfy app to the topic in `.env`.
+
 ## Post-Phase 4 repair plan — Part C reminder delivery durability closed (2026-07-18)
 
 Completed the last part of the post-M16 repair plan. The adapter (submodule `efaf471`) already
