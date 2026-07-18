@@ -9,6 +9,7 @@ import sys
 import httpx
 
 from harness.cli.agent_ui import AgentUI, Console, run_shell
+from harness.cli.history import PromptHistory, default_history_file
 from harness.config import load
 
 
@@ -75,7 +76,10 @@ def main() -> None:
         timeout=settings.llm.timeout_s,
     ) as client:
         if args.command in {"run", "watch", "shell"}:
-            console = Console(color=False if args.no_color else None)
+            console = Console(
+                color=False if args.no_color else None,
+                history=PromptHistory(default_history_file()),
+            )
             ui = AgentUI(
                 client,
                 console=console,

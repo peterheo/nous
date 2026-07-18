@@ -17,6 +17,8 @@ from typing import Any, TextIO
 
 import httpx
 
+from harness.cli.history import PromptHistory, readline_safe_prompt
+
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 _SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 _ANSI = re.compile(r"\033\[[0-9;]*m")
@@ -59,6 +61,7 @@ class Console:
         output: TextIO = sys.stdout,
         input_fn: Callable[[str], str] = input,
         color: bool | None = None,
+        history: PromptHistory | None = None,
     ) -> None:
         self.output = output
         self.input_fn = input_fn
@@ -67,6 +70,16 @@ class Console:
         self.interactive = interactive
         self._transient = False
         self._spinner_index = 0
+        self.history = history if history is not None and history.available else None
+        # Prompts pass through readline only when builtin input() reads a tty;
+        # only then do ANSI runs need the \001/\002 measurement guards.
+        self._readline_prompts = (
+            self.history is not None
+            and input_fn is input
+            and bool(getattr(sys.stdin, "isatty", lambda: False)())
+        )
+        if self.history is not None:
+            self.history.load()
 
     @property
     def columns(self) -> int:
@@ -104,9 +117,15 @@ class Console:
         self.output.flush()
         self._transient = True
 
-    def prompt(self, prompt: str) -> str:
+    def prompt(self, prompt: str, *, record: bool = True) -> str:
         self.clear_transient()
-        return self.input_fn(prompt)
+        if self._readline_prompts:
+            prompt = readline_safe_prompt(prompt)
+        before = self.history.length() if self.history is not None else 0
+        value = self.input_fn(prompt)
+        if self.history is not None:
+            self.history.reconcile(before, value, record=record)
+        return value
 
 
 def _truncate(value: object, width: int = 64) -> str:
@@ -462,7 +481,7 @@ class AgentUI:
         console = self.console
         console.line(console.palette.dim("  y approve · n not now · c cancel task"))
         try:
-            answer = console.prompt(f"{console.palette.cyan('❯')} ").strip().lower()
+            answer = console.prompt(f"{console.palette.cyan('❯')} ", record=False).strip().lower()
         except EOFError:
             console.line(console.palette.dim(f"Detached; task remains waiting ({task_id})"))
             return False
@@ -630,7 +649,8 @@ class AgentUI:
             try:
                 answer = (
                     self.console.prompt(
-                        f"Task {task_id} is durable and keeps running. [d]etach / [c]ancel: "
+                        f"Task {task_id} is durable and keeps running. [d]etach / [c]ancel: ",
+                        record=False,
                     )
                     .strip()
                     .lower()

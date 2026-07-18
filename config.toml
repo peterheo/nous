@@ -76,3 +76,7 @@ reminder_host = "peter-sys.tail8078de.ts.net"
 
 [credentials]
 keychain_service_prefix = "nous-harness"
+# peter-sys is Linux: no macOS keychain, so credentials come from root-only
+# files mounted read-only into the container (see docker-compose.yml).
+source = "file"
+file_root = "/secrets"

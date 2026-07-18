@@ -12,7 +12,12 @@ from harness.config import CredentialSettings, EgressSettings
 from harness.memory import secrets
 from harness.store import events, tasks
 from harness.store.db import Database, transaction
-from harness.tools.credentials import CredentialUnavailable, KeychainCredentials
+from harness.tools.credentials import (
+    CredentialUnavailable,
+    FileCredentials,
+    KeychainCredentials,
+    build_credentials,
+)
 from harness.tools.egress import EgressDenied, EgressExecutor
 from harness.tools.external import ExternalRequest
 from harness.tools.registry import ArgumentsInvalidError, ToolRegistry, ToolSpec
@@ -111,7 +116,7 @@ class ToolGateway:
         workspace: str | Path,
         *,
         egress: EgressExecutor | None = None,
-        credentials: KeychainCredentials | None = None,
+        credentials: KeychainCredentials | FileCredentials | None = None,
         egress_settings: EgressSettings | None = None,
         credential_settings: CredentialSettings | None = None,
     ) -> None:
@@ -122,7 +127,7 @@ class ToolGateway:
             EgressExecutor(database, egress_settings) if egress_settings is not None else None
         )
         self.credentials = credentials or (
-            KeychainCredentials(database, credential_settings)
+            build_credentials(database, credential_settings)
             if credential_settings is not None
             else None
         )

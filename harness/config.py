@@ -109,6 +109,8 @@ class ProviderSettings(_Config):
 
 class CredentialSettings(_Config):
     keychain_service_prefix: str = "nous-harness"
+    source: str = "keychain"
+    file_root: str | None = None
 
 
 class Settings(_Config):

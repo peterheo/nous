@@ -1,5 +1,45 @@
 # Decisions
 
+## Prompt history uses stdlib readline, gate answers excluded (2026-07-18)
+
+The interactive shell and chat REPL gain up/down-arrow command history persisted across
+sessions in `~/.nous_history` (owner-only, capped at 1000 entries). The implementation is the
+stdlib `readline` module — no new dependency, consistent with the dependency-free-ANSI shell
+decision. `Console.prompt` gains a `record` flag: real requests and replies to agent questions
+are recorded once with consecutive duplicates collapsed; y/n confirmation gates and
+detach prompts pass `record=False` so history navigation never surfaces a bare "y" — and a
+recalled "y" can never be replayed into a future confirmation gate. ANSI color runs in prompts
+are wrapped in `\001`/`\002` only when readline actually processes the prompt (builtin `input`
+on a tty), since readline otherwise counts escape bytes as columns and garbles the repaint on
+the first up-arrow. `PromptHistory.reconcile` compares history length from before the read, so
+recording behaves identically at a real terminal (readline auto-appends) and under injected
+test input (it does not).
+
+## File-backed credentials for the Linux deployment host (2026-07-18)
+
+BUILD_SPEC_PHASE4 §2 fixes credential fetch to the macOS keychain via `/usr/bin/security`,
+written when Nous ran on the MacBook. After the 2026-07-17 migration to peter-sys (Linux),
+that binary does not exist, so every `credential_required` tool (`create_reminder`,
+`web_search`) failed at execution time with `execution_error`, and a confirmed action then
+stuck in `waiting_for_external_condition` because each reconciliation attempt re-raised the
+same `FileNotFoundError` before `reconciliation_resolved` could be emitted — an unbounded
+~2s retry loop observed live on `task_305820e8`.
+
+Deviation: `harness/tools/credentials.py` gains `FileCredentials`, selected by the new
+`[credentials] source = "file"` and `file_root` settings (`source` defaults to `"keychain"`,
+so macOS behaviour is unchanged). One secret per file at `<file_root>/<tool_id>`; the fetch
+refuses files readable by group or other, refuses a `tool_id` that resolves outside the
+root, treats missing or empty files as `CredentialUnavailable`, and emits the same
+`credential_accessed` event with the service name only — value never logged, same as the
+keychain path. Alternatives rejected: libsecret/secret-tool needs a DBus secret service and
+keyring unlock on a headless server; a fake `/usr/bin/security` shim would silently
+misrepresent the platform. On peter-sys the files live in root-only `/root/nous-secrets`
+(0700 dir, 0600 files) mounted read-only at `/secrets` in the container. The reminder-adapter
+token is provisioned; `nous-harness/web_search` still exists only in the MacBook keychain and
+Cloudflare, so `web_search` stays credential-unavailable until `NOUS_SEARCH_TOKEN` is rotated
+into a file here. Verified end-to-end: `task_9955a3ab` created Vikunja reminder 21 through
+plan → confirm → external POST → reconciliation `completed`.
+
 ## Finish refusals name the blocking step (2026-07-17)
 
 The post-tool completion repair steers the model to `complete_step` once durable evidence

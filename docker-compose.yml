@@ -1,0 +1,33 @@
+# The reminders stack (Vikunja + adapter) is vital to nous; its definition
+# lives in the deploy/nous-reminders submodule and is included here so one
+# `docker compose up -d` brings up the whole system. Its state (vikunja.db,
+# adapter.db, backups) and secrets (.env) live inside that directory, all
+# gitignored by the submodule.
+include:
+  - path: deploy/nous-reminders/compose.yaml
+    project_directory: deploy/nous-reminders
+    env_file: deploy/nous-reminders/.env
+
+services:
+  nous:
+    build: .
+    image: nous-harness:latest
+    container_name: nous
+    # Host networking so the container shares the Docker host's network
+    # namespace, including its Tailscale interface — required to reach the
+    # llama.cpp generation/embedding servers at peter-sys over the tailnet,
+    # and it binds the API to the host's 127.0.0.1:8321 (no port publishing
+    # needed or possible under host networking).
+    network_mode: host
+    environment:
+      - HARNESS_TOKEN=${HARNESS_TOKEN:-}
+    volumes:
+      - ./config.toml:/data/config.toml:ro
+      - nous_data:/data
+      # Root-only credential files (one per tool_id); see [credentials] in
+      # config.toml and the file-credentials entry in DECISIONS.md.
+      - /root/nous-secrets:/secrets:ro
+    restart: unless-stopped
+
+volumes:
+  nous_data:
