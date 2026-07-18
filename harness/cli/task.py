@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from importlib import metadata
 
 import httpx
 
@@ -19,7 +21,11 @@ def main() -> None:
         description="Talk to and manage your local Nous agent.",
         epilog="Run without a command to open the interactive agent.",
     )
-    parser.add_argument("--config", default="config.toml")
+    parser.add_argument(
+        "--config",
+        # NOUS_CONFIG lets the installed `nous` command run from any directory.
+        default=os.environ.get("NOUS_CONFIG", "config.toml"),
+    )
     parser.add_argument("--no-color", action="store_true", help="disable ANSI color")
     commands = parser.add_subparsers(dest="command")
     run = commands.add_parser("run", help="create a task and follow it interactively")
@@ -80,11 +86,20 @@ def main() -> None:
                 color=False if args.no_color else None,
                 history=PromptHistory(default_history_file()),
             )
+            try:
+                version = metadata.version("local-assistant-harness")
+            except metadata.PackageNotFoundError:
+                version = "dev"
             ui = AgentUI(
                 client,
                 console=console,
                 workspace=settings.workspace.root,
                 poll_interval=args.poll,
+                meta={
+                    "version": version,
+                    "model": settings.llm.model,
+                    "endpoint": f"{settings.server.host}:{settings.server.port}",
+                },
             )
             try:
                 if args.command == "watch":

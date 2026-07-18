@@ -136,7 +136,7 @@ def test_watch_renders_plan_and_handles_exact_overwrite_confirmation_without_con
     assert "Write RELEASE.md" in rendered
     assert "╭─ Overwrite confirmation required" in rendered
     assert "File      RELEASE.md" in rendered
-    assert "Nous" in rendered
+    assert "Release notes updated." in rendered
     assert "Done · 3 decisions · 1 tool call" in rendered
     assert secret_old not in rendered
     assert secret_new not in rendered
@@ -268,6 +268,8 @@ def test_shell_lists_tasks_and_exits_without_creating_one():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/task-session":
             return _response(request, {"session_id": "sess_shell"})
+        if request.url.path == "/health":
+            return _response(request, {"status": "ok"})
         assert request.method == "GET" and request.url.path == "/tasks"
         return _response(request, [_task("completed", result="done")])
 

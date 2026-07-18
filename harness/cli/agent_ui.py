@@ -17,7 +17,7 @@ from typing import Any, TextIO
 
 import httpx
 
-from harness.cli.history import PromptHistory, readline_safe_prompt
+from harness.cli.history import PromptHistory, install_completer, readline_safe_prompt
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 _SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -298,17 +298,46 @@ def _frame(console: Console, title: str, rows: list[str], *, tone: str = "yellow
     console.line(color("╰" + "─" * (inner + 2) + "╯"))
 
 
-def _banner(console: Console, workspace: Path) -> None:
+def _banner(
+    console: Console,
+    workspace: Path,
+    *,
+    meta: dict[str, str] | None = None,
+    connected: bool | None = None,
+) -> None:
     palette = console.palette
-    rows = ["Nous — your local personal agent", f"Workspace  {workspace}"]
+    meta = meta or {}
+    version = meta.get("version", "")
+    title = f"✳ Nous{f' v{version}' if version else ''} — local personal agent"
+    facts: list[tuple[str, str]] = []
+    if meta.get("model"):
+        facts.append(("Model", meta["model"]))
+    facts.append(("Workspace", str(workspace)))
+    if meta.get("endpoint"):
+        if connected is None:
+            api = meta["endpoint"]
+        elif connected:
+            api = f"● connected · {meta['endpoint']}"
+        else:
+            api = f"○ unreachable · {meta['endpoint']}"
+        facts.append(("API", api))
+    label_width = max(len(label) for label, _ in facts)
+    rows = [title, ""] + [f"{label.ljust(label_width)}  {value}" for label, value in facts]
     inner = min(max(len(row) for row in rows), console.width - 4)
     rows = [_truncate(row, inner) for row in rows]
     console.line(palette.dim("╭" + "─" * (inner + 2) + "╮"))
     for index, row in enumerate(rows):
-        body = palette.bold(row.ljust(inner)) if index == 0 else palette.dim(row.ljust(inner))
+        if index == 0:
+            body = palette.bold(row.ljust(inner))
+        elif connected is False and row.startswith("API"):
+            body = palette.red(row.ljust(inner))
+        else:
+            body = palette.dim(row.ljust(inner))
         console.line(f"{palette.dim('│')} {body} {palette.dim('│')}")
     console.line(palette.dim("╰" + "─" * (inner + 2) + "╯"))
-    console.line(palette.dim("Type a request · /help for commands · ctrl-c twice to quit"))
+    console.line(
+        palette.dim("Type a request · ↑↓ history · tab completes commands · /help · ctrl-c quits")
+    )
 
 
 class AgentUI:
@@ -322,14 +351,22 @@ class AgentUI:
         workspace: str | Path,
         poll_interval: float = 0.5,
         sleep_fn: Callable[[float], None] = time.sleep,
+        meta: dict[str, str] | None = None,
     ) -> None:
         self.client = client
         self.console = console
         self.workspace = Path(workspace).expanduser()
         self.poll_interval = poll_interval
         self.sleep_fn = sleep_fn
+        self.meta = meta or {}
         self._previous: dict[str, Any] | None = None
         self._handled_wait: tuple[object, ...] | None = None
+
+    def ping(self) -> bool:
+        try:
+            return self.client.get("/health", timeout=2.0).status_code == 200
+        except httpx.HTTPError:
+            return False
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
@@ -391,30 +428,36 @@ class AgentUI:
             elif step["status"] == "active":
                 self.console.line(self.console.palette.cyan(f"  {glyph} {description}"))
 
-    def _render_action(self, action: dict[str, Any], *, changed: bool) -> None:
+    def _render_action(self, action: dict[str, Any], *, seen_pending: bool) -> None:
+        """Two-tier rendering: `⏺ label` when a call starts, `  ⎿ outcome` when it settles."""
         status = action.get("status")
+        palette = self.console.palette
         label = _action_label(action)
         if status == "pending":
-            if changed:
-                self.console.line(f"  {self.console.palette.cyan('→')} {label}")
+            self.console.line(f"  {palette.cyan('⏺')} {label}")
             return
+        if not seen_pending:
+            glyph = palette.green("⏺") if status == "completed" else palette.red("⏺")
+            self.console.line(f"  {glyph} {label}")
         if status == "completed":
-            self.console.line(f"  {self.console.palette.green('✓')} {label}")
+            self.console.line(f"    {palette.dim('⎿ Done')}")
         elif status == "cancelled":
-            self.console.line(f"  {self.console.palette.dim('–')} {label} cancelled")
+            self.console.line(f"    {palette.dim('⎿ Cancelled')}")
         else:
             receipt = action.get("receipt") or {}
-            reason = receipt.get("error") or status
-            self.console.line(f"  {self.console.palette.red('×')} {label}: {_truncate(reason, 60)}")
+            reason = _truncate(receipt.get("error") or status, 60)
+            self.console.line(f"    {palette.red(f'⎿ {reason}')}")
 
     def _render_actions(self, previous: dict[str, Any] | None, detail: dict[str, Any]) -> None:
         prior = {action["action_id"]: action for action in (previous or {}).get("actions") or []}
         for action in detail.get("actions") or []:
             old = prior.get(action["action_id"])
-            if old is None:
-                self._render_action(action, changed=True)
-            elif old.get("status") != action.get("status"):
-                self._render_action(action, changed=True)
+            if old is not None and old.get("status") == action.get("status"):
+                continue
+            self._render_action(
+                action,
+                seen_pending=old is not None and old.get("status") == "pending",
+            )
 
     def _render_status(self, previous: dict[str, Any] | None, detail: dict[str, Any]) -> None:
         task = detail["task"]
@@ -479,13 +522,16 @@ class AgentUI:
 
     def _confirm_prompt(self, task_id: str, action: dict[str, Any]) -> bool:
         console = self.console
-        console.line(console.palette.dim("  y approve · n not now · c cancel task"))
+        console.line(f"  {console.palette.bold('Do you want to proceed?')}")
+        console.line(f"  {console.palette.cyan('1.')} Yes, run it")
+        console.line(f"  {console.palette.dim('2.')} No, keep it waiting")
+        console.line(f"  {console.palette.dim('3.')} Cancel the task")
         try:
             answer = console.prompt(f"{console.palette.cyan('❯')} ", record=False).strip().lower()
         except EOFError:
             console.line(console.palette.dim(f"Detached; task remains waiting ({task_id})"))
             return False
-        if answer in {"y", "yes"}:
+        if answer in {"1", "y", "yes"}:
             self._request(
                 "POST",
                 f"/task/{task_id}/confirm",
@@ -493,7 +539,7 @@ class AgentUI:
             )
             console.line(console.palette.green("✓ Approved exact action"))
             return True
-        if answer in {"c", "cancel"}:
+        if answer in {"3", "c", "cancel"}:
             self._request("POST", f"/task/{task_id}/cancel")
             return True
         console.line(console.palette.dim(f"Detached; task remains waiting ({task_id})"))
@@ -583,14 +629,12 @@ class AgentUI:
         status = task["status"]
         palette = self.console.palette
         self.console.line()
-        if status == "completed":
-            self.console.line(palette.bold(palette.cyan("✳ Nous")))
-        elif status == "cancelled":
+        if status == "cancelled":
             self.console.line(palette.dim("Cancelled"))
         elif status == "expired":
-            self.console.line(palette.red("Deadline expired"))
-        else:
-            self.console.line(palette.red("Failed"))
+            self.console.line(palette.red("✗ Deadline expired"))
+        elif status != "completed":
+            self.console.line(palette.red("✗ Failed"))
         if task.get("result"):
             result = task["result"]
             try:
@@ -598,12 +642,18 @@ class AgentUI:
             except (json.JSONDecodeError, TypeError):
                 parsed = None
             if isinstance(parsed, dict) and parsed.get("reason"):
-                self.console.line(str(parsed["reason"]))
+                lines = [str(parsed["reason"])]
                 completed = parsed.get("completed_steps") or []
                 if completed:
-                    self.console.line(f"Completed before stop: {', '.join(completed)}")
+                    lines.append(f"Completed before stop: {', '.join(completed)}")
             else:
-                for line in _answer_lines(str(result), self.console.width - 2, palette):
+                lines = _answer_lines(str(result), self.console.width - 2, palette)
+            for index, line in enumerate(lines):
+                if index == 0 and status == "completed":
+                    self.console.line(f"{palette.cyan('⏺')} {line}")
+                elif status == "completed":
+                    self.console.line(f"  {line}")
+                else:
                     self.console.line(line)
         spent = task.get("spent") or {}
         decisions = int(spent.get("steps", 0))
@@ -665,11 +715,16 @@ class AgentUI:
             return None
 
 
+SHELL_COMMANDS = ("/new", "/tasks", "/status", "/clear", "/watch", "/cancel", "/help", "/quit")
+
+
 def shell_help(console: Console) -> None:
     console.line(console.palette.bold("Commands"))
     entries = (
         ("/new", "start a fresh conversation"),
         ("/tasks", "list recent tasks"),
+        ("/status", "connection, model, and session info"),
+        ("/clear", "clear the screen"),
         ("/watch <task-id>", "attach to a task"),
         ("/cancel <task-id>", "cancel a task"),
         ("/help", "show this help"),
@@ -679,6 +734,39 @@ def shell_help(console: Console) -> None:
         console.line(
             f"  {console.palette.cyan(command.ljust(18))}{console.palette.dim(description)}"
         )
+    console.line()
+    console.line(
+        console.palette.dim("  ↑↓ command history · tab completes commands · ctrl-c interrupts")
+    )
+
+
+def _shell_status(ui: AgentUI, session_id: str | None) -> None:
+    console = ui.console
+    connected = ui.ping()
+    try:
+        tasks = ui._request("GET", "/tasks").json()
+    except RuntimeError:
+        tasks = []
+    active = sum(
+        1
+        for task in tasks
+        if isinstance(task, dict) and task.get("status") not in TERMINAL_STATUSES
+    )
+    console.line(console.palette.bold("Status"))
+    endpoint = ui.meta.get("endpoint") or str(ui.client.base_url)
+    api = f"● connected · {endpoint}" if connected else f"○ unreachable · {endpoint}"
+    rows = [
+        ("API", api),
+        ("Model", ui.meta.get("model", "unknown")),
+        ("Version", ui.meta.get("version", "unknown")),
+        ("Workspace", str(ui.workspace)),
+        ("Session", session_id or "none yet (starts with your first request)"),
+        ("Tasks", f"{active} active · {len(tasks)} recent"),
+    ]
+    tone = console.palette.green if connected else console.palette.red
+    for label, value in rows:
+        rendered = tone(value) if label == "API" else value
+        console.line(f"  {console.palette.dim(label.ljust(9))}  {rendered}")
 
 
 def _render_recent_tasks(console: Console, tasks: list[dict[str, Any]]) -> None:
@@ -706,7 +794,8 @@ def run_shell(
     session_id: str | None = None,
 ) -> None:
     console = ui.console
-    _banner(console, ui.workspace)
+    install_completer(SHELL_COMMANDS)
+    _banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
     shell_session_id = session_id
     interrupted = False
     while True:
@@ -744,6 +833,14 @@ def run_shell(
                 console.line(console.palette.red(f"Could not list tasks: {error}"))
                 continue
             _render_recent_tasks(console, tasks_response)
+            continue
+        if goal == "/status":
+            _shell_status(ui, shell_session_id)
+            continue
+        if goal == "/clear":
+            console.output.write("\033[2J\033[H")
+            console.output.flush()
+            _banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
             continue
         command, separator, argument = goal.partition(" ")
         if command == "/watch" and separator and argument.strip():

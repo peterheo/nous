@@ -9,6 +9,7 @@ do, and consecutive duplicates collapse.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 try:
@@ -32,6 +33,33 @@ def readline_safe_prompt(prompt: str) -> str:
     garbles the line repaint the first time the user presses up-arrow.
     """
     return _ANSI_RUN.sub(lambda match: f"\001{match.group(0)}\002", prompt)
+
+
+def slash_completer(
+    commands: Sequence[str],
+    *,
+    buffer_fn: Callable[[], str] | None = None,
+) -> Callable[[str, int], str | None]:
+    """Tab-complete slash commands, but only as the first word of the line."""
+    if buffer_fn is None and readline is not None:
+        buffer_fn = readline.get_line_buffer
+
+    def complete(text: str, state: int) -> str | None:
+        line = buffer_fn() if buffer_fn is not None else ""
+        if not line.startswith("/") or " " in line.rstrip():
+            return None
+        matches = [command + " " for command in commands if command.startswith(text)]
+        return matches[state] if state < len(matches) else None
+
+    return complete
+
+
+def install_completer(commands: Sequence[str]) -> None:
+    if readline is None:
+        return
+    readline.set_completer(slash_completer(commands))
+    readline.set_completer_delims(" \t")
+    readline.parse_and_bind("tab: complete")
 
 
 class PromptHistory:

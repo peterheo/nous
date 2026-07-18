@@ -1,5 +1,23 @@
 # Decisions
 
+## Shell polish round two: banner, /status, completion, two-tier calls (2026-07-18)
+
+The interactive shell adopts the interaction grammar of contemporary agent CLIs while staying
+inside the dependency-free-ANSI decision. The banner now identifies the build (version from
+package metadata, model, workspace) and probes `/health` once to show a live `● connected` /
+`○ unreachable` indicator, so a dead service is visible before the first request fails.
+`/status` repeats that probe on demand and adds session and active-task counts; `/clear`
+redraws a clean screen. Slash commands tab-complete through a readline completer that only
+fires on the first word of a line, so tab in the middle of a request never rewrites it. Tool
+calls render in two tiers — `⏺ label` when a call starts, an indented `⎿ Done`/`⎿ <error>`
+when it settles — replacing the flat `→`/`✓` lines, and the final answer is prefixed `⏺` in
+place of the `✳ Nous` header. Confirmation gates list numbered options (1 yes / 2 wait /
+3 cancel) and accept both digits and the previous y/n/c letters, so muscle memory from either
+style works. The installed `nous` command works from any directory via a `/usr/local/bin/nous`
+wrapper exporting `NOUS_CONFIG`, which the CLI reads as its default `--config`. Receipt
+summaries stay metadata-only (Done/Cancelled/error text): file contents and tool arguments
+remain unrendered, preserving the existing no-secrets-in-transcript property.
+
 ## Prompt history uses stdlib readline, gate answers excluded (2026-07-18)
 
 The interactive shell and chat REPL gain up/down-arrow command history persisted across
