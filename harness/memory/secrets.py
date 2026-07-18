@@ -61,7 +61,11 @@ _PATH_SEPARATORS = re.compile(r"[-_.+()~,]")
 _DIGIT_LETTER_EDGE = re.compile(r"\d[a-z]|[a-z]\d")
 _FOLDED_STRONG_THRESHOLD = 4.45
 _FOLDED_WEAK_THRESHOLD = 4.0
-_MIN_DIGIT_LETTER_EDGES = 4
+# Five edges keeps multi-geo-code slugs (Restaurants-g57722-zfp58-…, ≤4 edges)
+# out while still catching digit-interleaved token shapes (≥5). Short base64url
+# tokens with clustered digits sit inside the slug envelope and are an accepted
+# blind spot alongside hex; the gateway's per-result redaction guards that gap.
+_MIN_DIGIT_LETTER_EDGES = 5
 
 
 def _entropy(token: str) -> float:

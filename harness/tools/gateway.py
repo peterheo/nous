@@ -108,6 +108,27 @@ def _cap_output(output: Any, limit: int) -> tuple[Any, bool]:
     return {"preview": source[:low]}, True
 
 
+def _drop_redacted_results(output: Any) -> tuple[Any, int, list[str]]:
+    """Split detector hits out of a results[] body: (filtered output, dropped, patterns)."""
+    if not isinstance(output, dict):
+        return output, 0, []
+    body = output.get("body")
+    if not isinstance(body, dict) or not isinstance(body.get("results"), list):
+        return output, 0, []
+    kept: list[Any] = []
+    patterns: list[str] = []
+    for item in body["results"]:
+        match = secrets.check(json.dumps(item, ensure_ascii=False, default=str))
+        if match is None:
+            kept.append(item)
+        else:
+            patterns.append(match.pattern)
+    if not patterns:
+        return output, 0, []
+    filtered = {**output, "body": {**body, "results": kept, "redacted_results": len(patterns)}}
+    return filtered, len(patterns), patterns
+
+
 class ToolGateway:
     def __init__(
         self,
@@ -363,6 +384,29 @@ class ToolGateway:
         if credential:
             serialized = serialized.replace(credential, "[REDACTED]")
             output = json.loads(serialized)
+        # A detector hit inside one results[] item costs that item, not the
+        # tool: the dirty item is dropped before the envelope scan so clean
+        # siblings stay usable evidence. Nothing redacted is ever returned.
+        filtered, dropped, patterns = _drop_redacted_results(output)
+        if dropped:
+            if not filtered["body"]["results"]:
+                return {
+                    "redacted": True,
+                    "secret_pattern": patterns[0],
+                    "status_code": response.status_code,
+                }
+            output = filtered
+            serialized = json.dumps(output, ensure_ascii=False, default=str)
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="tool_result_redacted",
+                payload={
+                    "tool_id": spec.tool_id,
+                    "dropped": dropped,
+                    "patterns": sorted(set(patterns)),
+                },
+            )
         match = secrets.check(serialized)
         if match is not None:
             output = {

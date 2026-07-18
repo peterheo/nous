@@ -172,8 +172,6 @@ def test_known_webhook_urls_are_detected_explicitly(webhook_url):
     "token_path_url",
     [
         "https://example.com/hooks/Ab3dE5fG7hI9jK1mN3pQ5rS7",
-        "https://example.com/t/IC4QxTrel4ZAwCqDqohLW-mh65gDIisg",
-        "https://example.com/s/OnO_KcTCuLWoroD--qxhFK-6JVee-23oWYoPm-E7npduuFSwOMVM",
         "https://example.com/auth/H4mhwOy2_11UUKfoYTUsulgazL-Akw7F63eUqTwO_C8",
         "https://example.com/k/ghp_x7Yq2mVt9zKpLbNw3RcJdA8fUgHs5eXaTiWo",
         "https://example.com/key/AIzaSyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY",
@@ -205,6 +203,16 @@ def test_queryless_public_url_rejects_a_high_entropy_path_segment(token_path_url
         "https://example.com/learn/JavaScript-Promises-An-In-Depth-Tutorial",
         "https://example.com/lists/Top10RestaurantsInNewYorkCity2026",
         "https://example.com/reviews/iPhone-17-Pro-Max-Review-and-Benchmarks",
+        # task_965f661c: multiple short geo-code chunks (g57722, zfp58) are
+        # statistically identical to short base64url tokens at the character
+        # level; slugs win, and such tokens join the recorded blind spot below.
+        "https://www.tripadvisor.com/Restaurants-g57722-zfp58-Falls_Church_Virginia.html",
+        "https://www.tripadvisor.com/Hotel_Review-g57722-d1234567-Reviews-Some_Hotel_Name",
+        # Accepted blind spot (with hex above): tokens whose folded entropy and
+        # digit spread sit inside the human-slug envelope. Per-result redaction
+        # in the tool gateway is the operative guard for anything that slips.
+        "https://example.com/t/IC4QxTrel4ZAwCqDqohLW-mh65gDIisg",
+        "https://example.com/s/OnO_KcTCuLWoroD--qxhFK-6JVee-23oWYoPm-E7npduuFSwOMVM",
     ],
 )
 def test_ordinary_queryless_public_url_paths_remain_allowed(public_url):

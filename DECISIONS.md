@@ -1,5 +1,27 @@
 # Decisions
 
+## One dirty search result costs the item, not the tool (2026-07-18)
+
+The folded-entropy repair survived one live task and failed the next: `task_965f661c`'s
+Falls Church query returned `/Restaurants-g57722-zfp58-Falls_Church_Virginia.html`, whose two
+geo-code chunks contribute exactly the four digit↔letter transitions the weak branch required.
+Measurement closed the argument: that slug (folded entropy 4.25, 4 edges) and a random 32-char
+base64url token (4.20, 4 edges) are statistically identical at the character level. No
+character-statistics rule can split them, so threshold tuning alone is a losing game.
+
+Two changes. First, the transition floor rises to five, keeping multi-geo-code slugs out;
+short-to-medium base64url tokens whose digits cluster join hex in the recorded blind-spot
+ledger. Second — the operative guard — the gateway now redacts per result item: when the
+detector fires inside one `results[]` element of an external body, that element is dropped
+before the envelope scan, `tool_result_redacted` is emitted (pattern names and count only),
+and the receipt notes `redacted_results`; clean siblings remain usable evidence. The tool
+still fails wholesale with `secret_detected` when nothing survives or the envelope outside
+`results[]` matches, so the §6.4 sentence "any result that is actually redacted fails the
+tool" is deviated from deliberately: the redacted item never becomes evidence, and a detector
+false positive now costs one search result instead of the task. Verified live:
+`task_63ec5ae2` produced memory-grounded Falls Church dinner recommendations with
+`web_search` completing.
+
 ## Path-segment secret heuristic folds case and separators (2026-07-18)
 
 Live task `task_308bf030` (dinner search) failed twice with `secret_detected` and tripped the
