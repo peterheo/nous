@@ -64,8 +64,15 @@ checkpoint_every_read_steps = 5
 write_file_max_bytes = 262144
 
 [egress]
-enabled = false
-allowed_hosts = []
+enabled = true
+allowed_hosts = [
+  "nous-search.nous-provider.workers.dev",
+  "peter-sys.tail8078de.ts.net",
+]
+
+[providers]
+search_host = "nous-search.nous-provider.workers.dev"
+reminder_host = "peter-sys.tail8078de.ts.net"
 
 [credentials]
 keychain_service_prefix = "nous-harness"
