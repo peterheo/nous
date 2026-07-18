@@ -83,9 +83,10 @@ DECISION_SCHEMA: dict[str, Any] = {
             "type": "string",
             "minLength": 1,
             "description": (
-                "The exact user-facing answer. Directly satisfy the original goal and include all "
-                "requested advice, drafts, facts, or other deliverables. Never summarize the plan "
-                "or say what was provided, prepared, or completed."
+                "Finish decisions only. The exact user-facing answer: directly satisfy the "
+                "original goal and include all requested advice, drafts, facts, or other "
+                "deliverables. Never summarize the plan or say what was provided, prepared, or "
+                "completed. Omit this field on every other decision."
             ),
         },
     },
@@ -164,17 +165,18 @@ def validate_decision_document(value: object) -> dict[str, Any]:
     if decision in {"ask_user", "fail"} and not isinstance(value.get("message"), str):
         raise SchemaValueError(f"{decision}_message")
     if decision == "finish":
-        if set(value) != {"decision", "result"}:
-            raise SchemaValueError("finish_fields")
         result = value.get("result")
         if not isinstance(result, str) or not result.strip():
             raise SchemaValueError("finish_result")
         result = result.strip()
         if len(result) <= _META_FINISH_RESULT_MAX_CHARS and _META_FINISH_RESULT.search(result):
             raise SchemaValueError("finish_result_meta_summary")
-        value = {**value, "result": result}
+        value = {"decision": "finish", "result": result}
     elif "result" in value:
-        raise SchemaValueError("result_only_allowed_for_finish")
+        # The schema advertises `result`, so models echo it on interim decisions.
+        # Only finish's validated result is ever persisted; drop strays instead of
+        # failing the task.
+        value = {key: item for key, item in value.items() if key != "result"}
     if "step_id" in value and not isinstance(value["step_id"], str):
         raise SchemaValueError("step_id")
     return dict(value)

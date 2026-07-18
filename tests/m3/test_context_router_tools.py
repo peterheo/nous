@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,9 @@ from harness.tools.builtin import (
     build_registry,
     calculate,
     file_info,
+    get_current_time,
     list_directory,
+    next_occurrence,
     search_files,
 )
 from harness.tools.gateway import ToolGateway
@@ -386,6 +389,7 @@ def test_basic_local_tools_are_registered_and_bounded(tmp_path):
         "file_info",
         "get_current_time",
         "list_directory",
+        "next_occurrence",
         "read_file",
         "search_files",
     ]
@@ -430,6 +434,50 @@ def test_calculate_rejects_code_and_unbounded_work(tmp_path, expression):
 def test_add_duration_requires_aware_bounded_timestamp(tmp_path, arguments):
     with pytest.raises(ValueError):
         add_duration(tmp_path, arguments)
+
+
+def test_time_tools_report_the_weekday(tmp_path):
+    current = get_current_time(tmp_path, {"zone": "UTC"})
+    assert current["weekday"] == datetime.fromisoformat(current["iso8601"]).strftime("%A")
+    shifted = add_duration(
+        tmp_path, {"timestamp": "2026-07-17T14:44:40+00:00", "amount": 5, "unit": "days"}
+    )
+    assert shifted["weekday"] == "Wednesday"
+
+
+def test_next_occurrence_resolves_weekday_and_wall_clock_time(tmp_path):
+    # The live failure base: Friday 2026-07-17 17:40 local, target "next Friday at 2pm".
+    base = "2026-07-17T17:40:13.989524-04:00"
+    result = next_occurrence(tmp_path, {"timestamp": base, "time": "14:00", "weekday": "Friday"})
+    assert result["iso8601"] == "2026-07-24T14:00:00-04:00"
+    assert result["weekday"] == "Friday"
+
+    later_today = next_occurrence(
+        tmp_path, {"timestamp": base, "time": "18:00", "weekday": "Friday"}
+    )
+    assert later_today["iso8601"] == "2026-07-17T18:00:00-04:00"
+
+    tomorrow = next_occurrence(tmp_path, {"timestamp": base, "time": "09:00"})
+    assert tomorrow["iso8601"] == "2026-07-18T09:00:00-04:00"
+    assert tomorrow["weekday"] == "Saturday"
+
+    with_seconds = next_occurrence(tmp_path, {"timestamp": base, "time": "18:00:30"})
+    assert with_seconds["iso8601"] == "2026-07-17T18:00:30-04:00"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"timestamp": "2026-07-17T14:44:40", "time": "14:00"},
+        {"timestamp": "not-a-time", "time": "14:00"},
+        {"timestamp": "2026-07-17T14:44:40Z", "time": "2pm"},
+        {"timestamp": "2026-07-17T14:44:40Z", "time": "25:00"},
+        {"timestamp": "2026-07-17T14:44:40Z", "time": "14:00", "weekday": "Fridays"},
+    ],
+)
+def test_next_occurrence_rejects_invalid_inputs(tmp_path, arguments):
+    with pytest.raises(ValueError):
+        next_occurrence(tmp_path, arguments)
 
 
 @pytest.mark.asyncio

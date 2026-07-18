@@ -537,7 +537,7 @@ async def test_advice_goal_does_not_offer_unrequested_write_tool(runtime):
     assert (
         'Registered tool IDs are exactly: ["add_duration","calculate","file_info",'
         '"get_current_time",'
-        '"list_directory","read_file","search_files"]'
+        '"list_directory","next_occurrence","read_file","search_files"]'
     ) in rendered
     assert '"tool_id":"write_file"' in rendered
     callable_schemas = rendered.split("[TOOL SCHEMAS callable_for_active_step=true]\n", 1)[1]
@@ -639,7 +639,7 @@ async def test_unknown_tool_replan_names_allowed_tools_and_repairs(runtime):
     assert (
         'Registered tool IDs are exactly: ["add_duration","calculate","file_info",'
         '"get_current_time",'
-        '"list_directory","read_file","search_files"]'
+        '"list_directory","next_occurrence","read_file","search_files"]'
     ) in repair_instruction
     assert '"unknown_tools":["respond"]' in repair_instruction
     rejected = [event for event in events.list_events(database) if event.type == "plan_rejected"]
@@ -859,6 +859,36 @@ def test_meta_finish_result_length_gate_allows_301_characters():
     validated = validate_decision_document({"decision": "finish", "result": result})
 
     assert validated["result"] == result
+
+
+def test_interim_decision_with_stray_result_is_tolerated_not_failed():
+    # Live task task_367c5437 died on three consecutive result_only_allowed_for_finish
+    # rejections: the schema advertises `result`, so models echo it on interim decisions.
+    validated = validate_decision_document(
+        {
+            "decision": "complete_step",
+            "step_id": "step_1",
+            "result": "The target timestamp is 2026-07-22T14:00:00-04:00.",
+        }
+    )
+
+    assert validated["decision"] == "complete_step"
+    assert "result" not in validated
+
+    tool_call = validate_decision_document(
+        {"decision": "call_tool", "tool_id": "get_current_time", "arguments": {}, "result": "x"}
+    )
+    assert "result" not in tool_call
+
+
+def test_finish_with_stray_interim_fields_keeps_only_the_result():
+    answer = "Your appointment reminder is set for Friday, July 24 at 2:00 PM."
+
+    validated = validate_decision_document(
+        {"decision": "finish", "result": answer, "message": "done", "step_id": "step_3"}
+    )
+
+    assert validated == {"decision": "finish", "result": answer}
 
 
 @pytest.mark.asyncio

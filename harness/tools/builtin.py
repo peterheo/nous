@@ -6,6 +6,7 @@ import ast
 import fnmatch
 import math
 import operator
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,18 @@ _BINARY_OPERATORS = {
 }
 _UNARY_OPERATORS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 _MAX_CALCULATION_ABS = 1e100
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_TIME_OF_DAY = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$")
+
+
+def _aware_timestamp(value: str) -> datetime:
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("invalid_timestamp") from error
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+        raise ValueError("timezone_required")
+    return timestamp
 
 
 def read_file(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
@@ -99,6 +112,7 @@ def get_current_time(_workspace: Path, arguments: dict[str, Any]) -> dict[str, o
     now = datetime.now(UTC) if zone == "UTC" else datetime.now().astimezone()
     return {
         "iso8601": now.isoformat(),
+        "weekday": _WEEKDAYS[now.weekday()],
         "zone": zone,
         "utc_offset": now.strftime("%z"),
     }
@@ -107,12 +121,7 @@ def get_current_time(_workspace: Path, arguments: dict[str, Any]) -> dict[str, o
 def add_duration(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
     """Add a bounded duration to a timezone-aware ISO 8601 timestamp."""
     value = arguments["timestamp"]
-    try:
-        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise ValueError("invalid_timestamp") from error
-    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-        raise ValueError("timezone_required")
+    timestamp = _aware_timestamp(value)
     amount = arguments["amount"]
     unit = arguments["unit"]
     duration = timedelta(**{unit: amount})
@@ -127,6 +136,35 @@ def add_duration(_workspace: Path, arguments: dict[str, Any]) -> dict[str, objec
         "amount": amount,
         "unit": unit,
         "iso8601": result.isoformat(),
+        "weekday": _WEEKDAYS[result.weekday()],
+    }
+
+
+def next_occurrence(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
+    """Resolve the next wall-clock instant after an aware timestamp, optionally on a weekday."""
+    value = arguments["timestamp"]
+    timestamp = _aware_timestamp(value)
+    match = _TIME_OF_DAY.match(arguments["time"])
+    if match is None:
+        raise ValueError("invalid_time")
+    weekday = arguments.get("weekday")
+    if weekday is not None and weekday not in _WEEKDAYS:
+        raise ValueError("invalid_weekday")
+    candidate = timestamp.replace(
+        hour=int(match.group(1)),
+        minute=int(match.group(2)),
+        second=int(match.group(3) or 0),
+        microsecond=0,
+    )
+    if candidate <= timestamp:
+        candidate += timedelta(days=1)
+    if weekday is not None:
+        candidate += timedelta(days=(_WEEKDAYS.index(weekday) - candidate.weekday()) % 7)
+    return {
+        "timestamp": value,
+        "time": arguments["time"],
+        "weekday": _WEEKDAYS[candidate.weekday()],
+        "iso8601": candidate.isoformat(),
     }
 
 
@@ -175,7 +213,9 @@ def build_registry(
             description=(
                 "Add a relative duration to a timezone-aware RFC3339/ISO 8601 timestamp, such as "
                 "3 minutes to the output of get_current_time. Use this instead of calculate for "
-                "date/time arithmetic; the result is returned at receipt path output.iso8601."
+                "duration arithmetic; to reach a specific wall-clock time or weekday, use "
+                "next_occurrence instead. The result is returned at receipt path output.iso8601 "
+                "and its weekday name at output.weekday."
             ),
             input_schema={
                 "type": "object",
@@ -238,7 +278,7 @@ def build_registry(
             tool_id="get_current_time",
             description=(
                 "Get the current host-local time or UTC time; the timezone-aware timestamp is "
-                "returned at receipt path output.iso8601."
+                "returned at receipt path output.iso8601 and its weekday name at output.weekday."
             ),
             input_schema={
                 "type": "object",
@@ -261,6 +301,40 @@ def build_registry(
                 },
             },
             handler=list_directory,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            tool_id="next_occurrence",
+            description=(
+                "Resolve the first instant strictly after a timezone-aware timestamp that lands "
+                "on a 24-hour wall-clock time, optionally on a named weekday. Use this for "
+                "requests like 'next Friday at 2pm' or 'tomorrow at 09:00' instead of chaining "
+                "add_duration offsets. The resolved timestamp is returned at receipt path "
+                "output.iso8601 and its weekday name at output.weekday."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["timestamp", "time"],
+                "additionalProperties": False,
+                "properties": {
+                    "timestamp": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "description": (
+                            "Timezone-aware RFC3339/ISO 8601 timestamp to search after, usually "
+                            "the output of get_current_time."
+                        ),
+                    },
+                    "time": {
+                        "type": "string",
+                        "maxLength": 8,
+                        "description": "Target 24-hour wall-clock time, HH:MM or HH:MM:SS.",
+                    },
+                    "weekday": {"type": "string", "enum": list(_WEEKDAYS)},
+                },
+            },
+            handler=next_occurrence,
         )
     )
     registry.register(
