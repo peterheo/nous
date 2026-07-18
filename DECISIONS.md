@@ -1,5 +1,64 @@
 # Decisions
 
+## Finish refusals name the blocking step (2026-07-17)
+
+The post-tool completion repair steers the model to `complete_step` once durable evidence
+satisfies the active step, and that mechanism is kept exactly as committed. The residual gap was
+the refusal itself: a finish proposed while a step is genuinely unfinished — asserted-only
+criteria awaiting the model's claim, or criteria that currently fail — still produced the bare
+`{"reason": "unfinished_steps"}` payload that `task_ca748de1` looped on fourteen times, and after
+twelve repeats the identical refusals were the only observations left in the model's window. The
+refusal payload now lists the remaining steps, classifies what blocks the first one, and states
+the exact `complete_step` decision that unblocks finish. Auto-completing inside the runtime was
+implemented and then deliberately reverted: the committed repair records that completion stays an
+explicit model decision, and two mechanisms for one defect is complexity without benefit.
+
+## Interim decisions tolerate a stray `result` field (2026-07-17)
+
+Live task `task_367c5437` failed at `max_consecutive_failures` after three consecutive
+`result_only_allowed_for_finish` rejections. The decision schema advertises `result` because
+finish requires it, so the model echoed the field on interim decisions; the validator rejected
+the initial attempt and the single repair identically each iteration. Rejecting a field the
+schema itself advertises turns harmless surplus into a task-fatal loop.
+
+`validate_decision_document` now drops `result` from non-finish decisions and normalizes finish
+to exactly `{decision, result}`, discarding stray interim fields rather than rejecting them. The
+result boundary is intact: the terminal transition persists only finish's validated `result`,
+and the meta-summary and empty-result checks are unchanged. The schema description now marks the
+field finish-only so well-behaved models omit it in the first place.
+
+## Weekday-aware time tools and `next_occurrence` (2026-07-17)
+
+The same task showed the registered tool set could not express "next Friday at 2pm."
+`get_current_time` returned no weekday, so the model guessed +5 days from a Friday and landed on
+a Wednesday; it then spent nine `add_duration` calls sculpting toward 14:00 by offsets and could
+never zero the inherited microseconds. `get_current_time` and `add_duration` now return
+`output.weekday`, and a new read-only `next_occurrence(timestamp, time, weekday?)` resolves the
+first instant strictly after a timezone-aware timestamp matching a 24-hour wall-clock time and
+optional weekday, with sub-second fields zeroed and the input UTC offset preserved (pure offset
+arithmetic, no timezone database). Tool descriptions route duration arithmetic to `add_duration`
+and wall-clock or weekday targets to `next_occurrence`.
+
+Like the `add_duration` addition before it, this changes the planning prompt and structured
+schema surface, so recorded live evidence for the current tool list begins after the service
+restart that loads it.
+
+## Shell polish stays dependency-free ANSI, not a TUI framework (2026-07-17)
+
+The interactive shell was restyled to feel like contemporary agent CLIs: startup banner box,
+`❯` prompts, elapsed-and-step spinner text, titled confirmation frames, markdown-rendered
+answers, relative task ages, and double-ctrl-c quit. `rich` or `textual` could do this with less
+code, but either would add a rendering dependency to the allowlist for purely cosmetic benefit,
+and a full-screen TUI would hide the scrollback transcript that makes durable tasks auditable.
+The renderer therefore stays line-oriented stdlib: `textwrap` against a 56–100 column clamp,
+`shutil.get_terminal_size`, ANSI escapes behind the existing `Palette` gate (`--no-color` and
+non-TTY output remain plain). The markdown pass is bounded and lossy by design — headings, list
+markers, inline bold, and code fences only — because model answers are prose, not documents, and
+a fuller parser would grow without bound. Confirmation frames still render exclusively from
+durable rows (tool label, provider, exact host, data categories, byte counts); no file content
+or external argument value is printed anywhere, and all approval, reply, cancel, and session
+semantics are byte-identical at the HTTP layer.
+
 ## Public URLs are secret-scanned per path segment (2026-07-17)
 
 The queryless-public-URL exception fixed a Weather.com false positive, but exempting the entire URL

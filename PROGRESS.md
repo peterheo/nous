@@ -1,5 +1,39 @@
 # Progress
 
+## Post-Phase 4 — Finish refusals made actionable (2026-07-17)
+
+Complementing the committed post-tool completion repair: when finish is refused because steps
+remain genuinely unfinished (asserted-only or failing criteria), the `unfinished_steps` refusal
+payload now names the remaining steps, classifies the blocker, and states the exact
+`complete_step` decision that unblocks finish — replacing the bare reason string that
+`task_ca748de1` looped on. An in-runtime auto-complete variant was built and deliberately
+reverted in favor of the committed explicit-completion design. Regression added for the
+asserted-criteria arc; full offline suite 259 passed with 2 live tests deselected, Ruff clean.
+
+## Post-Phase 4 — Date resolution and stray-result repair (2026-07-17)
+
+Repaired the live reminder failure `task_367c5437` ("next Friday at 2pm"), which died at
+`max_consecutive_failures`. Two fixes: interim decisions that echo the schema-advertised `result`
+field are now tolerated with the field dropped instead of rejected (only finish's validated
+`result` is ever persisted), and the time tools became weekday-aware — `get_current_time` and
+`add_duration` report `output.weekday`, and the new read-only `next_occurrence` tool resolves
+"next Friday at 2pm"-style targets in one call instead of an unwinnable chain of offsets. Both
+defects are reproduced by regressions; the full offline suite passes 256 with two live tests
+deselected and Ruff clean. The live retry needs a service restart to load the amended schema and
+tool registry.
+
+## Post-Phase 4 — Agent shell visual polish (2026-07-17)
+
+Upgraded the interactive shell's presentation to modern agent-CLI standards without touching
+server authority or safety behavior: a boxed startup banner, a colored `❯` prompt, a spinner that
+names the active step with a live elapsed counter and detach hint, titled confirmation boxes for
+overwrites and external actions, relative ages in `/tasks`, aligned `/help`, and a warn-then-quit
+double ctrl-c at the prompt. Final answers now render through a bounded stdlib markdown pass —
+bold headings, `•` bullets with hanging-indent wrapping to the terminal width, inline bold, and
+dim verbatim code — under a `✳ Nous` header. No dependency was added; file contents and external
+arguments remain unprinted. Focused UI tests grew to 15; the full offline suite passes with two
+live tests deselected and Ruff lint/format clean.
+
 ## Post-Phase 4 repair plan — URL-path credential gap closed (2026-07-17)
 
 Added explicit Slack and Discord webhook detection and calibrated high-entropy scanning for each
