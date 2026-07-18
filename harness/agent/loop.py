@@ -793,13 +793,46 @@ async def run_iteration(
             checkpoint_reason="waiting_for_user",
         )
     elif kind == "finish":
-        if not steps or any(value.status not in {"completed", "skipped"} for value in steps):
+        incomplete = [value for value in steps if value.status not in {"completed", "skipped"}]
+        if not steps or incomplete:
+            # A bare reason gave the model nothing to act on and identical refusals
+            # once burned max_steps; name the blocking step and the decision that
+            # unblocks finish. Completion itself stays an explicit model decision.
+            payload: dict[str, Any] = {
+                "reason": "unfinished_steps",
+                "unfinished": [
+                    {
+                        "step_id": value.step_id,
+                        "seq": value.seq,
+                        "description": value.description[:120],
+                    }
+                    for value in incomplete[:5]
+                ],
+            }
+            if incomplete:
+                first = incomplete[0]
+                criteria = first.completion_criteria
+                if first.status == "active" and any(
+                    criterion["verification"] == "asserted" for criterion in criteria
+                ):
+                    payload["blocked_by"] = "asserted_criteria_require_complete_step"
+                elif first.status == "active":
+                    failures, _claims = _criteria(database, task_id, first, gateway.workspace)
+                    if failures:
+                        payload["blocked_by"] = "completion_criteria_failed"
+                        payload["failures"] = failures
+                payload["guidance"] = (
+                    "finish is allowed only after every plan step is completed. Return "
+                    f'complete_step with step_id "{first.step_id}" first; non-asserted '
+                    "criteria are validated against durable observations and asserted "
+                    "criteria are recorded as your claims. Finish only once no steps remain."
+                )
             tasks.record_event(
                 database,
                 task_id,
                 trace_id=trace_id,
                 event_type="decision_refused",
-                payload={"reason": "unfinished_steps"},
+                payload=payload,
             )
             return
         tasks.transition(

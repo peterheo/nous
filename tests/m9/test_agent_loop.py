@@ -754,6 +754,68 @@ def test_finish_rejects_legacy_non_result_payloads(legacy):
         validate_decision_document(legacy)
 
 
+@pytest.mark.asyncio
+async def test_finish_refusal_names_unfinished_steps_and_still_requires_claims(runtime):
+    # An asserted criterion is the model's claim; finish must not fabricate it.
+    # The refusal now names the step and the exact decision that unblocks finish.
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Give advice",
+                    "tools": [],
+                    "completion_criteria": [
+                        {"text": "Advice is sound", "verification": "asserted"}
+                    ],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "finish", "result": "Here is the advice you asked for."},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "Here is the advice you asked for."},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="What should I do?",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+    for _ in range(4):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+        )
+
+    completed = tasks.get(database, task.task_id)
+    assert completed.status == "completed"
+    refusals = [
+        event.payload
+        for event in events.list_events(database)
+        if event.type == "decision_refused" and event.payload.get("reason") == "unfinished_steps"
+    ]
+    assert len(refusals) == 1
+    payload = refusals[0]
+    assert payload["blocked_by"] == "asserted_criteria_require_complete_step"
+    step = tasks.get_steps(database, completed.plan_id)[0]
+    assert payload["unfinished"] == [
+        {"step_id": step.step_id, "seq": step.seq, "description": "Give advice"}
+    ]
+    assert f'complete_step with step_id "{step.step_id}"' in payload["guidance"]
+
+
 @pytest.mark.parametrize(
     "opening",
     [

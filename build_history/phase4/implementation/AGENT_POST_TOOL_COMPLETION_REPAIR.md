@@ -36,3 +36,15 @@ This prevents duplicate side effects while retaining the plan and event audit tr
 ## Existing reminder
 
 The original reminder already exists as Vikunja task `16`, due Friday, July 24, 2026 at 2:00 PM America/New_York (`2026-07-24T18:00:00Z`). It must not be recreated during verification.
+
+## Addendum — actionable finish refusals (same day)
+
+The steering above covers the satisfied-step case. When the model finishes early on a step that
+is not satisfied (asserted-only criteria, or criteria that currently fail), the refusal was still
+the bare `{"reason": "unfinished_steps"}` that the model looped on fourteen times live. The
+`unfinished_steps` refusal payload now names up to five remaining steps (ID, sequence, truncated
+description), a `blocked_by` classification for the first one (`asserted_criteria_require_
+complete_step`, or `completion_criteria_failed` with failure details), and guidance stating the
+exact `complete_step` decision that unblocks finish. Completion remains an explicit model
+decision; nothing is auto-completed. Regression: a finish against an asserted-only step is
+refused with the enriched payload, then completes normally through `complete_step`.
