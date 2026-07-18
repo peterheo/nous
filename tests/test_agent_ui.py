@@ -6,7 +6,16 @@ import json
 import httpx
 import pytest
 
-from harness.cli.agent_ui import AgentUI, Console, _action_label, run_shell
+from harness.cli.agent_ui import (
+    AgentUI,
+    Console,
+    Palette,
+    _action_label,
+    _age,
+    _answer_lines,
+    _pulse_text,
+    run_shell,
+)
 
 
 def _task(
@@ -125,7 +134,8 @@ def test_watch_renders_plan_and_handles_exact_overwrite_confirmation_without_con
     assert ("POST", "/task/task_deadbeef/confirm", {"action_id": "action_deadbeef"}) in calls
     assert "Plan" in rendered
     assert "Write RELEASE.md" in rendered
-    assert "Overwrite confirmation required" in rendered
+    assert "╭─ Overwrite confirmation required" in rendered
+    assert "File      RELEASE.md" in rendered
     assert "Nous" in rendered
     assert "Done · 3 decisions · 1 tool call" in rendered
     assert secret_old not in rendered
@@ -266,11 +276,13 @@ def test_shell_lists_tasks_and_exits_without_creating_one():
         run_shell(ui)
 
     rendered = output.getvalue()
-    assert "nous" in rendered
+    assert "Nous" in rendered
+    assert "╭" in rendered and "╰" in rendered
+    assert "Workspace" in rendered
     assert "Type a request" in rendered
     assert "Recent tasks" in rendered
     assert "✓ Update the release notes" in rendered
-    assert "task_deadbeef" in rendered
+    assert "task_deadbeef · completed" in rendered
 
 
 def test_shell_reuses_generated_session_and_renders_memory_admission():
@@ -371,6 +383,105 @@ def test_interactive_transient_statuses_do_not_fill_the_conversation_transcript(
         ui._render_status(None, _detail(_task("running")))
 
     assert output.getvalue() == ""
+
+
+def test_terminal_answer_renders_markdown_without_raw_markers():
+    result = (
+        "## Summary\n"
+        "**Key** point about the release.\n"
+        "- item one\n"
+        "- item two with a much longer tail that should wrap cleanly under its bullet marker\n"
+        "```\ncode line stays verbatim\n```"
+    )
+    completed = _detail(_task("completed", result=result), step_status="completed")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _response(request, completed)
+
+    output = io.StringIO()
+    console = Console(output=output, color=False)
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        AgentUI(client, console=console, workspace="/workspace", sleep_fn=lambda _s: None).watch(
+            "task_deadbeef"
+        )
+
+    rendered = output.getvalue()
+    assert "Summary" in rendered
+    assert "##" not in rendered
+    assert "**" not in rendered
+    assert "Key point about the release." in rendered
+    assert "• item one" in rendered
+    assert "code line stays verbatim" in rendered
+
+
+def test_answer_lines_wrap_bullets_with_hanging_indent():
+    palette = Palette(False)
+    lines = _answer_lines("- " + "word " * 30, width=40, palette=palette)
+    assert lines[0].startswith("• ")
+    assert all(line.startswith("  ") for line in lines[1:])
+    assert len(lines) > 1
+
+
+def test_pulse_text_includes_elapsed_hint_and_active_step():
+    detail = _detail(_task("running"))
+    text = _pulse_text(Palette(False), "running", detail, 12.7)
+    assert "Working" in text
+    assert "Write concise release notes" in text
+    assert "12s" in text
+    assert "ctrl-c to detach" in text
+    queued = _pulse_text(Palette(False), "queued", detail, 0.4)
+    assert queued.startswith("Queued")
+    assert "Write concise release notes" not in queued
+
+
+def test_pulse_text_never_exceeds_one_terminal_row():
+    detail = _detail(_task("running"))
+    detail["steps"][0]["description"] = "An extremely long active step description " * 4
+    for width in (100, 80, 60, 40, 24):
+        text = _pulse_text(Palette(False), "running", detail, 3725.0, width)
+        assert len(text) <= width - 2, f"width {width}: {len(text)} visible chars"
+        assert "……" not in text
+    narrow = _pulse_text(Palette(False), "running", detail, 3725.0, 40)
+    assert "Working" in narrow
+
+
+def test_pulse_truncates_overflowing_text_to_a_single_row(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "40")
+    monkeypatch.setenv("LINES", "24")
+    output = _TTYBuffer()
+    console = Console(output=output, color=False)
+    console.pulse("x" * 200)
+    written = output.getvalue()
+    payload = written.rsplit("\033[2K", 1)[-1]
+    assert len(payload) <= 40
+
+
+def test_age_is_compact_and_safe_on_bad_input():
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 7, 17, 12, 0, 0, tzinfo=UTC)
+    assert _age("2026-07-17T11:59:30Z", now=now) == "just now"
+    assert _age("2026-07-17T11:15:00Z", now=now) == "45m ago"
+    assert _age("2026-07-17T03:00:00Z", now=now) == "9h ago"
+    assert _age("2026-07-13T00:00:00Z", now=now) == "4d ago"
+    assert _age(None, now=now) == ""
+    assert _age("not-a-timestamp", now=now) == ""
+
+
+def test_shell_ctrl_c_once_warns_and_twice_quits():
+    state = {"calls": 0}
+
+    def interrupting_input(_prompt: str) -> str:
+        state["calls"] += 1
+        raise KeyboardInterrupt
+
+    output = io.StringIO()
+    console = Console(output=output, input_fn=interrupting_input, color=False)
+    with httpx.Client(base_url="http://test") as client:
+        run_shell(AgentUI(client, console=console, workspace="/workspace"))
+
+    assert state["calls"] == 2
+    assert "Press ctrl-c again to quit" in output.getvalue()
 
 
 def test_connection_failure_has_actionable_message():

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import shutil
 import sys
+import textwrap
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -15,6 +19,11 @@ import httpx
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 _SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+_ANSI = re.compile(r"\033\[[0-9;]*m")
+_INLINE_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_HEADING = re.compile(r"^#{1,4}\s+")
+_BULLET = re.compile(r"^(\s*)([-*])\s+")
+_NUMBERED = re.compile(r"^(\s*)(\d{1,2}[.)])\s+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +68,17 @@ class Console:
         self._transient = False
         self._spinner_index = 0
 
+    @property
+    def columns(self) -> int:
+        try:
+            return max(20, shutil.get_terminal_size().columns)
+        except (OSError, ValueError):
+            return 80
+
+    @property
+    def width(self) -> int:
+        return max(56, min(self.columns, 100))
+
     def clear_transient(self) -> None:
         if self._transient:
             self.output.write("\r\033[2K")
@@ -73,6 +93,11 @@ class Console:
     def pulse(self, text: str) -> None:
         if not self.interactive:
             return
+        # A pulse must never exceed one terminal row: a wrapped pulse breaks the
+        # carriage-return repaint and leaves a stale line behind on every poll.
+        limit = self.columns - 2
+        if len(_ANSI.sub("", text)) > limit:
+            text = _truncate(_ANSI.sub("", text), limit)
         glyph = _SPINNER[self._spinner_index % len(_SPINNER)]
         self._spinner_index += 1
         self.output.write(f"\r\033[2K{self.palette.cyan(glyph)} {text}")
@@ -100,6 +125,101 @@ def _step_glyph(status: str) -> str:
 
 def _count(value: int, singular: str) -> str:
     return f"{value} {singular if value == 1 else singular + 's'}"
+
+
+def _age(iso_timestamp: object, *, now: datetime | None = None) -> str:
+    """Compact relative age like '4m ago'; empty when the timestamp is unusable."""
+    if not isinstance(iso_timestamp, str):
+        return ""
+    try:
+        created = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    seconds = ((now or datetime.now(UTC)) - created).total_seconds()
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
+
+
+def _answer_lines(text: str, width: int, palette: Palette) -> list[str]:
+    """Render model output for the terminal: headings, bullets, inline bold, dim code."""
+    lines: list[str] = []
+    in_code = False
+    for raw in text.splitlines():
+        if raw.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            lines.append(palette.dim(f"  {raw.rstrip()}"))
+            continue
+        stripped = raw.rstrip()
+        if not stripped:
+            if lines and lines[-1] != "":
+                lines.append("")
+            continue
+        heading = _HEADING.match(stripped)
+        if heading:
+            content = _INLINE_BOLD.sub(r"\1", stripped[heading.end() :])
+            lines.append(palette.bold(content))
+            continue
+        bullet = _BULLET.match(stripped)
+        numbered = _NUMBERED.match(stripped)
+        if bullet:
+            indent = bullet.group(1)
+            initial = f"{indent}• "
+            body = stripped[bullet.end() :]
+        elif numbered:
+            indent = numbered.group(1)
+            initial = f"{indent}{numbered.group(2)} "
+            body = stripped[numbered.end() :]
+        else:
+            initial = ""
+            body = stripped
+        body = _INLINE_BOLD.sub(lambda match: palette.bold(match.group(1)), body)
+        wrapped = textwrap.wrap(
+            body,
+            width=width,
+            initial_indent=initial,
+            subsequent_indent=" " * len(initial),
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        lines.extend(wrapped or [initial.rstrip()])
+    while lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _pulse_text(
+    palette: Palette, status: str, detail: dict[str, Any], elapsed: float, width: int = 100
+) -> str:
+    base = {
+        "queued": "Queued",
+        "planning": "Planning",
+        "running": "Working",
+        "waiting_for_tool": "Running a tool",
+        "paused": "Paused",
+    }.get(status, "Waiting")
+    hint = f"({int(elapsed)}s · ctrl-c to detach)"
+    # Budget one terminal row: glyph + space (2), ellipsis + space (2), then the hint.
+    room_for_step = width - 2 - len(base) - 2 - len(hint) - len(" · ")
+    if status in {"running", "waiting_for_tool"} and room_for_step >= 12:
+        active = next(
+            (step for step in detail.get("steps") or [] if step.get("status") == "active"),
+            None,
+        )
+        if active and active.get("description"):
+            base = f"{base} · {_truncate(active['description'], min(room_for_step, 44))}"
+    ellipsis = "" if base.endswith("…") else "…"
+    if 2 + len(base) + len(ellipsis) + 1 + len(hint) > width:
+        return _truncate(f"{base}{ellipsis}", width - 2)
+    return f"{base}{ellipsis} {palette.dim(hint)}"
 
 
 def _action_label(action: dict[str, Any]) -> str:
@@ -146,6 +266,30 @@ def _error_detail(response: httpx.Response) -> str:
         return response.text.strip() or f"HTTP {response.status_code}"
     detail = body.get("detail") if isinstance(body, dict) else None
     return str(detail or f"HTTP {response.status_code}")
+
+
+def _frame(console: Console, title: str, rows: list[str], *, tone: str = "yellow") -> None:
+    """Draw a titled box. Rows must be plain text; they are truncated, never wrapped."""
+    color = getattr(console.palette, tone)
+    inner = max([len(title) + 2, 24, *(len(row) for row in rows)])
+    inner = min(inner, console.width - 4)
+    console.line(color(f"╭─ {title} " + "─" * (inner - len(title) - 1) + "╮"))
+    for row in rows:
+        console.line(f"{color('│')} {_truncate(row, inner).ljust(inner)} {color('│')}")
+    console.line(color("╰" + "─" * (inner + 2) + "╯"))
+
+
+def _banner(console: Console, workspace: Path) -> None:
+    palette = console.palette
+    rows = ["Nous — your local personal agent", f"Workspace  {workspace}"]
+    inner = min(max(len(row) for row in rows), console.width - 4)
+    rows = [_truncate(row, inner) for row in rows]
+    console.line(palette.dim("╭" + "─" * (inner + 2) + "╮"))
+    for index, row in enumerate(rows):
+        body = palette.bold(row.ljust(inner)) if index == 0 else palette.dim(row.ljust(inner))
+        console.line(f"{palette.dim('│')} {body} {palette.dim('│')}")
+    console.line(palette.dim("╰" + "─" * (inner + 2) + "╯"))
+    console.line(palette.dim("Type a request · /help for commands · ctrl-c twice to quit"))
 
 
 class AgentUI:
@@ -314,6 +458,28 @@ class AgentUI:
                 return action
         return None
 
+    def _confirm_prompt(self, task_id: str, action: dict[str, Any]) -> bool:
+        console = self.console
+        console.line(console.palette.dim("  y approve · n not now · c cancel task"))
+        try:
+            answer = console.prompt(f"{console.palette.cyan('❯')} ").strip().lower()
+        except EOFError:
+            console.line(console.palette.dim(f"Detached; task remains waiting ({task_id})"))
+            return False
+        if answer in {"y", "yes"}:
+            self._request(
+                "POST",
+                f"/task/{task_id}/confirm",
+                json={"action_id": action["action_id"]},
+            )
+            console.line(console.palette.green("✓ Approved exact action"))
+            return True
+        if answer in {"c", "cancel"}:
+            self._request("POST", f"/task/{task_id}/cancel")
+            return True
+        console.line(console.palette.dim(f"Detached; task remains waiting ({task_id})"))
+        return False
+
     def _handle_waiting(self, task_id: str, detail: dict[str, Any]) -> bool:
         task = detail["task"]
         action = self._confirmation_action(detail)
@@ -343,40 +509,17 @@ class AgentUI:
             )
             if external_call is not None:
                 categories = ", ".join(external_call.get("data_categories") or [])
-                self.console.line(
-                    self.console.palette.yellow("External action confirmation required")
+                _frame(
+                    self.console,
+                    "External action confirmation required",
+                    [
+                        f"Action    {_action_label(action)}",
+                        f"Provider  {external_call.get('provider', '?')}",
+                        f"Host      {external_call.get('host', '?')}",
+                        f"Sends     {categories or 'unspecified'}",
+                    ],
                 )
-                self.console.line(f"  Provider: {external_call.get('provider', '?')}")
-                self.console.line(f"  Exact host: {external_call.get('host', '?')}")
-                self.console.line(f"  Data leaving this machine: {categories or 'unspecified'}")
-                try:
-                    answer = (
-                        self.console.prompt("Approve? [y]es / [n]ot now / [c]ancel task: ")
-                        .strip()
-                        .lower()
-                    )
-                except EOFError:
-                    self.console.line(
-                        self.console.palette.dim(f"Detached; task remains waiting ({task_id})")
-                    )
-                    return False
-                if answer in {"y", "yes"}:
-                    self._request(
-                        "POST",
-                        f"/task/{task_id}/confirm",
-                        json={"action_id": action["action_id"]},
-                    )
-                    self.console.line(
-                        self.console.palette.green("✓ Approved exact external action")
-                    )
-                    return True
-                if answer in {"c", "cancel"}:
-                    self._request("POST", f"/task/{task_id}/cancel")
-                    return True
-                self.console.line(
-                    self.console.palette.dim(f"Detached; task remains waiting ({task_id})")
-                )
-                return False
+                return self._confirm_prompt(task_id, action)
             path = (action.get("arguments") or {}).get("path", "?")
             prior = action.get("prior_state") or {}
             prior_content = str(prior.get("content", ""))
@@ -389,41 +532,22 @@ class AgentUI:
                 old_bytes = len(prior_content.encode("utf-8"))
             new_content = (action.get("arguments") or {}).get("content", "")
             new_bytes = len(new_content.encode("utf-8")) if isinstance(new_content, str) else 0
-            self.console.line(self.console.palette.yellow("Overwrite confirmation required"))
-            self.console.line(f"  File: {path}")
-            self.console.line(f"  Existing: {old_bytes} bytes  →  New: {new_bytes} bytes")
-            try:
-                answer = (
-                    self.console.prompt("Approve? [y]es / [n]ot now / [c]ancel task: ")
-                    .strip()
-                    .lower()
-                )
-            except EOFError:
-                self.console.line(
-                    self.console.palette.dim(f"Detached; task remains waiting ({task_id})")
-                )
-                return False
-            if answer in {"y", "yes"}:
-                self._request(
-                    "POST",
-                    f"/task/{task_id}/confirm",
-                    json={"action_id": action["action_id"]},
-                )
-                self.console.line(self.console.palette.green("✓ Approved exact overwrite"))
-                return True
-            if answer in {"c", "cancel"}:
-                self._request("POST", f"/task/{task_id}/cancel")
-                return True
-            self.console.line(
-                self.console.palette.dim(f"Detached; task remains waiting ({task_id})")
+            _frame(
+                self.console,
+                "Overwrite confirmation required",
+                [
+                    f"File      {path}",
+                    f"Existing  {old_bytes} bytes → New {new_bytes} bytes",
+                ],
             )
-            return False
+            return self._confirm_prompt(task_id, action)
 
         question = task.get("result") or "The agent needs more information."
-        self.console.line(self.console.palette.yellow("Nous needs your input"))
-        self.console.line(f"  {question}")
+        self.console.line(self.console.palette.yellow("? Nous needs your input"))
+        for line in _answer_lines(str(question), self.console.width - 4, self.console.palette):
+            self.console.line(f"  {line}")
         try:
-            answer = self.console.prompt("› ").strip()
+            answer = self.console.prompt(f"{self.console.palette.cyan('❯')} ").strip()
         except EOFError:
             self.console.line(self.console.palette.dim(f"Detached ({task_id})"))
             return False
@@ -438,15 +562,16 @@ class AgentUI:
     def _render_terminal(self, detail: dict[str, Any], elapsed: float) -> None:
         task = detail["task"]
         status = task["status"]
+        palette = self.console.palette
         self.console.line()
         if status == "completed":
-            self.console.line(self.console.palette.bold("Nous"))
+            self.console.line(palette.bold(palette.cyan("✳ Nous")))
         elif status == "cancelled":
-            self.console.line(self.console.palette.dim("Cancelled"))
+            self.console.line(palette.dim("Cancelled"))
         elif status == "expired":
-            self.console.line(self.console.palette.red("Deadline expired"))
+            self.console.line(palette.red("Deadline expired"))
         else:
-            self.console.line(self.console.palette.red("Failed"))
+            self.console.line(palette.red("Failed"))
         if task.get("result"):
             result = task["result"]
             try:
@@ -459,7 +584,8 @@ class AgentUI:
                 if completed:
                     self.console.line(f"Completed before stop: {', '.join(completed)}")
             else:
-                self.console.line(str(result))
+                for line in _answer_lines(str(result), self.console.width - 2, palette):
+                    self.console.line(line)
         spent = task.get("spent") or {}
         decisions = int(spent.get("steps", 0))
         tool_calls = int(spent.get("tool_calls", 0))
@@ -489,13 +615,13 @@ class AgentUI:
                 if status != last_status and not self.console.interactive:
                     last_status = status
                 self.console.pulse(
-                    {
-                        "queued": "Waiting for worker…",
-                        "planning": "Planning…",
-                        "running": "Agent is working…",
-                        "waiting_for_tool": "Tool is running…",
-                        "paused": "Paused",
-                    }.get(status, "Waiting…")
+                    _pulse_text(
+                        self.console.palette,
+                        status,
+                        detail,
+                        time.monotonic() - started,
+                        self.console.columns,
+                    )
                 )
                 self.sleep_fn(self.poll_interval)
         except KeyboardInterrupt:
@@ -503,7 +629,9 @@ class AgentUI:
             self.console.line()
             try:
                 answer = (
-                    self.console.prompt(f"Task {task_id} is still durable. [c]ancel / [d]etach: ")
+                    self.console.prompt(
+                        f"Task {task_id} is durable and keeps running. [d]etach / [c]ancel: "
+                    )
                     .strip()
                     .lower()
                 )
@@ -518,13 +646,38 @@ class AgentUI:
 
 
 def shell_help(console: Console) -> None:
-    console.line("Commands")
-    console.line("  /new                start a fresh conversation")
-    console.line("  /tasks              list recent tasks")
-    console.line("  /watch TASK_ID      attach to a task")
-    console.line("  /cancel TASK_ID     cancel a task")
-    console.line("  /help               show this help")
-    console.line("  /quit               exit; durable tasks keep running")
+    console.line(console.palette.bold("Commands"))
+    entries = (
+        ("/new", "start a fresh conversation"),
+        ("/tasks", "list recent tasks"),
+        ("/watch <task-id>", "attach to a task"),
+        ("/cancel <task-id>", "cancel a task"),
+        ("/help", "show this help"),
+        ("/quit", "exit; durable tasks keep running"),
+    )
+    for command, description in entries:
+        console.line(
+            f"  {console.palette.cyan(command.ljust(18))}{console.palette.dim(description)}"
+        )
+
+
+def _render_recent_tasks(console: Console, tasks: list[dict[str, Any]]) -> None:
+    if not tasks:
+        console.line(console.palette.dim("No tasks yet."))
+        return
+    console.line(console.palette.bold("Recent tasks"))
+    glyphs = {
+        "completed": console.palette.green("✓"),
+        "failed": console.palette.red("×"),
+        "cancelled": console.palette.dim("–"),
+        "expired": console.palette.red("×"),
+    }
+    for task in reversed(tasks[-10:]):
+        glyph = glyphs.get(task["status"], console.palette.cyan("●"))
+        console.line(f"  {glyph} {_truncate(task['goal'], 72)}")
+        age = _age(task.get("created_at"))
+        detail = " · ".join(part for part in (task["task_id"], task["status"], age) if part)
+        console.line(console.palette.dim(f"    {detail}"))
 
 
 def run_shell(
@@ -533,16 +686,23 @@ def run_shell(
     session_id: str | None = None,
 ) -> None:
     console = ui.console
-    console.line(f"{console.palette.bold('nous')} {console.palette.dim('· personal agent')}")
-    console.line(console.palette.dim(f"Workspace · {ui.workspace}"))
-    console.line(console.palette.dim("Type a request. /help for commands."))
+    _banner(console, ui.workspace)
     shell_session_id = session_id
+    interrupted = False
     while True:
         try:
-            goal = console.prompt("\n› ").strip()
-        except (EOFError, KeyboardInterrupt):
+            goal = console.prompt(f"\n{console.palette.cyan('❯')} ").strip()
+        except EOFError:
             console.line()
             return
+        except KeyboardInterrupt:
+            if interrupted:
+                console.line()
+                return
+            interrupted = True
+            console.line(console.palette.dim("\nPress ctrl-c again to quit"))
+            continue
+        interrupted = False
         if not goal:
             continue
         if goal in {"/quit", "/exit"}:
@@ -563,19 +723,7 @@ def run_shell(
             except RuntimeError as error:
                 console.line(console.palette.red(f"Could not list tasks: {error}"))
                 continue
-            if not tasks_response:
-                console.line(console.palette.dim("No tasks yet."))
-                continue
-            console.line(console.palette.bold("Recent tasks"))
-            for task in reversed(tasks_response[-10:]):
-                glyph = {
-                    "completed": "✓",
-                    "failed": "×",
-                    "cancelled": "–",
-                    "expired": "×",
-                }.get(task["status"], "●")
-                console.line(f"  {glyph} {_truncate(task['goal'], 72)}")
-                console.line(console.palette.dim(f"    {task['task_id']} · {task['status']}"))
+            _render_recent_tasks(console, tasks_response)
             continue
         command, separator, argument = goal.partition(" ")
         if command == "/watch" and separator and argument.strip():

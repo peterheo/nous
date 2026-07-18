@@ -91,7 +91,9 @@ def main() -> None:
                     goal = args.goal
                     if goal is None:
                         try:
-                            goal = console.prompt("What would you like me to do?\n› ").strip()
+                            goal = console.prompt(
+                                f"What would you like me to do?\n{console.palette.cyan('❯')} "
+                            ).strip()
                         except (EOFError, KeyboardInterrupt):
                             console.line()
                             return
