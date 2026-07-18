@@ -52,7 +52,16 @@ _PATTERNS = (
 )
 _TOKEN = re.compile(r"\S{20,}")
 _HIGH_ENTROPY_PATH_MIN_CHARS = 20
-_HIGH_ENTROPY_PATH_THRESHOLD = 4.2
+# Path-segment credential heuristic works on the case-folded, separator-free
+# segment: separators and letter case are what carry human word structure, so
+# folding collapses slugs toward natural-language entropy while random tokens
+# stay dense. Hex's 16-char alphabet caps folded entropy at exactly 4.0, so the
+# strict 4.0 floor preserves the recorded hex-in-path blind spot by construction.
+_PATH_SEPARATORS = re.compile(r"[-_.+()~,]")
+_DIGIT_LETTER_EDGE = re.compile(r"\d[a-z]|[a-z]\d")
+_FOLDED_STRONG_THRESHOLD = 4.45
+_FOLDED_WEAK_THRESHOLD = 4.0
+_MIN_DIGIT_LETTER_EDGES = 4
 
 
 def _entropy(token: str) -> float:
@@ -78,17 +87,28 @@ def _queryless_public_url(token: str) -> bool:
     )
 
 
+def _segment_is_credential_like(segment: str) -> bool:
+    if len(segment) < _HIGH_ENTROPY_PATH_MIN_CHARS:
+        return False
+    folded = _PATH_SEPARATORS.sub("", segment.lower())
+    if not folded:
+        return False
+    entropy = _entropy(folded)
+    if entropy > _FOLDED_STRONG_THRESHOLD:
+        return True
+    return (
+        entropy > _FOLDED_WEAK_THRESHOLD
+        and len(_DIGIT_LETTER_EDGE.findall(folded)) >= _MIN_DIGIT_LETTER_EDGES
+    )
+
+
 def _public_url_has_high_entropy_path_segment(token: str) -> bool:
     normalized = token.strip("'\"[]{}(),")
     try:
         path = urlsplit(normalized).path
     except ValueError:
         return False
-    return any(
-        len(segment) >= _HIGH_ENTROPY_PATH_MIN_CHARS
-        and _entropy(segment) > _HIGH_ENTROPY_PATH_THRESHOLD
-        for segment in path.split("/")
-    )
+    return any(_segment_is_credential_like(segment) for segment in path.split("/"))
 
 
 def check(value: str) -> SecretMatch | None:

@@ -1,5 +1,29 @@
 # Decisions
 
+## Path-segment secret heuristic folds case and separators (2026-07-18)
+
+Live task `task_308bf030` (dinner search) failed twice with `secret_detected` and tripped the
+identical-observation loop detector: TripAdvisor result URLs like
+`/Restaurants-g60763-New_York_City_New_York.html` are queryless public URLs whose long
+mixed-case slugs exceed the Phase 4 §6.4 path-segment threshold of 4.2 bits/character, because
+character entropy grows with distinct characters regardless of whether the segment is a random
+token or five English words. Measurement showed raw entropy cannot separate the classes at all:
+random hex sits at 3.7–3.9 (below the old threshold — it was never caught), while innocent
+slugs reach 4.58.
+
+Deviation from the §6.4 constant, same detection intent: the segment is first folded —
+lowercased, separators `-_.+()~,` removed — because case and separators are precisely what
+carry human word structure; folding collapses slugs toward natural-language entropy while
+random tokens stay dense. A folded segment (still ≥ 20 characters pre-fold) is credential-like
+when its entropy exceeds 4.45, or exceeds 4.0 with at least four digit↔letter transitions —
+credentials interleave digits throughout, slugs cluster them (`g60763`, `2026`). Hex's 16-char
+alphabet caps folded entropy at exactly 4.0, so the strict floor preserves the previously
+recorded hex-in-path blind spot by construction rather than by exception. Fixture classes in
+`test_memory_extraction.py` pin both sides: six token shapes (base64url short/long, OAuth-code,
+ghp-, AIza-style) must flag; eight real slug shapes must pass. The prior must-catch fixture
+(`Ab3dE5fG7hI9jK1mN3pQ5rS7`) still flags. Verified live: the same dinner query now completes
+with `web_search` succeeding (`task_5df10111`).
+
 ## Shell polish round two: banner, /status, completion, two-tier calls (2026-07-18)
 
 The interactive shell adopts the interaction grammar of contemporary agent CLIs while staying

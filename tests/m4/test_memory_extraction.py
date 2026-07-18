@@ -168,8 +168,19 @@ def test_known_webhook_urls_are_detected_explicitly(webhook_url):
     assert match is not None and match.pattern == "webhook_url"
 
 
-def test_queryless_public_url_rejects_a_high_entropy_path_segment():
-    match = secrets.check("https://example.com/hooks/Ab3dE5fG7hI9jK1mN3pQ5rS7")
+@pytest.mark.parametrize(
+    "token_path_url",
+    [
+        "https://example.com/hooks/Ab3dE5fG7hI9jK1mN3pQ5rS7",
+        "https://example.com/t/IC4QxTrel4ZAwCqDqohLW-mh65gDIisg",
+        "https://example.com/s/OnO_KcTCuLWoroD--qxhFK-6JVee-23oWYoPm-E7npduuFSwOMVM",
+        "https://example.com/auth/H4mhwOy2_11UUKfoYTUsulgazL-Akw7F63eUqTwO_C8",
+        "https://example.com/k/ghp_x7Yq2mVt9zKpLbNw3RcJdA8fUgHs5eXaTiWo",
+        "https://example.com/key/AIzaSyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY",
+    ],
+)
+def test_queryless_public_url_rejects_a_high_entropy_path_segment(token_path_url):
+    match = secrets.check(token_path_url)
 
     assert match is not None and match.pattern == "high_entropy"
 
@@ -184,6 +195,16 @@ def test_queryless_public_url_rejects_a_high_entropy_path_segment():
             "https://api.example.com/resources/"
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         ),
+        # Live search results (task_308bf030): long human slugs must not read
+        # as credentials just because mixed case piles up distinct characters.
+        "https://www.tripadvisor.com/Restaurants-g60763-New_York_City_New_York.html",
+        "https://www.tripadvisor.com/Restaurants-g34678-Tampa_Florida.html",
+        "https://en.wikipedia.org/wiki/The_Hitchhikers_Guide_to_the_Galaxy_(disambiguation)",
+        "https://example.com/blog/best-cheap-eats-downtown-los-angeles-2026-guide",
+        "https://example.com/docs/How_to_Configure_PostgreSQL_16_Replication.html",
+        "https://example.com/learn/JavaScript-Promises-An-In-Depth-Tutorial",
+        "https://example.com/lists/Top10RestaurantsInNewYorkCity2026",
+        "https://example.com/reviews/iPhone-17-Pro-Max-Review-and-Benchmarks",
     ],
 )
 def test_ordinary_queryless_public_url_paths_remain_allowed(public_url):
