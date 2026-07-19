@@ -320,7 +320,12 @@ The production list is the smallest set supported by Phase 3 usage:
   but path segments of at least 20 characters above 4.2 bits/character are still rejected and known
   Slack/Discord webhook shapes are explicit credential matches. Every other explicit credential
   pattern remains enforced; any result that is actually redacted fails the tool with
-  `secret_detected` instead of becoming usable evidence.
+  `secret_detected` instead of becoming usable evidence — except that at the final
+  observation scan, matched spans are replaced in place with `[REDACTED]` and the
+  observation continues; an observation that still matches after replacement, or that
+  needed more than the configured maximum of in-place redactions (default 10), fails
+  whole, and nothing pre-redaction is ever persisted, returned, or evented (amendment
+  ratified 2026-07-19, DECISIONS.md; design in DESIGN_OBSERVATION_TOKEN_REDACTION.md).
 - `web_fetch(url)` — read-only external GET; class `verifiable` (the response is its receipt);
   HTTPS and exact-host allowlist only; no redirects; output uses the same cap and untrusted
   observation envelope. It exists to inspect sources returned by `web_search`, not to grant

@@ -1,5 +1,29 @@
 # Decisions
 
+## Ratified: token-level redaction for tool observations (2026-07-19)
+
+The operator ratified `DESIGN_OBSERVATION_TOKEN_REDACTION.md` as proposed,
+answering its §8 questions: (1) uniform scope — every tool observation at
+the gateway's final scan, list-shaped per-item drop still running first,
+no per-tool designation mechanism; (2) a density cutoff — more than 10
+redactions in one observation fails the tool whole anyway, as a config
+default, on the exfiltration-bait rationale; (3) no disclosure-text
+change — disclosure describes what leaves the machine, not what returns.
+
+This enacts exactly the two amendments named in the design's §4, and no
+others: the `BUILD_SPEC_PHASE4.md` §6.5 fail-whole sentence gains the
+redact-in-place-with-re-scan-backstop exception, and the `CLAUDE.md` hard
+rule now reads "rejects inputs and memory writes, and redacts tool
+observations in place." Every other detector sink keeps reject semantics
+per the design's §3 inventory. The worst case remains the status quo: an
+observation still matching after replacement fails `secret_detected`, and
+nothing pre-redaction is ever persisted, returned, or evented.
+
+Implementation is a separate step (tests first per the workflow), with
+live re-verification against the recorded failing page
+(sqlite.org/wal.html) required before the limitation rows in
+`LIVE_EXA_ATTACH.md` can be marked superseded.
+
 ## Exa attached live; keep/drop trial clock started (2026-07-19)
 
 The operator placed `exa-api-key` in the root-only file store (the harness

@@ -19,10 +19,11 @@ was ratified, built, and posture-verified (M26–M29, 2026-07-19);
 `PHASE7_GATES.md` records its green posture. `DESIGN_PHASE7_INGESTION.md`
 remains the superseded draft;
 `OPERATIONS_DURABILITY.md` remains a draft with no authority.
-`DESIGN_OBSERVATION_TOKEN_REDACTION.md` is a draft with no authority: it
-proposes amending the fail-whole secrets posture for tool observations
-(BUILD_SPEC_PHASE4 §6.5) and MUST NOT be implemented without the
-operator's ratifying DECISIONS.md entry naming its §4 amendments.
+`DESIGN_OBSERVATION_TOKEN_REDACTION.md` was ratified 2026-07-19
+(DECISIONS.md entry naming its §4 amendments; §8 questions answered as
+proposed): tool observations get in-place token redaction with a re-scan
+backstop and a >10-redaction density cutoff. Implementation is pending,
+tests first; live re-verification against sqlite.org/wal.html closes it.
 
 ## Authority order
 1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
@@ -91,8 +92,9 @@ operator's ratifying DECISIONS.md entry naming its §4 amendments.
 - All SQLite access goes through `harness/store/`. No raw SQL elsewhere.
 - The three transaction contracts in BUILD_SPEC §5.1 (turn commit,
   supersession, deletion) are inviolable — never split them.
-- Never log or store secret values; the secrets detector rejects, and events
-  record only the pattern name.
+- Never log or store secret values; the secrets detector rejects inputs and
+  memory writes, and redacts tool observations in place (re-scan backstop,
+  density cutoff, ratified 2026-07-19); events record only the pattern name.
 - Structured LLM output only via `response_format json_schema`; never parse
   JSON out of free text.
 - Respect the stop lines in BUILD_SPEC §9, BUILD_SPEC_PHASE3 §9,

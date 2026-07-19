@@ -1,11 +1,13 @@
 # Design: Token-Level Redaction for Tool Observations
 
-**Status: draft, no authority.** Nothing in this document is buildable
-until the operator ratifies it through a `DECISIONS.md` entry naming the
-two spec amendments in §4 (the M17 pattern). It proposes an amendment to
-a hard rule; absent that entry, the current fail-whole posture in
-`BUILD_SPEC_PHASE4.md` §6.5 remains binding and the limitation recorded in
-`build_history/phase5/verification/LIVE_EXA_ATTACH.md` stands.
+**Status: ratified 2026-07-19** by the `DECISIONS.md` entry naming the two
+§4 amendments (the M17 pattern), with the §8 questions answered as
+proposed: uniform scope, >10-redaction density cutoff as a config default,
+no disclosure-text change. `BUILD_SPEC_PHASE4.md` §6.5 and the `CLAUDE.md`
+hard rule now carry the amended text; this document remains rationale.
+Implementation is pending (tests first); the limitation recorded in
+`build_history/phase5/verification/LIVE_EXA_ATTACH.md` stands until the
+live re-verification against sqlite.org/wal.html passes.
 
 ## 1. Problem
 
