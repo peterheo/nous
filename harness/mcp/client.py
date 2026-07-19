@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
 import threading
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -109,7 +110,8 @@ class MCPClient:
         self._session_factory = session_factory
         self._stderr_limit_bytes = stderr_limit_bytes
         self._stderr = CappedStderr(stderr_limit_bytes)
-        self._stack: AsyncExitStack | None = None
+        self._runner: asyncio.Task[None] | None = None
+        self._runner_shutdown: asyncio.Event | None = None
         self._session: Any = None
         self._config: Any = None
         self._tools_changed: Callable[[], Awaitable[None]] | None = None
@@ -135,53 +137,77 @@ class MCPClient:
             await self.refuse_server_request(name)
 
     async def _open_sdk_session(self, config: Any, message_handler: Any, stderr: CappedStderr):
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-        try:
-            if config.transport == "http":
-                headers = (
-                    {"Authorization": f"Bearer {config.credential}"} if config.credential else None
-                )
-                http_client = await stack.enter_async_context(
-                    httpx.AsyncClient(
-                        headers=headers,
-                        transport=config.http_transport,
-                        follow_redirects=False,
-                        timeout=config.timeout_s,
+        # The SDK transports hold anyio cancel scopes that MUST be entered
+        # and exited by the same asyncio task. Lifecycle requests arrive on
+        # different request tasks (enable connects, a later test/policy/
+        # disable tears down), so a dedicated owner task holds the exit
+        # stack for the session's whole life and unwinds it in place.
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Future[Any] = loop.create_future()
+        shutdown = asyncio.Event()
+
+        async def run() -> None:
+            try:
+                async with AsyncExitStack() as stack:
+                    if config.transport == "http":
+                        headers = (
+                            {"Authorization": f"Bearer {config.credential}"}
+                            if config.credential
+                            else None
+                        )
+                        http_client = await stack.enter_async_context(
+                            httpx.AsyncClient(
+                                headers=headers,
+                                transport=config.http_transport,
+                                follow_redirects=False,
+                                timeout=config.timeout_s,
+                            )
+                        )
+                        read, write, _session_id = await stack.enter_async_context(
+                            streamable_http_client(config.url, http_client=http_client)
+                        )
+                    else:
+                        clean_env = {key: "" for key in DEFAULT_INHERITED_ENV_VARS}
+                        clean_env.update(config.env)
+                        if config.credential:
+                            clean_env["MCP_CREDENTIAL"] = config.credential
+                        # The per-server working directory is harness-owned
+                        # state; spawning with a cwd that does not exist yet
+                        # fails, so a fresh server's first enable creates it.
+                        Path(config.state_dir).mkdir(parents=True, exist_ok=True)
+                        params = StdioServerParameters(
+                            command=config.command,
+                            args=list(config.args),
+                            env=clean_env,
+                            cwd=config.state_dir,
+                        )
+                        read, write = await stack.enter_async_context(
+                            stdio_client(params, errlog=stderr)
+                        )
+                    session = await stack.enter_async_context(
+                        ClientSession(
+                            read,
+                            write,
+                            read_timeout_seconds=timedelta(seconds=config.timeout_s),
+                            message_handler=message_handler,
+                        )
                     )
-                )
-                read, write, _session_id = await stack.enter_async_context(
-                    streamable_http_client(config.url, http_client=http_client)
-                )
-            else:
-                clean_env = {key: "" for key in DEFAULT_INHERITED_ENV_VARS}
-                clean_env.update(config.env)
-                if config.credential:
-                    clean_env["MCP_CREDENTIAL"] = config.credential
-                # The per-server working directory is harness-owned state;
-                # spawning with a cwd that does not exist yet fails, so a
-                # fresh server's first enable must create it here.
-                Path(config.state_dir).mkdir(parents=True, exist_ok=True)
-                params = StdioServerParameters(
-                    command=config.command,
-                    args=list(config.args),
-                    env=clean_env,
-                    cwd=config.state_dir,
-                )
-                read, write = await stack.enter_async_context(stdio_client(params, errlog=stderr))
-            session = await stack.enter_async_context(
-                ClientSession(
-                    read,
-                    write,
-                    read_timeout_seconds=timedelta(seconds=config.timeout_s),
-                    message_handler=message_handler,
-                )
-            )
+                    ready.set_result(session)
+                    await shutdown.wait()
+            except BaseException as error:
+                if not ready.done():
+                    ready.set_exception(error)
+                    return
+                raise
+
+        self._runner = asyncio.create_task(run())
+        self._runner_shutdown = shutdown
+        try:
+            return await ready
         except BaseException:
-            await stack.aclose()
+            self._runner = None
+            self._runner_shutdown = None
             raise
-        self._stack = stack
-        return session
 
     async def connect(
         self,
@@ -205,18 +231,25 @@ class MCPClient:
             if protocol not in SUPPORTED_PROTOCOL_VERSIONS:
                 raise MCPProtocolError(f"unsupported_protocol_version:{protocol}")
         except BaseException:
-            if self._stack is not None:
-                await self._stack.aclose()
-                self._stack = None
+            await self._stop_runner()
             self._stderr.close()
             raise
         self._session = session
 
+    async def _stop_runner(self) -> None:
+        runner, self._runner = self._runner, None
+        shutdown, self._runner_shutdown = self._runner_shutdown, None
+        if runner is None:
+            return
+        if shutdown is not None:
+            shutdown.set()
+        with suppress(Exception):
+            await runner
+
     async def disconnect(self) -> None:
         session, self._session = self._session, None
-        if self._stack is not None:
-            stack, self._stack = self._stack, None
-            await stack.aclose()
+        if self._runner is not None:
+            await self._stop_runner()
         elif session is not None and hasattr(session, "aclose"):
             await session.aclose()
         self._stderr.close()

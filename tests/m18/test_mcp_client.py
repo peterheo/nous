@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import json
 from dataclasses import dataclass, replace
@@ -280,3 +281,37 @@ async def test_official_sdk_spawns_clean_stdio_and_waits_for_shutdown(tmp_path, 
     assert result == {"home": "", "safe": "operator-value", "cwd": str(state_dir)}
     await client.disconnect()
     assert (state_dir / "stdio-stopped").read_text(encoding="utf-8") == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_sdk_session_survives_cross_task_lifecycle(tmp_path, monkeypatch):
+    """Connect on one task, reconnect and tear down from others: the SDK's
+    anyio cancel scopes must unwind in the task that entered them (regression:
+    the first production enable→test sequence raised 'Attempted to exit a
+    cancel scope that isn't the current tasks's current cancel scope')."""
+    monkeypatch.setenv("HOME", "/must-not-inherit")
+    fake = Path(__file__).parents[1] / "fixtures" / "fake_mcp_stdio.py"
+
+    def config(name: str) -> ServerConfig:
+        return ServerConfig.stdio(
+            name,
+            str(Path(__import__("sys").executable).resolve()),
+            [str(fake.resolve())],
+            env={"SAFE": "operator-value"},
+            purpose="cross-task lifecycle test",
+            state_dir=tmp_path / name,
+        )
+
+    client = MCPClient()
+    await asyncio.get_running_loop().create_task(client.connect(config("first")))
+    assert client.connected
+
+    # Reconnect from a second task (the /test and policy-refresh shape).
+    await asyncio.get_running_loop().create_task(client.connect(config("second")))
+    tools = await client.list_tools()
+    assert [tool.name for tool in tools] == ["environment"]
+
+    # Tear down from a third task (the disable/removal shape).
+    await asyncio.get_running_loop().create_task(client.disconnect())
+    assert not client.connected
+    assert (tmp_path / "second" / "stdio-stopped").read_text(encoding="utf-8") == "stopped"
