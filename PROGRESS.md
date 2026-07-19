@@ -1,5 +1,17 @@
 # Progress
 
+## M26 — Phase 7 governance ratified, nothing implemented (2026-07-19)
+
+The project owner explicitly ratified passive ingestion and memory provenance,
+promoting the draft to normative `BUILD_SPEC_PHASE7.md` with zero stop-line
+amendments. The M26 record adds the authority/workflow rules, a product-goal
+decision, three accepted risk rows (durable prompt injection, quiet corpus skew,
+sensitivity aggregation), and explicit renewed acceptance of MCP poisoning and
+behavioral drift for a durable-memory write path. Phase 5 and Phase 6 posture
+reports remain green; M27 is authorized to begin test-first. No runtime code,
+schema, dependency, or production configuration changed, and ingestion remains
+dormant by specification.
+
 ## First MCP server attached live: nous-status (2026-07-19)
 
 Ratified and attached the first production MCP server under the Phase 5 model: `nous-status`, an

@@ -1,5 +1,30 @@
 # Decisions
 
+## Phase 7 ratified: passive ingestion with provenance-first containment (2026-07-19)
+
+The project owner explicitly ratified `DESIGN_PHASE7_INGESTION.md` as the
+normative Phase 7 specification and directed implementation under the existing
+project conventions. It is promoted as `BUILD_SPEC_PHASE7.md`. The product-goal
+authority decision is that memory formed only from chat turns cannot compound
+over standing operator-selected sources; Phase 7 therefore adds an
+operator-ratified source registry and a bounded list→deduplicate→extract pipeline
+inside ordinary dispatched task actions. The alternative — retain chat-only
+memory and leave MCP/calendar/document content transient — was declined.
+
+Phase 7 amends zero prior stop lines. MCP and `web_fetch` remain the only
+ratified transports; schedules provide cadence but perform no fetching; sources
+are operator-only, purpose-bound, and dormant by default. External content is
+data, never instruction or authority. It cannot name infrastructure into effect,
+supersede human-sourced facts automatically, exceed `confidence='inferred'`, or
+enter core memory without a human review resolution. No new dependency is
+authorized.
+
+The owner also explicitly renewed acceptance of MCP tool-description poisoning
+and behavioral drift now that server-authored content may enter durable memory,
+and accepted the three Phase 7 residual risks: durable prompt injection, quiet
+corpus skew, and sensitivity aggregation. This is an M26 governance decision,
+not a Phase 4 §7 activation; that ledger and every prior stop line survive.
+
 ## First MCP server ratified: nous-status, operator-built and read-only (2026-07-19)
 
 The first production server attached under the Phase 5 ratification model is `nous-status`

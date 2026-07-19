@@ -13,8 +13,11 @@ client) is built and posture-verified (M17–M21, 2026-07-18);
 posture-verified (M22–M25, 2026-07-18);
 `BUILD_SPEC_PHASE6.md` governs it, including the single
 stop-line amendment its §0.2 names exhaustively; its M23 entry gate requires
-Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
-`OPERATIONS_DURABILITY.md` are drafts with no authority.
+Phase 5 fully built first. Phase 7 (passive ingestion and memory provenance)
+was ratified by the project owner on 2026-07-19; `BUILD_SPEC_PHASE7.md`
+governs it, proposes zero stop-line amendments, and proceeds M26→M29 with M26
+governance complete. `DESIGN_PHASE7_INGESTION.md` remains the superseded draft;
+`OPERATIONS_DURABILITY.md` remains a draft with no authority.
 
 ## Authority order
 1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
@@ -30,8 +33,11 @@ Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
    where it and prior text differ on that scope, it wins, but only through
    the single stop-line amendment named in its §0.2. Its §0 entry gate
    governs M23+.
-6. `cognitive_agent_harness_design_v5.md` — rationale and background only.
-7. This file — working conventions.
+6. `BUILD_SPEC_PHASE7.md` — normative for passive-ingestion and external
+   memory-provenance scope only; it amends no prior stop line. Its §0 entry
+   gate governs M27+.
+7. `cognitive_agent_harness_design_v5.md` — rationale and background only.
+8. This file — working conventions.
 
 ## Workflow
 - Follow BUILD_SPEC milestones M1→M7 and BUILD_SPEC_PHASE3 milestones
@@ -44,6 +50,11 @@ Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
   order per
   BUILD_SPEC_PHASE6; M22–M25 are complete. The M23 §0 entry
   gate was satisfied by Phase 5 M18–M21 and its green posture report.
+- Phase 7 proceeds M26→M29 strictly in order per `BUILD_SPEC_PHASE7.md`.
+  M26 governance is complete; M27 begins only while the Phase 5 and Phase 6
+  dependency gates remain green and the renewed durable-ingestion risks stay
+  accepted. The feature lands dormant: `[ingest].enabled = false`, with zero
+  shipped source rows.
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.
@@ -84,6 +95,9 @@ Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
   Part II items stay forbidden until their metric triggers are recorded per
   its §7.1 protocol, and Phases 5 and 6 amend prior stop lines only as
   their §0.2 sections name — every bullet not named there remains in force.
+- Respect `BUILD_SPEC_PHASE7.md` §9 and its zero-amendment rule: ingestion
+  occurs only inside dispatched task actions, external content is inert data,
+  and external memory has no automatic path over human facts or into core.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 
