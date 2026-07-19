@@ -240,3 +240,33 @@ def test_disabled_master_switch_returns_409_and_connects_nothing(tmp_path):
         )
     assert manager.connected == []
     assert mcp_store.list_servers(database) == []
+
+
+def test_long_arg_registration_is_not_a_secret_false_positive(tmp_path):
+    """Compact-JSON serialization must not fuse a clean body into one
+    high-entropy token: the first real server registration (nous-status,
+    2026-07-19) was rejected exactly this way."""
+    client, database, _manager = _client(tmp_path)
+    request = {
+        "name": "nous-status",
+        "transport": "stdio",
+        "command": "/usr/local/bin/python3.12",
+        "args": [
+            "/app/servers/nous_status.py",
+            "--disk",
+            "root=/",
+            "--disk",
+            "data=/data",
+            "--store-dir",
+            "/data",
+            "--backup-dir",
+            "/data/backups",
+        ],
+        "purpose": "Read-only host operational health for self-maintenance digests",
+    }
+    with client:
+        assert client.post("/mcp/servers", json=request).status_code == 200
+        entropic = dict(request, name="entropic")
+        entropic["args"] = [*request["args"], "sk_live_9f8G7h2Kq1Zx4Vb6Nm3Pl5Rt8Wy0Jd2c"]
+        assert client.post("/mcp/servers", json=entropic).status_code == 400
+    assert {server.name for server in mcp_store.list_servers(database)} == {"nous-status"}

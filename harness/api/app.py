@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from typing import Any
@@ -243,6 +243,30 @@ def _record_secret_rejection(database: Database, pattern: str) -> None:
         )
 
 
+def _string_leaves(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from _string_leaves(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _string_leaves(item)
+
+
+def _check_model_secrets(value: BaseModel) -> secrets.SecretMatch | None:
+    # Scan string fields individually: compact model_dump_json() fuses the
+    # whole body into one whitespace-free token whose aggregate entropy
+    # exceeds the detector's threshold, rejecting inputs that contain no
+    # secret anywhere (observed on the first real server registration).
+    for leaf in _string_leaves(value.model_dump()):
+        match = secrets.check(leaf)
+        if match is not None:
+            return match
+    return None
+
+
 def _bearer_dependency(settings: Settings):
     async def require_bearer(request: Request) -> None:
         if settings.server.host == "127.0.0.1":
@@ -391,7 +415,7 @@ def create_app(
             raise HTTPException(status_code=403, detail="tool execution context is forbidden")
 
     def reject_mcp_secret(value: BaseModel) -> None:
-        match = secrets.check(value.model_dump_json())
+        match = _check_model_secrets(value)
         if match is not None:
             _record_secret_rejection(database, match.pattern)
             raise HTTPException(status_code=400, detail="MCP input rejected by secret policy")
@@ -531,7 +555,7 @@ def create_app(
             raise HTTPException(status_code=403, detail="tool execution context is forbidden")
 
     def reject_schedule_secret(value: BaseModel) -> None:
-        match = secrets.check(value.model_dump_json())
+        match = _check_model_secrets(value)
         if match is not None:
             _record_secret_rejection(database, match.pattern)
             raise HTTPException(status_code=400, detail="schedule input rejected by secret policy")

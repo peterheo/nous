@@ -232,3 +232,24 @@ def test_disabled_master_switch_refuses_management_and_persists_nothing(tmp_path
             == 409
         )
     assert schedule_store.list_templates(database) == []
+
+
+def test_long_goal_template_is_not_a_secret_false_positive(tmp_path):
+    """Same serialization-artifact regression as the MCP surface: a long
+    clean goal_template must not trip the entropy detector via compact
+    model_dump_json, while a real secret in the field still rejects."""
+    client, _database = _client(tmp_path)[:2]
+    request = {
+        "name": "weekly-ops-review",
+        "goal_template": (
+            "Review the operational posture for {date}: summarize disk usage, "
+            "data-store file ages, backup freshness, and any parked tasks, then "
+            "produce a short prioritized list of maintenance actions."
+        ),
+        "purpose": "Standing weekly self-maintenance review",
+    }
+    with client:
+        assert client.post("/template", json=request).status_code == 200
+        leaky = dict(request, name="leaky")
+        leaky["goal_template"] = "Use token Bearer phase6-secret-value to fetch the report"
+        assert client.post("/template", json=leaky).status_code == 400
