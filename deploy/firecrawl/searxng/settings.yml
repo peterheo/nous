@@ -1,0 +1,11 @@
+# Minimal SearXNG config for the isolated Firecrawl search backend.
+# JSON output must be enabled for Firecrawl's SEARXNG_ENDPOINT integration.
+# secret_key comes from the SEARXNG_SECRET environment variable (.env).
+use_default_settings: true
+server:
+  limiter: false
+  image_proxy: false
+search:
+  formats:
+    - html
+    - json

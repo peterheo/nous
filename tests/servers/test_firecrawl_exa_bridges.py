@@ -197,6 +197,7 @@ def test_firecrawl_calls_only_scrape_and_search_with_capped_observations(tmp_pat
             assert scraped["title"] == "Rendered title"
             assert scraped["url"] == "https://page.test"
             assert scraped["truncated"] is True
+            assert "structuredContent" not in result
 
             result, text = _call(server, "search", {"query": "bounded MCP", "limit": 3})
             assert result["isError"] is False
@@ -209,6 +210,10 @@ def test_firecrawl_calls_only_scrape_and_search_with_capped_observations(tmp_pat
                     }
                 ]
             }
+            # Search results ship as structuredContent too, so the gateway's
+            # per-result redaction can drop one dirty item instead of losing
+            # the whole observation to a single high-entropy URL.
+            assert result["structuredContent"] == json.loads(text)
         finally:
             assert server.close() == 0
 
@@ -270,6 +275,7 @@ def test_exa_calls_search_and_contents_with_key_header_and_cap(tmp_path):
                     }
                 ]
             }
+            assert result["structuredContent"] == json.loads(text)
 
             result, text = _call(server, "get_contents", {"url": "https://result.test"})
             assert result["isError"] is False
@@ -277,6 +283,7 @@ def test_exa_calls_search_and_contents_with_key_header_and_cap(tmp_path):
             contents = json.loads(text)
             assert contents["results"][0]["title"] == "Content title"
             assert contents["truncated"] is True
+            assert "structuredContent" not in result
         finally:
             assert server.close() == 0
 
@@ -457,6 +464,20 @@ async def test_actual_nous_mcp_client_spawns_discovers_and_calls_bridge(tmp_path
             assert {item.name for item in await client.list_tools()} == expected
             result = await client.call_tool(tool, arguments)
             assert result.is_error is False
+            if tool == "search":
+                assert result.structured_content == {
+                    "results": [
+                        {
+                            "author": "",
+                            "published_date": "",
+                            "score": None,
+                            "title": "Result",
+                            "url": "https://result.test",
+                        }
+                    ]
+                }
+            else:
+                assert result.structured_content is None
         finally:
             await client.disconnect()
 

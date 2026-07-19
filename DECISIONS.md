@@ -1,5 +1,36 @@
 # Decisions
 
+## Firecrawl attached live; search bridges gained structuredContent (2026-07-19)
+
+The operator directed the live Firecrawl attachment. Step 0 deployed
+self-hosted Firecrawl 2.10.9 under `deploy/firecrawl/` (own compose project,
+API on 127.0.0.1:3002 only, pinned `br-firecrawl` bridge with iptables
+egress isolation, in-network SearXNG as the search backend so no
+private-address carve-out exists). The SSRF gate passed on two independent
+layers — recorded scrape probes and raw in-container connections — before
+any server row existed; evidence in the live verification record. The
+attach ceremony followed the established playbook end to end, including a
+real confirmed task through the live model.
+
+One defect surfaced live and was fixed mid-ceremony per the first-attach
+precedent: bridge search results traveled as one compact-JSON text block,
+so the gateway's per-result redaction dropped the entire observation when
+any result URL tripped the entropy detector (observed on the first
+confirmed search — real medium.com/dev.to URLs, no secret present). Both
+bridges' search tools now also emit `structuredContent`, which the client
+and gateway already handle, restoring the M14 drop-the-dirty-item
+semantics for MCP search results. Single-document tools (scrape,
+get_contents) deliberately keep whole-observation failure. Bridge versions
+bumped to 1.1.0; tool catalogs unchanged, so no drift or re-ack was
+required. Both tools remain confirmation-required; no policy relaxation.
+
+Exa remains unattached: its API key is not yet in the credential store.
+Its ceremony and the 20-query keep/drop trial start when the operator
+places `exa-api-key` via the established Bitwarden-to-root-only-file
+workflow. Reboot persistence of the isolation rules awaits the operator
+enabling the shipped `firecrawl-isolation` systemd unit; until then the
+rules are live but not reboot-durable (noted in RISKS).
+
 ## Design v6 adopted as the current rationale document (2026-07-19)
 
 `cognitive_agent_harness_design_v6.md` replaces v5 in the authority order's

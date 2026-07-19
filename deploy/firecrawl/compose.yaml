@@ -1,0 +1,143 @@
+# Self-hosted Firecrawl for the Nous firecrawl_bridge (Phase 5, see
+# build_history/phase5/planning/FIRECRAWL_EXA_INTEGRATION_PLAN.md Step 0).
+#
+# Standalone compose project — deliberately NOT part of the nous compose
+# project, and never host networking. The API publishes on 127.0.0.1 only;
+# every service sits on the pinned br-firecrawl bridge whose egress to
+# private/tailnet/host destinations is dropped by firewall.sh (installed as
+# the firecrawl-isolation systemd unit). SearXNG runs inside this isolated
+# network as the /v1/search backend so no private-address carve-out exists.
+#
+# Image pins: the api image is version-pinned; playwright-service and
+# nuq-postgres publish only `latest` — their running digests are recorded in
+# build_history/phase5/verification/LIVE_FIRECRAWL_ATTACH.md.
+#
+# Resource limits are sized for peter-sys (14 GB RAM shared with the llama
+# servers): low worker counts, hard mem caps, swap as the safety net.
+name: firecrawl
+
+x-logging: &logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+    compress: "true"
+
+services:
+  api:
+    image: ghcr.io/firecrawl/firecrawl:2.10.9
+    command: node dist/src/harness.js --start-docker
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3002"
+      ENV: local
+      REDIS_URL: redis://redis:6379
+      REDIS_RATE_LIMIT_URL: redis://redis:6379
+      PLAYWRIGHT_MICROSERVICE_URL: http://playwright-service:3000/scrape
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres  # unreachable outside br-firecrawl; no published port
+      POSTGRES_DB: postgres
+      POSTGRES_HOST: nuq-postgres
+      POSTGRES_PORT: "5432"
+      NUQ_RABBITMQ_URL: amqp://rabbitmq:5672
+      USE_DB_AUTHENTICATION: "false"
+      NUM_WORKERS_PER_QUEUE: "2"
+      CRAWL_CONCURRENT_REQUESTS: "2"
+      MAX_CONCURRENT_JOBS: "2"
+      BROWSER_POOL_SIZE: "1"
+      SEARXNG_ENDPOINT: http://searxng:8080
+      LOGGING_LEVEL: info
+      # The load monitor reads host-wide /proc figures, not the cgroup:
+      # peter-sys idles above the 0.8 default with the llama servers resident,
+      # so the queue worker would never accept a connection.
+      MAX_CPU: "0.97"
+      MAX_RAM: "0.97"
+      HARNESS_STARTUP_TIMEOUT_MS: "180000"
+    ports:
+      - "127.0.0.1:3002:3002"
+    depends_on:
+      redis:
+        condition: service_started
+      playwright-service:
+        condition: service_started
+      nuq-postgres:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    networks: [firecrawl]
+    cpus: 4.0
+    mem_limit: 2g
+    logging: *logging
+    restart: unless-stopped
+
+  playwright-service:
+    image: ghcr.io/firecrawl/playwright-service:latest
+    environment:
+      PORT: "3000"
+      BLOCK_MEDIA: "true"
+      MAX_CONCURRENT_PAGES: "2"
+    tmpfs:
+      - /tmp/.cache:noexec,nosuid,size=256m
+    networks: [firecrawl]
+    cpus: 2.0
+    mem_limit: 1536m
+    logging: *logging
+    restart: unless-stopped
+
+  redis:
+    image: redis:alpine
+    command: redis-server --bind 0.0.0.0
+    networks: [firecrawl]
+    mem_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    command: rabbitmq-server
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks: [firecrawl]
+    mem_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+
+  nuq-postgres:
+    image: ghcr.io/firecrawl/nuq-postgres:latest
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    networks: [firecrawl]
+    mem_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+
+  searxng:
+    image: searxng/searxng
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?generate into deploy/firecrawl/.env}
+      SEARXNG_BASE_URL: http://searxng:8080/
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks: [firecrawl]
+    mem_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+
+networks:
+  firecrawl:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-firecrawl
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

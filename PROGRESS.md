@@ -1,5 +1,25 @@
 # Progress
 
+## Phase 5 live — Firecrawl deployed, isolated, and attached (2026-07-19)
+
+Deployed self-hosted Firecrawl 2.10.9 under `deploy/firecrawl/` as its own
+compose project — API published on 127.0.0.1:3002 only, six services on the
+pinned `br-firecrawl` bridge with iptables dropping container→host and
+container→private/tailnet egress, and an in-network SearXNG search backend so
+no private-address carve-out exists. The SSRF acceptance gate passed on two
+independent layers (recorded scrape probes and raw in-container connections;
+every private target first proven reachable from the host, public control
+succeeded), flipping the blocking RISKS row to Mitigated. The attach ceremony
+ran the full playbook: add with recorded purpose, enable, discovery of exactly
+two tools, clean drift state, and a real confirmed task through the live model
+exercising search and scrape. One defect surfaced live and was fixed
+mid-ceremony: search results traveled as one compact-JSON text block, so one
+high-entropy result URL cost the whole observation; both bridges now also emit
+`structuredContent`, restoring per-result redaction (verified live by a
+`redacted_results:1` receipt). Suite green at 408 tests, lint/format clean.
+Exa remains unattached pending its API key in the credential store; isolation
+reboot-persistence pends the operator enabling the shipped systemd unit.
+
 ## Phase 5 integration — Firecrawl and Exa stdio bridges (2026-07-19)
 
 Implemented the operator-directed Firecrawl/Exa integration plan as two

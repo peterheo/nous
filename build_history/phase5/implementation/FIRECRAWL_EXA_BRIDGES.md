@@ -48,3 +48,18 @@ This commit is not a live attach ceremony. Firecrawl deployment and SSRF
 probes, both MCP attach/test/confirmed-call ceremonies, Exa credential-store
 scans, and the 20-query comparison remain open. The new `RISKS.md` row is
 therefore `Open`, not accepted or mitigated.
+
+## Amendment — structuredContent on search results (2026-07-19, v1.1.0)
+
+The live Firecrawl ceremony (see
+`../verification/LIVE_FIRECRAWL_ATTACH.md`) surfaced that packing all search
+results into one compact-JSON text block defeats the gateway's per-result
+redaction: one high-entropy result URL redacted the entire observation. Both
+bridges' search tools now additionally return `structuredContent`
+(`{"results": [...]}`, mirroring the text exactly), which the production
+client already surfaces and the gateway already filters per item.
+Single-document tools (`scrape`, `get_contents`) intentionally remain
+text-only. Tool catalogs, caps, redaction, and dispatch shapes are
+unchanged; the 13-test suite gained structured/text-mirror and
+no-structured-on-single-document assertions on both the raw-subprocess and
+SDK-client paths.

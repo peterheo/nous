@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 PROTOCOL_VERSION = "2025-11-25"
 SERVER_NAME = "nous-exa-bridge"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 OUTPUT_LIMIT_BYTES = 200_000
 UPSTREAM_LIMIT_BYTES = 5_000_000
 
@@ -167,7 +167,9 @@ def _result_count(arguments: dict[str, Any]) -> int:
     return value
 
 
-def tool_search(config: argparse.Namespace, arguments: dict[str, Any]) -> str:
+def tool_search(
+    config: argparse.Namespace, arguments: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
     query = _required_string(arguments, "query", 10_000)
     count = _result_count(arguments)
     response = _post(
@@ -191,10 +193,15 @@ def tool_search(config: argparse.Namespace, arguments: dict[str, Any]) -> str:
                 "url": _clean_string(row.get("url"), maximum=4096),
             }
         )
-    rendered = _encoded(_redact({"results": results}, os.environ.get("MCP_CREDENTIAL", "")))
+    # structuredContent mirrors the text so the harness gateway can redact a
+    # single dirty result instead of failing the whole observation when one
+    # URL trips the entropy detector.
+    value = _redact({"results": results}, os.environ.get("MCP_CREDENTIAL", ""))
+    rendered = _encoded(value)
     if len(rendered.encode("utf-8")) > OUTPUT_LIMIT_BYTES:
         raise BridgeError("output_limit_exceeded")
-    return rendered
+    assert isinstance(value, dict)
+    return rendered, value
 
 
 def tool_get_contents(config: argparse.Namespace, arguments: dict[str, Any]) -> str:
@@ -260,11 +267,17 @@ def _respond_error(request_id: Any, code: int, message: str) -> None:
     sys.stdout.flush()
 
 
-def _tool_result(request_id: Any, *, text: str, is_error: bool) -> None:
-    _respond(
-        request_id,
-        {"content": [{"type": "text", "text": text}], "isError": is_error},
-    )
+def _tool_result(
+    request_id: Any,
+    *,
+    text: str,
+    is_error: bool,
+    structured: dict[str, Any] | None = None,
+) -> None:
+    result: dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": is_error}
+    if structured is not None:
+        result["structuredContent"] = structured
+    _respond(request_id, result)
 
 
 def _call(config: argparse.Namespace, request_id: Any, params: object) -> None:
@@ -280,7 +293,7 @@ def _call(config: argparse.Namespace, request_id: Any, params: object) -> None:
         _tool_result(request_id, text="invalid_arguments", is_error=True)
         return
     try:
-        text = entry[2](config, arguments)
+        outcome = entry[2](config, arguments)
     except BridgeError as error:
         text = str(error)
         credential = os.environ.get("MCP_CREDENTIAL", "")
@@ -290,7 +303,8 @@ def _call(config: argparse.Namespace, request_id: Any, params: object) -> None:
     except Exception:
         _tool_result(request_id, text="bridge_internal_error", is_error=True)
     else:
-        _tool_result(request_id, text=text, is_error=False)
+        text, structured = outcome if isinstance(outcome, tuple) else (outcome, None)
+        _tool_result(request_id, text=text, is_error=False, structured=structured)
 
 
 def main() -> None:
