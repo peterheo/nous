@@ -85,6 +85,7 @@ class Task:
     created_at: str
     updated_at: str
     version: int
+    origin: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +179,7 @@ def _task(row: sqlite3.Row) -> Task:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         version=row["version"],
+        origin=row["origin"],
     )
 
 

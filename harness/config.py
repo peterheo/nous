@@ -122,6 +122,13 @@ class MCPSettings(_Config):
     schema_max_bytes: int = Field(default=16_384, gt=0)
 
 
+class ScheduleSettings(_Config):
+    enabled: bool = False
+    max_fires_per_day: int = Field(default=12, gt=0)
+    catch_up_grace_s: int = Field(default=3600, ge=0)
+    default_task_deadline_s: int = Field(default=3600, gt=0)
+
+
 class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
@@ -136,6 +143,13 @@ class Settings(_Config):
     providers: ProviderSettings = ProviderSettings()
     credentials: CredentialSettings = CredentialSettings()
     mcp: MCPSettings = MCPSettings()
+    schedules: ScheduleSettings = ScheduleSettings()
+
+    def scheduled_budget_snapshot(self) -> dict[str, int]:
+        """Return the maximum budget values an operator-ratified template may use."""
+        snapshot = self.agent.budget_snapshot()
+        snapshot["task_deadline_s"] = self.schedules.default_task_deadline_s
+        return snapshot
 
 
 def load(path: str | Path = "config.toml") -> Settings:

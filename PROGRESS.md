@@ -1,5 +1,15 @@
 # Progress
 
+## M23 — Templates, schedules, and operator surface (2026-07-18)
+
+Added migration 0005 with task-template and schedule stores plus queryable task origin, the bounded
+dependency-free five-field UTC cron parser, scheduled-time `{date}`/`{yesterday}` expansion, and
+authenticated operator API/CLI management. Mutations commit atomically with audit events, template
+budgets cannot exceed configured scheduled-task defaults, live schedules block template removal,
+and every route rejects internal tool-execution context. Hostile memory/tool-output fixtures remain
+inert, the master switch and shipped rows remain dormant, and 22 M23 acceptance tests pass alongside
+the complete prior suite.
+
 ## M21 — MCP hardening and Phase 5 posture (2026-07-18)
 
 Closed Phase 5 with poisoning, authority-injection, discovery-flood, oversized-result, namespace

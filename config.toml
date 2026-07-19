@@ -88,3 +88,9 @@ default_output_limit_bytes = 200000
 max_tools_per_server = 64
 description_max_chars = 500
 schema_max_bytes = 16384
+
+[schedules]
+enabled = false
+max_fires_per_day = 12
+catch_up_grace_s = 3600
+default_task_deadline_s = 3600
