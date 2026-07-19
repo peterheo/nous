@@ -1,5 +1,21 @@
 # Progress
 
+## Phase 5 live — Exa attached; trial clock running (2026-07-19)
+
+Attached the Exa bridge after the operator materialized `exa-api-key` into
+the root-only credential store (the harness refused the file until it was
+owner-only, as specified). Discovery returned exactly `search` and
+`get_contents`; the in-container credential scan found the key value in zero
+database bytes and zero events, with only the reference stored in SQLite;
+and both tools ran live against `api.exa.ai` inside confirmed tasks with
+real results. The 20-query keep/drop trial against `web_search` is now
+running, decision due 2026-08-02. One limitation surfaced live and was
+recorded without changing posture: single-document fetches fail whole on
+`high_entropy` detector hits in ordinary page text (observed on
+sqlite.org/wal.html); the candidate token-level-redaction amendment awaits
+an operator decision. The `firecrawl-isolation` systemd unit is now
+enabled, closing the reboot-persistence residual.
+
 ## Phase 5 live — Firecrawl deployed, isolated, and attached (2026-07-19)
 
 Deployed self-hosted Firecrawl 2.10.9 under `deploy/firecrawl/` as its own

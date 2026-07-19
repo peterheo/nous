@@ -34,11 +34,11 @@ Two iptables layers, applied 2026-07-19 and checked idempotently:
   172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (tailnet/CGNAT), and
   169.254.0.0/16 are dropped; intra-subnet traffic RETURNs first.
 
-**Reboot persistence is pending one operator command** (the harness session
-could not install the systemd unit): `cp
-deploy/firecrawl/firecrawl-isolation.service /etc/systemd/system/ &&
-systemctl daemon-reload && systemctl enable firecrawl-isolation.service`.
-Until then, rules are live but do not survive reboot.
+**Reboot persistence:** the `firecrawl-isolation` systemd unit was installed
+and enabled later the same day at the operator's direction (`enabled`,
+`active` verified), so the rules persist across reboots. The paragraph above
+originally recorded this as pending because the session's permission
+classifier blocked the unit installation on the first attempt.
 
 ## SSRF-denial probes (plan Step 0.2 acceptance gate)
 

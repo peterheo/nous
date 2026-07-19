@@ -1,5 +1,27 @@
 # Decisions
 
+## Exa attached live; keep/drop trial clock started (2026-07-19)
+
+The operator placed `exa-api-key` in the root-only file store (the harness
+correctly refused it until permissions were owner-only) and directed the
+attach. The ceremony followed the playbook: registration stores only the
+credential reference; discovery returned exactly `search` and
+`get_contents`; the M13-pattern containment scan ran in-container (value
+never left it) and found the key in zero database bytes and zero events;
+both tools executed live against `api.exa.ai` inside confirmed tasks with
+real results. Both remain confirmation-required. The 20-query keep/drop
+trial against ratified `web_search` starts now; decision due in
+DECISIONS.md by 2026-08-02.
+
+Limitation surfaced live, posture unchanged: `get_contents` of
+sqlite.org/wal.html failed `secret_detected: high_entropy` — single-document
+observations fail whole when any page token trips the entropy detector.
+Fail-closed is the specified behavior; the candidate amendment (token-level
+`[REDACTED]` replacement for document observations, mirroring the existing
+credential-echo treatment) is recorded in the live verification file and
+awaits an explicit operator decision because it touches the secrets hard
+rule.
+
 ## Firecrawl attached live; search bridges gained structuredContent (2026-07-19)
 
 The operator directed the live Firecrawl attachment. Step 0 deployed
