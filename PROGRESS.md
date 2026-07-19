@@ -13,6 +13,21 @@ registrations, poisoning exercised, and 100% drift handling. The four Phase 5 ri
 credential-reference, policy, acknowledgement, and posture workflows. Six M21 tests and the final
 326-test offline suite pass with two optional live tests deselected; Ruff lint and format are clean.
 
+## M22 — Phase 6 governance recorded: scheduled task origination specified, nothing built (2026-07-18)
+
+Wrote the complete governance set for Phase 6, the operator-directed adoption of scheduled task
+origination (operator-ratified templates fired by cron schedules through the worker), before any
+code: `BUILD_SPEC_PHASE6.md` promoted from the design draft with its single §0.2 stop-line
+amendment (the Phase 3 autonomous-task-creation bullet, relaxed only for the operator surface),
+the three §0.3 recorded decisions (standing confirmations excluded from v1 so scheduled tasks are
+read-and-report; 12/day global fire cap; `{date}`/`{yesterday}` placeholders only), the
+`DECISIONS.md` entry, three `RISKS.md` rows (unattended execution, schedule store as origination
+surface, push metadata exposure), and the `CLAUDE.md` authority-order and workflow amendments.
+`DESIGN_PHASE7_INGESTION.md` and `OPERATIONS_DURABILITY.md` were added as explicitly non-normative
+drafts. No code, no schema, no dependencies changed. Recorded in parallel with Phase 5's final
+implementation milestones; M23's §0 entry gate (Phase 5 fully built, M21 posture report green) was
+satisfied when M21 landed later the same day, so M23 is buildable next.
+
 ## M20 — Dynamic registry and gateway-mediated MCP execution (2026-07-18)
 
 Connected MCP discovery to a reserved dynamic registry partition: valid server tools register only
