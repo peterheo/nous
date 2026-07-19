@@ -4,6 +4,11 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY harness ./harness
 
+# Operator-built MCP servers (read-only stdio; see servers/nous_status.py).
+# Baked into the image so mcp_servers rows can reference stable absolute
+# paths like /app/servers/nous_status.py.
+COPY servers ./servers
+
 # Editable install: keeps harness/store/migrations/*.sql resolvable via
 # Path(__file__)-relative lookups, which a built wheel would drop since
 # pyproject.toml declares no package-data for non-package files.
