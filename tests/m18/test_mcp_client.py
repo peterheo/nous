@@ -262,17 +262,21 @@ async def test_official_sdk_parses_plain_json_and_sse_streamable_http(framing):
 async def test_official_sdk_spawns_clean_stdio_and_waits_for_shutdown(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", "/must-not-inherit")
     fake = Path(__file__).parents[1] / "fixtures" / "fake_mcp_stdio.py"
+    # A nested, not-yet-existing state_dir: a fresh server's first enable
+    # must create its harness-owned working directory before the spawn
+    # (regression: the first real registration failed FileNotFoundError).
+    state_dir = tmp_path / "mcp" / "local"
     config = ServerConfig.stdio(
         "local",
         str(Path(__import__("sys").executable).resolve()),
         [str(fake.resolve())],
         env={"SAFE": "operator-value"},
         purpose="stdio lifecycle test",
-        state_dir=tmp_path,
+        state_dir=state_dir,
     )
     client = MCPClient()
     await client.connect(config)
     result = json.loads((await client.call_tool("environment", {})).content)
-    assert result == {"home": "", "safe": "operator-value", "cwd": str(tmp_path)}
+    assert result == {"home": "", "safe": "operator-value", "cwd": str(state_dir)}
     await client.disconnect()
-    assert (tmp_path / "stdio-stopped").read_text(encoding="utf-8") == "stopped"
+    assert (state_dir / "stdio-stopped").read_text(encoding="utf-8") == "stopped"

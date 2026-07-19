@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -157,6 +158,10 @@ class MCPClient:
                 clean_env.update(config.env)
                 if config.credential:
                     clean_env["MCP_CREDENTIAL"] = config.credential
+                # The per-server working directory is harness-owned state;
+                # spawning with a cwd that does not exist yet fails, so a
+                # fresh server's first enable must create it here.
+                Path(config.state_dir).mkdir(parents=True, exist_ok=True)
                 params = StdioServerParameters(
                     command=config.command,
                     args=list(config.args),
