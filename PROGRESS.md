@@ -1,5 +1,17 @@
 # Progress
 
+## M19 — MCP persistence and operator management surface (2026-07-18)
+
+Added migration 0004 and the exclusive `harness/store/mcp.py` persistence boundary for server,
+policy, and snapshot state. Server mutations commit with their audit events; removal also fails any
+pending actions for that server and routes affected tasks to explicit user resolution in the same
+transaction. The local authenticated API and `python -m harness.cli.mcp` now support
+add/remove/enable/disable/list/policy/ack/test; routes reject internal tool-execution context,
+secret-bearing inputs, forbidden financial purposes, invalid HTTPS/stdio configurations, and all
+access while `[mcp].enabled=false`. Enabled sessions start and stop with application lifecycle, while
+the shipped database has zero server rows. Six M19 tests and the complete 314-test offline suite pass
+with two optional live tests deselected; Ruff lint and format are clean.
+
 ## M18 — MCP client and lifecycle manager (2026-07-18)
 
 Implemented the official-SDK MCP session boundary under `harness/mcp/`, with Streamable HTTP and

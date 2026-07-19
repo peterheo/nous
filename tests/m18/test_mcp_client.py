@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import inspect
 from dataclasses import dataclass
 from pathlib import Path
@@ -191,9 +192,18 @@ def test_mcp_defaults_ship_disabled_and_sdk_import_boundary():
     root = Path(__file__).parents[2]
     offenders = []
     for path in (root / "harness").rglob("*.py"):
-        if (
-            "import mcp" in path.read_text(encoding="utf-8")
-            and "harness/mcp/" not in path.as_posix()
-        ):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imports_sdk = any(
+            (
+                isinstance(node, ast.Import)
+                and any(name.name == "mcp" or name.name.startswith("mcp.") for name in node.names)
+            )
+            or (
+                isinstance(node, ast.ImportFrom)
+                and (node.module == "mcp" or str(node.module).startswith("mcp."))
+            )
+            for node in ast.walk(tree)
+        )
+        if imports_sdk and "harness/mcp/" not in path.as_posix():
             offenders.append(path.relative_to(root).as_posix())
     assert offenders == []

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
@@ -11,16 +12,18 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from harness.config import Settings, estimate_tokens, load
 from harness.context.assemble import ContextItem, append_tool_observation, assemble
 from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
+from harness.mcp.manager import MCPManager, ServerConfig
 from harness.memory import retrieval, secrets
 from harness.router.rules import decide
 from harness.store import core, events, memories, sessions, summaries, tasks
+from harness.store import mcp as mcp_store
 from harness.store.db import Database, initialize, initialize_vector, transaction
 from harness.tools.builtin import build_registry
 from harness.tools.external import register_external_tools
@@ -186,6 +189,27 @@ class TaskReply(BaseModel):
     answer: str
 
 
+class MCPServerCreate(BaseModel):
+    name: str
+    transport: str
+    url: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    credential_ref: str | None = None
+    purpose: str
+
+
+class MCPPolicyPut(BaseModel):
+    confirmation_policy: str | None = None
+    receipt_class: str | None = None
+    verify_tool: str | None = None
+    verify_key_param: str | None = None
+    timeout_s: float | None = None
+    output_limit_bytes: int | None = None
+    data_categories: list[str] | None = None
+
+
 def _memory_response(memory: memories.Memory) -> MemoryResponse:
     return MemoryResponse(**asdict(memory))
 
@@ -216,7 +240,32 @@ def _bearer_dependency(settings: Settings):
     return require_bearer
 
 
-def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> FastAPI:
+def _mcp_server_config(server: mcp_store.MCPServer, settings: Settings) -> ServerConfig:
+    if server.transport == "http":
+        return ServerConfig.http(
+            server.name,
+            server.url or "",
+            purpose=server.purpose,
+            timeout_s=settings.mcp.default_timeout_s,
+        )
+    return ServerConfig.stdio(
+        server.name,
+        server.command or "",
+        server.args,
+        env=server.env,
+        purpose=server.purpose,
+        state_dir=settings.workspace.root / ".mcp" / server.name,
+        timeout_s=settings.mcp.default_timeout_s,
+    )
+
+
+def create_app(
+    *,
+    settings: Settings,
+    database: Database,
+    llm: LLMProvider,
+    mcp_manager: MCPManager | None = None,
+) -> FastAPI:
     if settings.server.host != "127.0.0.1" and not settings.server.bearer_token:
         raise ValueError(
             f"server.host is {settings.server.host!r} but no bearer token is set; "
@@ -244,6 +293,7 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
         egress_settings=settings.egress,
         credential_settings=settings.credentials,
     )
+    mcp_manager = mcp_manager or MCPManager(settings.mcp)
     worker = Worker(
         database,
         llm,
@@ -266,6 +316,19 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if settings.mcp.enabled:
+            for server in mcp_store.list_servers(database):
+                if server.enabled:
+                    try:
+                        await mcp_manager.connect(_mcp_server_config(server, settings))
+                    except Exception:
+                        with transaction(database) as connection:
+                            events.append(
+                                connection,
+                                trace_id=new_id("trace"),
+                                event_type="mcp_server_connect_failed",
+                                payload={"name": server.name, "server_id": server.server_id},
+                            )
         task = asyncio.create_task(worker.run())
         try:
             yield
@@ -273,6 +336,7 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            await mcp_manager.shutdown()
 
     app = FastAPI(
         title="harness",
@@ -281,6 +345,7 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     )
     app.state.activity = activity
     app.state.worker = worker
+    app.state.mcp_manager = mcp_manager
 
     @app.middleware("http")
     async def track_chat_activity(request: Request, call_next):
@@ -295,6 +360,137 @@ def create_app(*, settings: Settings, database: Database, llm: LLMProvider) -> F
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    async def require_mcp_operator(request: Request) -> None:
+        if not settings.mcp.enabled:
+            raise HTTPException(status_code=409, detail="MCP is disabled")
+        if "x-nous-tool-execution" in request.headers:
+            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
+
+    def reject_mcp_secret(value: BaseModel) -> None:
+        match = secrets.check(value.model_dump_json())
+        if match is not None:
+            _record_secret_rejection(database, match.pattern)
+            raise HTTPException(status_code=400, detail="MCP input rejected by secret policy")
+
+    @app.get("/mcp/servers", dependencies=[Depends(require_mcp_operator)])
+    async def list_mcp_servers() -> list[dict[str, Any]]:
+        return [asdict(server) for server in mcp_store.list_servers(database)]
+
+    @app.post("/mcp/servers", dependencies=[Depends(require_mcp_operator)])
+    async def add_mcp_server(request: MCPServerCreate) -> dict[str, Any]:
+        reject_mcp_secret(request)
+        purpose = request.purpose.lower().replace("-", " ")
+        if any(value in purpose for value in ("payment", "financial", "account creation")):
+            raise HTTPException(status_code=422, detail="forbidden MCP server purpose")
+        try:
+            if request.transport == "http":
+                ServerConfig.http(request.name, request.url or "", purpose=request.purpose)
+            else:
+                ServerConfig.stdio(
+                    request.name,
+                    request.command or "",
+                    request.args,
+                    env=request.env,
+                    purpose=request.purpose,
+                    state_dir=settings.workspace.root / ".mcp" / request.name,
+                )
+            server = mcp_store.add_server(
+                database,
+                name=request.name,
+                transport=request.transport,
+                url=request.url,
+                command=request.command,
+                args=request.args,
+                env=request.env,
+                credential_ref=request.credential_ref,
+                purpose=request.purpose,
+                trace_id=new_id("trace"),
+            )
+        except (ValueError, sqlite3.IntegrityError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return asdict(server)
+
+    @app.delete("/mcp/servers/{name}", dependencies=[Depends(require_mcp_operator)])
+    async def remove_mcp_server(name: str) -> dict[str, Any]:
+        try:
+            server = mcp_store.remove_server(database, name, trace_id=new_id("trace"))
+        except mcp_store.MCPServerNotFound as error:
+            raise HTTPException(status_code=404, detail="MCP server not found") from error
+        await mcp_manager.disconnect(server.name)
+        return asdict(server)
+
+    @app.post("/mcp/servers/{name}/enable", dependencies=[Depends(require_mcp_operator)])
+    async def enable_mcp_server(name: str) -> dict[str, Any]:
+        try:
+            server = mcp_store.set_enabled(database, name, True, trace_id=new_id("trace"))
+        except mcp_store.MCPServerNotFound as error:
+            raise HTTPException(status_code=404, detail="MCP server not found") from error
+        try:
+            await mcp_manager.connect(_mcp_server_config(server, settings))
+        except Exception as error:
+            mcp_store.set_enabled(database, name, False, trace_id=new_id("trace"))
+            raise HTTPException(status_code=502, detail="MCP server connection failed") from error
+        return asdict(server)
+
+    @app.post("/mcp/servers/{name}/disable", dependencies=[Depends(require_mcp_operator)])
+    async def disable_mcp_server(name: str) -> dict[str, Any]:
+        try:
+            server = mcp_store.set_enabled(database, name, False, trace_id=new_id("trace"))
+        except mcp_store.MCPServerNotFound as error:
+            raise HTTPException(status_code=404, detail="MCP server not found") from error
+        await mcp_manager.disconnect(server.name)
+        return asdict(server)
+
+    @app.post("/mcp/servers/{name}/test", dependencies=[Depends(require_mcp_operator)])
+    async def test_mcp_server(name: str) -> dict[str, Any]:
+        server = mcp_store.get_server(database, name)
+        if server is None:
+            raise HTTPException(status_code=404, detail="MCP server not found")
+        try:
+            tools = await mcp_manager.connect(_mcp_server_config(server, settings))
+        except Exception as error:
+            raise HTTPException(status_code=502, detail="MCP server connection failed") from error
+        if not server.enabled:
+            await mcp_manager.disconnect(server.name)
+        return {"name": server.name, "tool_count": len(tools)}
+
+    @app.put(
+        "/mcp/servers/{name}/policy/{tool_name}",
+        dependencies=[Depends(require_mcp_operator)],
+    )
+    async def set_mcp_policy(name: str, tool_name: str, request: MCPPolicyPut) -> dict[str, Any]:
+        reject_mcp_secret(request)
+        server = mcp_store.get_server(database, name)
+        if server is None:
+            raise HTTPException(status_code=404, detail="MCP server not found")
+        try:
+            policy = mcp_store.set_policy(
+                database,
+                server.server_id,
+                tool_name,
+                trace_id=new_id("trace"),
+                **request.model_dump(),
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return asdict(policy)
+
+    @app.post(
+        "/mcp/servers/{name}/ack/{tool_name}",
+        dependencies=[Depends(require_mcp_operator)],
+    )
+    async def ack_mcp_policy(name: str, tool_name: str) -> dict[str, Any]:
+        server = mcp_store.get_server(database, name)
+        if server is None:
+            raise HTTPException(status_code=404, detail="MCP server not found")
+        try:
+            policy = mcp_store.ack_snapshot(
+                database, server.server_id, tool_name, trace_id=new_id("trace")
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="MCP tool snapshot not found") from error
+        return asdict(policy)
 
     @app.post("/task")
     async def create_task(request: TaskCreate) -> dict[str, Any]:
