@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import inspect
-import io
+import os
+import threading
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -46,27 +47,52 @@ class McpRequest:
     arguments: dict[str, Any]
 
 
-class CappedStderr(io.TextIOBase):
+class CappedStderr:
     """Text sink that never retains secrets and never grows beyond its cap."""
 
     def __init__(self, limit_bytes: int) -> None:
         self.limit_bytes = limit_bytes
-        self._value = ""
+        self._read_fd, self._write_fd = os.pipe()
+        self._value = bytearray()
+        self._lock = threading.Lock()
+        self._updated = threading.Event()
+        self._closed = False
+        self._reader = threading.Thread(target=self._drain, daemon=True)
+        self._reader.start()
+
+    def _drain(self) -> None:
+        try:
+            while chunk := os.read(self._read_fd, 4096):
+                with self._lock:
+                    remaining = self.limit_bytes - len(self._value)
+                    if remaining > 0:
+                        self._value.extend(chunk[:remaining])
+                self._updated.set()
+        finally:
+            os.close(self._read_fd)
 
     def writable(self) -> bool:
         return True
 
     def write(self, value: str) -> int:
-        original_length = len(value)
-        if secrets.check(value) is not None:
-            value = "[REDACTED]"
-        remaining = self.limit_bytes - len(self._value.encode("utf-8"))
-        if remaining > 0:
-            self._value += value.encode("utf-8")[:remaining].decode("utf-8", errors="ignore")
-        return original_length
+        os.write(self._write_fd, value.encode("utf-8"))
+        return len(value)
+
+    def fileno(self) -> int:
+        return self._write_fd
 
     def getvalue(self) -> str:
-        return self._value
+        self._updated.wait(0.05)
+        with self._lock:
+            value = bytes(self._value).decode("utf-8", errors="replace")
+        return "[REDACTED]" if secrets.check(value) is not None else value
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        os.close(self._write_fd)
+        self._reader.join(timeout=1.0)
 
 
 SessionFactory = Callable[[Any, Callable[[Any], Awaitable[None]], CappedStderr], Any]
@@ -80,6 +106,7 @@ class MCPClient:
         stderr_limit_bytes: int = 32_768,
     ) -> None:
         self._session_factory = session_factory
+        self._stderr_limit_bytes = stderr_limit_bytes
         self._stderr = CappedStderr(stderr_limit_bytes)
         self._stack: AsyncExitStack | None = None
         self._session: Any = None
@@ -158,6 +185,7 @@ class MCPClient:
         tools_changed: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         await self.disconnect()
+        self._stderr = CappedStderr(self._stderr_limit_bytes)
         self._config = config
         self._tools_changed = tools_changed
         if self._session_factory is None:
@@ -175,6 +203,7 @@ class MCPClient:
             if self._stack is not None:
                 await self._stack.aclose()
                 self._stack = None
+            self._stderr.close()
             raise
         self._session = session
 
@@ -185,6 +214,7 @@ class MCPClient:
             await stack.aclose()
         elif session is not None and hasattr(session, "aclose"):
             await session.aclose()
+        self._stderr.close()
 
     async def reconnect(self) -> None:
         if self._config is None:

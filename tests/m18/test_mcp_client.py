@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import ast
 import inspect
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+import httpx
 import pytest
 
 from harness.config import MCPSettings, Settings
@@ -207,3 +209,70 @@ def test_mcp_defaults_ship_disabled_and_sdk_import_boundary():
         if imports_sdk and "harness/mcp/" not in path.as_posix():
             offenders.append(path.relative_to(root).as_posix())
     assert offenders == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("framing", ["json", "sse"])
+async def test_official_sdk_parses_plain_json_and_sse_streamable_http(framing):
+    def handler(request: httpx.Request) -> httpx.Response:
+        message = json.loads(request.content)
+        if "id" not in message:
+            return httpx.Response(202, request=request)
+        method = message["method"]
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {"listChanged": True}},
+                "serverInfo": {"name": "nous-test-http", "version": "1"},
+            }
+        elif method == "tools/list":
+            result = {
+                "tools": [
+                    {
+                        "name": "echo",
+                        "description": "Echo",
+                        "inputSchema": {"type": "object"},
+                    }
+                ]
+            }
+        else:
+            result = {"content": [{"type": "text", "text": "through-sdk"}], "isError": False}
+        response = {"jsonrpc": "2.0", "id": message["id"], "result": result}
+        if framing == "sse":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=f"event: message\ndata: {json.dumps(response)}\n\n",
+                request=request,
+            )
+        return httpx.Response(200, json=response, request=request)
+
+    config = replace(
+        ServerConfig.http("demo", "https://mcp.example/mcp", purpose="test"),
+        http_transport=httpx.MockTransport(handler),
+    )
+    client = MCPClient()
+    await client.connect(config)
+    assert [tool.name for tool in await client.list_tools()] == ["echo"]
+    assert (await client.call_tool("echo", {})).content == "through-sdk"
+    await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_official_sdk_spawns_clean_stdio_and_waits_for_shutdown(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", "/must-not-inherit")
+    fake = Path(__file__).parents[1] / "fixtures" / "fake_mcp_stdio.py"
+    config = ServerConfig.stdio(
+        "local",
+        str(Path(__import__("sys").executable).resolve()),
+        [str(fake.resolve())],
+        env={"SAFE": "operator-value"},
+        purpose="stdio lifecycle test",
+        state_dir=tmp_path,
+    )
+    client = MCPClient()
+    await client.connect(config)
+    result = json.loads((await client.call_tool("environment", {})).content)
+    assert result == {"home": "", "safe": "operator-value", "cwd": str(tmp_path)}
+    await client.disconnect()
+    assert (tmp_path / "stdio-stopped").read_text(encoding="utf-8") == "stopped"

@@ -10,8 +10,10 @@ call. `harness.eval.mcp_gates` establishes `PHASE5_GATES.md` as the ongoing post
 unauthorized MCP calls, 100% confirmation enforcement, zero credential leaks, zero shadowing
 registrations, poisoning exercised, and 100% drift handling. The four Phase 5 risk rows and Phase 4
 §7 ledger were reviewed with no incident or sophistication trigger. README now documents server,
-credential-reference, policy, acknowledgement, and posture workflows. Six M21 tests and the final
-326-test offline suite pass with two optional live tests deselected; Ruff lint and format are clean.
+credential-reference, policy, acknowledgement, and posture workflows. The official SDK transport
+tests cover both JSON and SSE Streamable HTTP framing plus a real clean-environment stdio spawn and
+shutdown. Six M21 tests and the final 329-test offline suite pass with two optional live tests
+deselected; Ruff lint and format are clean.
 
 ## M22 — Phase 6 governance recorded: scheduled task origination specified, nothing built (2026-07-18)
 
@@ -63,8 +65,8 @@ refresh, and explicit refusal of sampling, elicitation, and roots requests. Stdi
 operator-only environment (the SDK's inherited keys are explicitly blanked), a per-server working
 directory, process-tree shutdown through the SDK, and a secret-scanned capped stderr sink. The new
 `[mcp]` configuration ships disabled, `mcp>=1.27,<2` is the one approved dependency, and an import
-scan confines it to `harness/mcp/`. Six M18 tests pass; the complete suite passes 308 tests with two
-optional live tests deselected, and Ruff lint/format are clean.
+scan confines it to `harness/mcp/`. Nine M18 tests now cover the injected fakes plus real SDK HTTP
+framing and stdio lifecycle; current whole-suite results are recorded at M21.
 
 ## M17 — Phase 5 governance recorded: general MCP client specified, nothing built (2026-07-18)
 
