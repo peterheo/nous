@@ -1,5 +1,18 @@
 # Progress
 
+## M21 — MCP hardening and Phase 5 posture (2026-07-18)
+
+Closed Phase 5 with poisoning, authority-injection, discovery-flood, oversized-result, namespace
+shadowing, confirmation, credential-scan, and drift-reversion scenarios. Failed discovery cleans up
+its session without partial registration; lifecycle and stdio process transitions emit secret-free
+audit events; a crashed session is reconnected for future actions without replaying the ambiguous
+call. `harness.eval.mcp_gates` establishes `PHASE5_GATES.md` as the ongoing posture record: zero
+unauthorized MCP calls, 100% confirmation enforcement, zero credential leaks, zero shadowing
+registrations, poisoning exercised, and 100% drift handling. The four Phase 5 risk rows and Phase 4
+§7 ledger were reviewed with no incident or sophistication trigger. README now documents server,
+credential-reference, policy, acknowledgement, and posture workflows. Six M21 tests and the final
+326-test offline suite pass with two optional live tests deselected; Ruff lint and format are clean.
+
 ## M20 — Dynamic registry and gateway-mediated MCP execution (2026-07-18)
 
 Connected MCP discovery to a reserved dynamic registry partition: valid server tools register only

@@ -7,9 +7,9 @@ verified (M1–M16), including the bounded agent loop, reversible local writes,
 and deny-by-default external actions. Phase 4 Part II remains governed by
 `BUILD_SPEC_PHASE4.md` §7 and MUST NOT be implemented without its metric
 trigger, attribution test, and recorded spec amendment. Phase 5 (general MCP
-client) is specified and governance-recorded (M17, 2026-07-18) and under
-implementation (milestone status in `PROGRESS.md`); `BUILD_SPEC_PHASE5.md` governs it, including
-the four stop-line amendments its §0.2 names exhaustively. Phase 6 (scheduled
+client) is built and posture-verified (M17–M21, 2026-07-18);
+`BUILD_SPEC_PHASE5.md` governs it, including the four stop-line amendments its
+§0.2 names exhaustively. Phase 6 (scheduled
 task origination) is specified and governance-recorded (M22, 2026-07-18) but
 NOT yet implemented; `BUILD_SPEC_PHASE6.md` governs it, including the single
 stop-line amendment its §0.2 names exhaustively; its M23 entry gate requires
@@ -39,8 +39,8 @@ Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
   when its acceptance tests pass. Phase 4 Part I starts at M13 only after
   the BUILD_SPEC_PHASE4 §0 entry gate and revision checkpoint both pass;
   M13–M16 are now complete. Part II has no generally buildable milestone.
-  Phase 5 proceeds M17→M21 strictly in order per BUILD_SPEC_PHASE5
-  (milestone status in PROGRESS.md). Phase 6 proceeds M22→M25 strictly in
+  Phase 5 proceeds M17→M21 strictly in order per BUILD_SPEC_PHASE5 and is
+  complete. Phase 6 proceeds M22→M25 strictly in
   order per
   BUILD_SPEC_PHASE6; M22 (governance) is complete, M23 MUST NOT start before
   its §0 entry gate, which requires Phase 5 fully built (M18–M21 green with

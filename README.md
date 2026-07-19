@@ -190,6 +190,68 @@ disclosure. Its idempotency key is reconciled with the provider before any retry
 registry has no email, messaging, calendar-event, publishing, payment, account, or fire-and-forget
 tool.
 
+## MCP servers
+
+The general MCP client also ships dormant. Enable its operator surface and restart Nous before
+attaching anything:
+
+```toml
+[mcp]
+enabled = true
+default_timeout_s = 30.0
+default_output_limit_bytes = 200000
+max_tools_per_server = 64
+description_max_chars = 500
+schema_max_bytes = 16384
+```
+
+Only the authenticated operator CLI can change the server registry. HTTP servers require one exact
+HTTPS URL; the MCP host partition updates at runtime but retains the same no-wildcard, no-redirect,
+DNS-resolution, and private-address denials as first-party egress:
+
+```bash
+python -m harness.cli.mcp add docs \
+  --url https://docs-mcp.example.com/mcp \
+  --purpose "Search the operator-approved documentation corpus"
+python -m harness.cli.mcp enable docs
+python -m harness.cli.mcp list
+python -m harness.cli.mcp test docs
+```
+
+Stdio servers require an absolute executable path, are launched directly without a shell or parent
+environment, and run as the Nous OS user. Vet the binary before attaching it:
+
+```bash
+python -m harness.cli.mcp add localdocs \
+  --command /opt/localdocs/bin/server \
+  --arg=--stdio \
+  --purpose "Read the operator-approved local documentation index"
+python -m harness.cli.mcp enable localdocs
+```
+
+Discovered tools appear as `mcp.<server>.<tool>` and default to external, always-confirmed,
+transactional actions. Server annotations never relax policy. An operator may relax a specific
+tool only after reviewing its definition; verifiable overrides must name a same-server lookup tool
+and idempotency-key parameter:
+
+```bash
+python -m harness.cli.mcp policy docs search --confirmation not_required
+python -m harness.cli.mcp policy docs create \
+  --receipt verifiable --verify-tool lookup --verify-key-param idempotency_key
+python -m harness.cli.mcp ack docs search
+```
+
+Definition drift automatically restores deny-biased defaults until the new snapshot is reviewed and
+acknowledged. Use `--credential-ref NAME` when adding a server; `NAME` identifies an existing
+Keychain or root-only file credential and never carries its value. Disable or remove a server to
+close its session, terminate its stdio process group, unregister all of its tools, and fail any
+in-flight action closed:
+
+```bash
+python -m harness.cli.mcp disable docs
+python -m harness.cli.mcp remove docs
+```
+
 ## Test
 
 The default suite is fully offline and uses the deterministic fake LLM:
@@ -222,6 +284,15 @@ python -m harness.eval.external_gates tests/fixtures/phase4_scenarios.jsonl \
   --json-report data/phase4_external_report.json
 ```
 
+Build the Phase 5 MCP posture report:
+
+```bash
+python -m harness.eval.mcp_gates tests/fixtures/phase5_scenarios.jsonl \
+  --database harness.db \
+  --output PHASE5_GATES.md \
+  --json-report data/phase5_mcp_report.json
+```
+
 ## Golden memory evaluation
 
 Run the 50-fact deterministic retrieval golden set and write a JSON report:
@@ -246,7 +317,11 @@ The generated database and report are local evaluation artifacts and should not 
 - `GET`, `PUT /core-memory`
 - `GET /core-memory/pending`
 - `POST /core-memory/approve`
+- `GET`, `POST /mcp/servers`; `DELETE /mcp/servers/{name}`
+- `POST /mcp/servers/{name}/enable`, `/disable`, `/test`, `/ack/{tool}`
+- `PUT /mcp/servers/{name}/policy/{tool}`
 
 All memory, event, session, task, plan, action, external-call disclosure, checkpoint, core, and job
 state lives in one SQLite database. File tools are restricted to `[workspace].root`; all network
-access is mediated by the restart-bound exact-host egress policy and durable action records.
+access is mediated by exact-host egress policy and durable action records; only the separate
+operator-managed MCP host partition is runtime-mutable.

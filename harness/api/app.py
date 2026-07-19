@@ -459,7 +459,11 @@ def create_app(
             raise HTTPException(status_code=502, detail="MCP server connection failed") from error
         if not server.enabled:
             await mcp_manager.disconnect(server.name)
-        return {"name": server.name, "tool_count": len(tools)}
+        return {
+            "name": server.name,
+            "tool_count": len(tools),
+            "tools": [asdict(tool) for tool in tools],
+        }
 
     @app.put(
         "/mcp/servers/{name}/policy/{tool_name}",
@@ -480,6 +484,11 @@ def create_app(
             )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        if server.enabled and hasattr(mcp_manager, "reconnect"):
+            try:
+                await mcp_manager.reconnect(server.name)
+            except Exception as error:
+                raise HTTPException(status_code=502, detail="MCP policy refresh failed") from error
         return asdict(policy)
 
     @app.post(

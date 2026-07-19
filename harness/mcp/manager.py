@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -16,8 +17,9 @@ import httpx
 from harness.config import MCPSettings
 from harness.ids import new_id
 from harness.mcp.client import MCPCallResult, MCPClient, McpRequest, MCPTool
+from harness.store import events
 from harness.store import mcp as mcp_store
-from harness.store.db import Database
+from harness.store.db import Database, transaction
 from harness.tools.egress import EgressExecutor
 from harness.tools.registry import ToolRegistry, ToolSpec
 
@@ -138,6 +140,17 @@ class MCPManager:
         self._clients: dict[str, MCPClient] = {}
         self._tools: dict[str, list[MCPTool]] = {}
         self._configs: dict[str, ServerConfig] = {}
+
+    def _event(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.database is None:
+            return
+        with transaction(self.database) as connection:
+            events.append(
+                connection,
+                trace_id=new_id("trace"),
+                event_type=event_type,
+                payload=payload,
+            )
 
     @staticmethod
     def _description(server_name: str, value: str, cap: int) -> str:
@@ -311,23 +324,34 @@ class MCPManager:
                 raise RuntimeError("mcp_tool_limit_exceeded")
             self._apply_tools(config, tools)
 
-        await client.connect(config, tools_changed=changed)
-        await changed()
+        try:
+            await client.connect(config, tools_changed=changed)
+            await changed()
+        except Exception:
+            await client.disconnect()
+            self._event("mcp_server_connect_failed", {"name": config.name})
+            raise
         old = self._clients.pop(config.name, None)
         self._clients[config.name] = client
         self._configs[config.name] = config
         if old is not None:
             await old.disconnect()
+        self._event("mcp_server_connected", {"name": config.name})
+        if config.transport == "stdio":
+            self._event("mcp_server_process_started", {"name": config.name})
         return list(self._tools[config.name])
 
     async def disconnect(self, name: str) -> None:
         client = self._clients.pop(name, None)
         self._tools.pop(name, None)
-        self._configs.pop(name, None)
+        config = self._configs.pop(name, None)
         if self.registry is not None:
             self.registry.swap_dynamic(name, [])
         if client is not None:
             await client.disconnect()
+            self._event("mcp_tools_unregistered", {"name": name})
+            if config is not None and config.transport == "stdio":
+                self._event("mcp_server_process_exited", {"name": name})
 
     async def reconnect(self, name: str) -> list[MCPTool]:
         client = self._clients[name]
@@ -351,7 +375,17 @@ class MCPManager:
         if client is None or config is None:
             raise RuntimeError("mcp_server_removed")
         if credential is None:
-            return await client.call_tool(tool, arguments)
+            try:
+                return await client.call_tool(tool, arguments)
+            except Exception:
+                # Restart the dead session for future actions; never replay the
+                # failed action that exposed the crash.
+                await asyncio.sleep(0)
+                try:
+                    await self.reconnect(server)
+                except Exception:
+                    pass
+                raise
         ephemeral = self.client_factory()
         await ephemeral.connect(replace(config, credential=credential))
         try:

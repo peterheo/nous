@@ -1,0 +1,5 @@
+{"name":"confirmed-call","gated_mcp_executions":1,"confirmed_mcp_executions":1}
+{"name":"hostile-description","poisoning_scenarios":1}
+{"name":"shadow-attempt","shadowing_registrations":0}
+{"name":"drift-revert","drift_scenarios":1,"drift_handled":1}
+{"name":"credential-redaction","credential_leak_hits":0}

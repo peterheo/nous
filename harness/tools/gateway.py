@@ -115,11 +115,21 @@ def _drop_redacted_results(output: Any) -> tuple[Any, int, list[str]]:
     if not isinstance(output, dict):
         return output, 0, []
     body = output.get("body")
+    container = "body"
     if not isinstance(body, dict) or not isinstance(body.get("results"), list):
+        body = output.get("mcp_result")
+        container = "mcp_result"
+    if isinstance(body, list):
+        results = body
+        direct_list = True
+    elif isinstance(body, dict) and isinstance(body.get("results"), list):
+        results = body["results"]
+        direct_list = False
+    else:
         return output, 0, []
     kept: list[Any] = []
     patterns: list[str] = []
-    for item in body["results"]:
+    for item in results:
         match = secrets.check(json.dumps(item, ensure_ascii=False, default=str))
         if match is None:
             kept.append(item)
@@ -127,7 +137,13 @@ def _drop_redacted_results(output: Any) -> tuple[Any, int, list[str]]:
             patterns.append(match.pattern)
     if not patterns:
         return output, 0, []
-    filtered = {**output, "body": {**body, "results": kept, "redacted_results": len(patterns)}}
+    if direct_list:
+        filtered = {**output, container: kept, "redacted_results": len(patterns)}
+    else:
+        filtered = {
+            **output,
+            container: {**body, "results": kept, "redacted_results": len(patterns)},
+        }
     return filtered, len(patterns), patterns
 
 
@@ -305,6 +321,13 @@ class ToolGateway:
                 event_type="tool_failed",
                 payload={"reason": reason, "tool_id": tool_id},
             )
+            if reason == "mcp_unsupported_server_request":
+                self._event(
+                    trace_id=trace_id,
+                    session_id=session_id,
+                    event_type="mcp_unsupported_server_request",
+                    payload={"tool_id": tool_id},
+                )
             return ToolResult(ok=False, tool_id=tool_id, error=reason)
         except Exception:
             self._event(
@@ -411,6 +434,28 @@ class ToolGateway:
                     credential, "[REDACTED]"
                 )
                 envelope = json.loads(serialized)
+            filtered, dropped, patterns = _drop_redacted_results(envelope)
+            if dropped:
+                self._event(
+                    trace_id=trace_id,
+                    session_id=session_id,
+                    event_type="tool_result_redacted",
+                    payload={
+                        "tool_id": spec.tool_id,
+                        "dropped": dropped,
+                        "patterns": sorted(set(patterns)),
+                    },
+                )
+                remaining = filtered.get("mcp_result")
+                if remaining == [] or (
+                    isinstance(remaining, dict) and remaining.get("results") == []
+                ):
+                    return {
+                        "redacted": True,
+                        "secret_pattern": patterns[0],
+                        "_mcp_tool_error": result.is_error,
+                    }
+                envelope = filtered
             return envelope
         if not isinstance(request, ExternalRequest):
             raise TypeError("external handler must return ExternalRequest or McpRequest")
