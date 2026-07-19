@@ -30,11 +30,13 @@ class EgressExecutor:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver | None = None,
+        dynamic_host_provider: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
         self.transport = transport
         self.resolver = resolver or (lambda host, port: socket.getaddrinfo(host, port))
+        self.dynamic_host_provider = dynamic_host_provider or (lambda: ())
 
     def _event(
         self,
@@ -100,7 +102,8 @@ class EgressExecutor:
                 task_id=task_id,
                 host=host,
             )
-        if not host or host not in self.settings.allowed_hosts or host not in declared_hosts:
+        allowed_hosts = set(self.settings.allowed_hosts) | set(self.dynamic_host_provider())
+        if not host or host not in allowed_hosts or host not in declared_hosts:
             self._deny(
                 "host_not_allowed",
                 trace_id=trace_id,

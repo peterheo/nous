@@ -38,6 +38,11 @@ class ToolSpec:
     verify: VerifyHandler | None = None
     max_retries: int = 1
     credential_required: bool = False
+    credential_id: str | None = None
+    mcp_server_id: str | None = None
+    mcp_tool_name: str | None = None
+    mcp_verify_tool: str | None = None
+    mcp_verify_key_param: str | None = None
 
     def disclosure(self, *, host: str | None = None, opt_in_source: str) -> dict[str, object]:
         selected_host = host or (self.hosts[0] if self.hosts else None)
@@ -71,9 +76,15 @@ class ToolSpec:
 class ToolRegistry:
     def __init__(self, *, allowed_hosts: set[str] | frozenset[str] | None = None) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self._dynamic: set[str] = set()
         self.allowed_hosts = frozenset(allowed_hosts or ())
 
     def register(self, spec: ToolSpec) -> None:
+        if spec.tool_id.startswith("mcp."):
+            raise ToolRegistrationError("reserved mcp namespace")
+        self._register(spec, dynamic=False)
+
+    def _register(self, spec: ToolSpec, *, dynamic: bool) -> None:
         if spec.tool_id in self._tools:
             raise ToolRegistrationError(f"duplicate tool: {spec.tool_id}")
         if spec.receipt_class not in {"transactional", "verifiable", "fire_and_forget"}:
@@ -91,7 +102,7 @@ class ToolRegistry:
         if spec.side_effect_level == "external":
             if not spec.provider or not spec.hosts or not spec.data_categories:
                 raise ToolRegistrationError(f"missing disclosure for {spec.tool_id}")
-            if any(host not in self.allowed_hosts for host in spec.hosts):
+            if not dynamic and any(host not in self.allowed_hosts for host in spec.hosts):
                 raise ToolRegistrationError(f"host_not_allowlisted:{spec.tool_id}")
         elif spec.provider or spec.hosts or spec.data_categories:
             raise ToolRegistrationError(f"disclosure on non-external tool: {spec.tool_id}")
@@ -99,10 +110,45 @@ class ToolRegistry:
             if spec.verify is None:
                 raise ToolRegistrationError(f"verify handler required for {spec.tool_id}")
         if spec.receipt_class == "fire_and_forget":
+            if dynamic:
+                raise ToolRegistrationError("fire_and_forget MCP tools are forbidden")
             if spec.confirmation_policy != "always":
                 raise ToolRegistrationError("fire_and_forget requires always confirmation")
             object.__setattr__(spec, "max_retries", 0)
         self._tools[spec.tool_id] = spec
+        if dynamic:
+            self._dynamic.add(spec.tool_id)
+
+    def register_dynamic(self, server_name: str, spec: ToolSpec) -> None:
+        if not spec.tool_id.startswith(f"mcp.{server_name}."):
+            raise ToolRegistrationError("invalid MCP namespace")
+        if spec.mcp_server_id is None or spec.mcp_tool_name is None:
+            raise ToolRegistrationError("missing MCP identity")
+        self._register(spec, dynamic=True)
+
+    def unregister(self, tool_id: str) -> None:
+        if tool_id not in self._dynamic:
+            raise ToolRegistrationError("only dynamic tools can be unregistered")
+        self._dynamic.remove(tool_id)
+        self._tools.pop(tool_id, None)
+
+    def swap_dynamic(self, server_name: str, specs: list[ToolSpec]) -> None:
+        prefix = f"mcp.{server_name}."
+        old = {tool_id: spec for tool_id, spec in self._tools.items() if tool_id.startswith(prefix)}
+        for tool_id in old:
+            self._tools.pop(tool_id)
+            self._dynamic.discard(tool_id)
+        try:
+            for spec in specs:
+                self.register_dynamic(server_name, spec)
+        except Exception:
+            for tool_id in list(self._tools):
+                if tool_id.startswith(prefix):
+                    self._tools.pop(tool_id)
+                    self._dynamic.discard(tool_id)
+            self._tools.update(old)
+            self._dynamic.update(old)
+            raise
 
     def get(self, tool_id: str) -> ToolSpec | None:
         return self._tools.get(tool_id)

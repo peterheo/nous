@@ -1,5 +1,19 @@
 # Progress
 
+## M20 — Dynamic registry and gateway-mediated MCP execution (2026-07-18)
+
+Connected MCP discovery to a reserved dynamic registry partition: valid server tools register only
+as `mcp.<server>.<tool>`, cannot shadow first-party capabilities, and swap per server without a
+half-updated view. Definitions are C0-stripped, provenance-prefixed, capped, reduced to the local
+validator's safe schema subset, and snapshot-hashed; drift forfeits relaxed policy and atomically
+reverts to always-confirmed transactional defaults. MCP handlers only build `McpRequest` values.
+The gateway remains the sole executor, re-checks registration plus enabled durable server state,
+binds the existing disclosure/confirmation record, fetches credentials by reference, executes HTTP
+through the exact-host SSRF-guarded egress boundary (or direct-argv stdio), redacts secrets, caps
+results, maps transport and `isError` failures, and supports same-server idempotency-key verification.
+Unverifiable interrupted MCP actions route to the user and never retry. Six M20 tests and all 320
+offline tests pass with two optional live tests deselected; Ruff lint and format are clean.
+
 ## M19 — MCP persistence and operator management surface (2026-07-18)
 
 Added migration 0004 and the exclusive `harness/store/mcp.py` persistence boundary for server,

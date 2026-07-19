@@ -293,7 +293,13 @@ def create_app(
         egress_settings=settings.egress,
         credential_settings=settings.credentials,
     )
-    mcp_manager = mcp_manager or MCPManager(settings.mcp)
+    mcp_manager = mcp_manager or MCPManager(
+        settings.mcp,
+        database=database,
+        registry=registry,
+        egress=gateway.egress,
+    )
+    gateway.mcp_manager = mcp_manager
     worker = Worker(
         database,
         llm,

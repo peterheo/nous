@@ -9,8 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from harness.config import CredentialSettings, EgressSettings
+from harness.mcp.client import MCPProtocolError, McpRequest
 from harness.memory import secrets
 from harness.store import events, tasks
+from harness.store import mcp as mcp_store
 from harness.store.db import Database, transaction
 from harness.tools.credentials import (
     CredentialUnavailable,
@@ -140,18 +142,26 @@ class ToolGateway:
         credentials: KeychainCredentials | FileCredentials | None = None,
         egress_settings: EgressSettings | None = None,
         credential_settings: CredentialSettings | None = None,
+        mcp_manager: Any = None,
     ) -> None:
         self.database = database
         self.registry = registry
         self.workspace = Path(workspace).expanduser().resolve()
         self.egress = egress or (
-            EgressExecutor(database, egress_settings) if egress_settings is not None else None
+            EgressExecutor(
+                database,
+                egress_settings,
+                dynamic_host_provider=lambda: mcp_store.enabled_http_hosts(database),
+            )
+            if egress_settings is not None
+            else None
         )
         self.credentials = credentials or (
             build_credentials(database, credential_settings)
             if credential_settings is not None
             else None
         )
+        self.mcp_manager = mcp_manager
 
     def prepare(
         self, tool_id: str, arguments: object, *, allowed_tools: set[str]
@@ -202,6 +212,12 @@ class ToolGateway:
             if reason not in {"tool_not_allowed", "path_denied"}:
                 reason = "invalid_arguments"
             return self._deny(tool_id, reason, trace_id, session_id)
+
+        if spec.mcp_server_id is not None:
+            current = self.registry.get(tool_id)
+            server = mcp_store.get_server(self.database, spec.mcp_server_id)
+            if current is not spec or server is None or not server.enabled:
+                return self._deny(tool_id, "mcp_server_removed", trace_id, session_id)
 
         if spec.side_effect_level == "external":
             try:
@@ -276,6 +292,20 @@ class ToolGateway:
                 payload={"reason": reason, "tool_id": tool_id},
             )
             return ToolResult(ok=False, tool_id=tool_id, error=reason)
+        except MCPProtocolError as error:
+            if "unsupported_server_request" in str(error):
+                reason = "mcp_unsupported_server_request"
+            elif "mcp_server_removed" in str(error):
+                reason = "mcp_server_removed"
+            else:
+                reason = "mcp_error"
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="tool_failed",
+                payload={"reason": reason, "tool_id": tool_id},
+            )
+            return ToolResult(ok=False, tool_id=tool_id, error=reason)
         except Exception:
             self._event(
                 trace_id=trace_id,
@@ -285,6 +315,7 @@ class ToolGateway:
             )
             return ToolResult(ok=False, tool_id=tool_id, error="execution_error")
 
+        mcp_tool_failed = isinstance(output, dict) and output.pop("_mcp_tool_error", False) is True
         provider_failed = (
             spec.side_effect_level == "external"
             and isinstance(output, dict)
@@ -299,7 +330,9 @@ class ToolGateway:
             secret_failed = True
         output, truncated = _cap_output(output, spec.output_limit_bytes)
         failure_reason = (
-            "provider_http_error"
+            "mcp_tool_error"
+            if mcp_tool_failed
+            else "provider_http_error"
             if provider_failed
             else "secret_detected"
             if secret_failed
@@ -334,16 +367,55 @@ class ToolGateway:
         idempotency_key: str | None,
         verify: bool = False,
     ) -> Any:
-        if self.egress is None:
-            raise EgressDenied("external_gateway_unconfigured")
         arguments = dict(validated)
         arguments["_idempotency_key"] = idempotency_key or ""
         handler = spec.verify if verify else spec.handler
         if handler is None:
             raise ValueError("verify handler is not registered")
         request = await asyncio.to_thread(handler, self.workspace, arguments)
+        if isinstance(request, McpRequest):
+            if self.mcp_manager is None or spec.mcp_server_id is None:
+                raise MCPProtocolError("mcp_server_removed")
+            server = mcp_store.get_server(self.database, spec.mcp_server_id)
+            current = self.registry.get(spec.tool_id)
+            if server is None or not server.enabled or current is not spec:
+                raise MCPProtocolError("mcp_server_removed")
+            credential: str | None = None
+            if spec.credential_required:
+                if self.credentials is None:
+                    raise CredentialUnavailable("credential gateway unavailable")
+                credential = self.credentials.fetch(
+                    spec.credential_id or spec.tool_id,
+                    trace_id=trace_id,
+                    session_id=session_id,
+                    task_id=task_id,
+                )
+            result = await self.mcp_manager.call_tool(
+                request.server,
+                request.tool,
+                request.arguments,
+                credential=credential,
+            )
+            output: Any = (
+                result.structured_content
+                if result.structured_content is not None
+                else result.content
+            )
+            envelope = {
+                "mcp_result": output,
+                "omitted_content": result.omitted_content,
+                "_mcp_tool_error": result.is_error,
+            }
+            if credential:
+                serialized = json.dumps(envelope, ensure_ascii=False, default=str).replace(
+                    credential, "[REDACTED]"
+                )
+                envelope = json.loads(serialized)
+            return envelope
         if not isinstance(request, ExternalRequest):
-            raise TypeError("external handler must return ExternalRequest")
+            raise TypeError("external handler must return ExternalRequest or McpRequest")
+        if self.egress is None:
+            raise EgressDenied("external_gateway_unconfigured")
         headers = dict(request.headers or {})
         credential: str | None = None
         self.egress.authorize(
@@ -449,6 +521,8 @@ class ToolGateway:
             verify=True,
         )
         body = output.get("body") if isinstance(output, dict) else None
+        if isinstance(output, dict) and "mcp_result" in output:
+            body = output["mcp_result"]
         if isinstance(body, dict):
             status = str(
                 body.get(

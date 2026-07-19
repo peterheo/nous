@@ -107,6 +107,20 @@ def list_servers(database: Database) -> list[MCPServer]:
     return [_server(row) for row in rows]
 
 
+def enabled_http_hosts(database: Database) -> tuple[str, ...]:
+    from urllib.parse import urlsplit
+
+    return tuple(
+        sorted(
+            {
+                str(urlsplit(server.url or "").hostname)
+                for server in list_servers(database)
+                if server.enabled and server.transport == "http"
+            }
+        )
+    )
+
+
 def get_server(database: Database, identifier: str) -> MCPServer | None:
     with closing(database.connect()) as connection:
         row = connection.execute(
@@ -394,3 +408,83 @@ def ack_snapshot(
             (server_id, tool_name),
         ).fetchone()
     return _policy(row)
+
+
+def apply_discovery(
+    database: Database,
+    server_id: str,
+    snapshots: dict[str, str],
+    *,
+    trace_id: str,
+    swap_registry: Callable[[], None],
+) -> None:
+    """Commit snapshot/drift state around one all-or-nothing registry swap."""
+    now = utc_now()
+    with transaction(database) as connection:
+        prior_rows = connection.execute(
+            "SELECT tool_name, snapshot_sha256 FROM mcp_tool_snapshots WHERE server_id = ?",
+            (server_id,),
+        ).fetchall()
+        prior = {row["tool_name"]: row["snapshot_sha256"] for row in prior_rows}
+        for tool_name, snapshot_sha256 in snapshots.items():
+            previous = prior.get(tool_name)
+            if previous is not None and previous != snapshot_sha256:
+                events.append(
+                    connection,
+                    trace_id=trace_id,
+                    event_type="mcp_drift_detected",
+                    payload={
+                        "new_snapshot_sha256": snapshot_sha256,
+                        "old_snapshot_sha256": previous,
+                        "server_id": server_id,
+                        "tool_name": tool_name,
+                    },
+                )
+                policy = connection.execute(
+                    "SELECT * FROM mcp_tool_policies WHERE server_id = ? AND tool_name = ?",
+                    (server_id, tool_name),
+                ).fetchone()
+                if policy is not None and any(
+                    policy[field] is not None
+                    for field in (
+                        "confirmation_policy",
+                        "receipt_class",
+                        "verify_tool",
+                        "verify_key_param",
+                        "timeout_s",
+                        "output_limit_bytes",
+                        "data_categories",
+                    )
+                ):
+                    connection.execute(
+                        "UPDATE mcp_tool_policies SET confirmation_policy=NULL, receipt_class=NULL, "
+                        "verify_tool=NULL, verify_key_param=NULL, timeout_s=NULL, "
+                        "output_limit_bytes=NULL, data_categories=NULL, acked_snapshot_sha256=NULL "
+                        "WHERE server_id = ? AND tool_name = ?",
+                        (server_id, tool_name),
+                    )
+                    events.append(
+                        connection,
+                        trace_id=trace_id,
+                        event_type="mcp_policy_reverted",
+                        payload={"server_id": server_id, "tool_name": tool_name},
+                    )
+            connection.execute(
+                "INSERT INTO mcp_tool_snapshots(server_id, tool_name, snapshot_sha256, first_seen_at, last_seen_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(server_id, tool_name) DO UPDATE SET "
+                "snapshot_sha256=excluded.snapshot_sha256, last_seen_at=excluded.last_seen_at",
+                (server_id, tool_name, snapshot_sha256, now, now),
+            )
+        removed = set(prior) - set(snapshots)
+        for tool_name in removed:
+            connection.execute(
+                "DELETE FROM mcp_tool_snapshots WHERE server_id = ? AND tool_name = ?",
+                (server_id, tool_name),
+            )
+        swap_registry()
+        events.append(
+            connection,
+            trace_id=trace_id,
+            event_type="mcp_tools_changed" if prior else "mcp_tools_registered",
+            payload={"count": len(snapshots), "server_id": server_id},
+        )

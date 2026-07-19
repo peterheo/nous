@@ -2,16 +2,57 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from harness.config import MCPSettings
-from harness.mcp.client import MCPClient, MCPTool
+from harness.ids import new_id
+from harness.mcp.client import MCPCallResult, MCPClient, McpRequest, MCPTool
+from harness.store import mcp as mcp_store
+from harness.store.db import Database
+from harness.tools.egress import EgressExecutor
+from harness.tools.registry import ToolRegistry, ToolSpec
 
 _SERVER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+class MCPHTTPTransport(httpx.AsyncBaseTransport):
+    """Adapt SDK HTTP requests to the existing exact-host egress executor."""
+
+    def __init__(self, egress: EgressExecutor, host: str) -> None:
+        self.egress = egress
+        self.host = host
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        body = await request.aread()
+        payload = None
+        if body:
+            try:
+                payload = json.loads(body)
+            except ValueError as error:
+                raise RuntimeError("invalid MCP HTTP request body") from error
+        response = await self.egress.request(
+            request.method,
+            str(request.url),
+            declared_hosts=(self.host,),
+            trace_id=new_id("trace"),
+            headers=dict(request.headers),
+            json=payload,
+        )
+        return httpx.Response(
+            response.status_code,
+            headers=response.headers,
+            content=response.content,
+            request=request,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +66,8 @@ class ServerConfig:
     env: dict[str, str] = field(default_factory=dict)
     state_dir: Path | None = None
     timeout_s: float = 30.0
+    credential: str | None = field(default=None, repr=False, compare=False)
+    http_transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not _SERVER_NAME.fullmatch(self.name):
@@ -83,27 +126,196 @@ class MCPManager:
         settings: MCPSettings,
         *,
         client_factory: Callable[[], MCPClient] = MCPClient,
+        database: Database | None = None,
+        registry: ToolRegistry | None = None,
+        egress: EgressExecutor | None = None,
     ) -> None:
         self.settings = settings
         self.client_factory = client_factory
+        self.database = database
+        self.registry = registry
+        self.egress = egress
         self._clients: dict[str, MCPClient] = {}
         self._tools: dict[str, list[MCPTool]] = {}
+        self._configs: dict[str, ServerConfig] = {}
+
+    @staticmethod
+    def _description(server_name: str, value: str, cap: int) -> str:
+        clean = "".join(
+            character for character in value if character in "\n\t" or ord(character) >= 32
+        )[:cap]
+        return f"[mcp:{server_name}] {clean}"
+
+    @staticmethod
+    def _schema(value: dict[str, Any], cap: int) -> dict[str, Any]:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > cap:
+            raise RuntimeError("mcp_schema_limit_exceeded")
+
+        def field(item: object) -> dict[str, Any]:
+            if not isinstance(item, dict):
+                return {}
+            result: dict[str, Any] = {}
+            if item.get("type") in {"string", "integer", "number", "boolean", "object", "array"}:
+                result["type"] = item["type"]
+            if isinstance(item.get("enum"), list):
+                result["enum"] = item["enum"][:100]
+            if isinstance(item.get("maxLength"), int) and item["maxLength"] > 0:
+                result["maxLength"] = item["maxLength"]
+            if result.get("type") == "object" and isinstance(item.get("properties"), dict):
+                result["properties"] = {
+                    str(name): field(child) for name, child in item["properties"].items()
+                }
+                required = item.get("required")
+                if isinstance(required, list):
+                    result["required"] = [
+                        name
+                        for name in required
+                        if isinstance(name, str) and name in result["properties"]
+                    ]
+                if isinstance(item.get("additionalProperties"), bool):
+                    result["additionalProperties"] = item["additionalProperties"]
+            if result.get("type") == "array" and "items" in item:
+                result["items"] = field(item["items"])
+            return result
+
+        reduced = field(value)
+        if reduced.get("type") != "object":
+            reduced = {"type": "object", "additionalProperties": True}
+        return reduced
+
+    @staticmethod
+    def _snapshot(tool: MCPTool) -> str:
+        value = json.dumps(
+            {"description": tool.description, "name": tool.name, "schema": tool.input_schema},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    def _specs(
+        self, config: ServerConfig, tools: list[MCPTool]
+    ) -> tuple[list[ToolSpec], dict[str, str]]:
+        if self.database is None:
+            return [], {}
+        server = mcp_store.get_server(self.database, config.name)
+        if server is None or not server.enabled:
+            raise RuntimeError("mcp_server_removed")
+        specs: list[ToolSpec] = []
+        snapshots: dict[str, str] = {}
+        for tool in tools:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", tool.name):
+                raise RuntimeError("invalid_mcp_tool_name")
+            snapshot = self._snapshot(tool)
+            snapshots[tool.name] = snapshot
+            policy = mcp_store.get_policy(self.database, server.server_id, tool.name)
+            prior = mcp_store.get_snapshot(self.database, server.server_id, tool.name)
+            if prior is not None and prior.snapshot_sha256 != snapshot:
+                policy = None
+            confirmation = (
+                policy.confirmation_policy if policy and policy.confirmation_policy else "always"
+            )
+            receipt = policy.receipt_class if policy and policy.receipt_class else "transactional"
+            data_categories = (
+                policy.data_categories if policy and policy.data_categories else ["tool arguments"]
+            )
+
+            def handler(_workspace, arguments, *, server_name=config.name, tool_name=tool.name):
+                values = {
+                    key: value for key, value in arguments.items() if key != "_idempotency_key"
+                }
+                return McpRequest(server_name, tool_name, values)
+
+            verify = None
+            if receipt == "verifiable" and policy is not None:
+                verify_tool = policy.verify_tool
+                verify_key = policy.verify_key_param
+
+                def verify(
+                    _workspace,
+                    arguments,
+                    *,
+                    server_name=config.name,
+                    selected_tool=verify_tool,
+                    selected_key=verify_key,
+                ):
+                    return McpRequest(
+                        server_name,
+                        str(selected_tool),
+                        {str(selected_key): arguments["_idempotency_key"]},
+                    )
+
+            specs.append(
+                ToolSpec(
+                    tool_id=f"mcp.{config.name}.{tool.name}",
+                    description=self._description(
+                        config.name, tool.description, self.settings.description_max_chars
+                    ),
+                    input_schema=self._schema(tool.input_schema, self.settings.schema_max_bytes),
+                    handler=handler,
+                    verify=verify,
+                    timeout_s=(
+                        policy.timeout_s
+                        if policy and policy.timeout_s
+                        else self.settings.default_timeout_s
+                    ),
+                    output_limit_bytes=(
+                        policy.output_limit_bytes
+                        if policy and policy.output_limit_bytes
+                        else self.settings.default_output_limit_bytes
+                    ),
+                    receipt_class=receipt,
+                    side_effect_level="external",
+                    confirmation_policy=confirmation,
+                    provider=f"MCP server {config.name}",
+                    hosts=(config.host,),
+                    data_categories=tuple(data_categories),
+                    credential_required=server.credential_ref is not None,
+                    credential_id=server.credential_ref,
+                    mcp_server_id=server.server_id,
+                    mcp_tool_name=tool.name,
+                    mcp_verify_tool=policy.verify_tool if policy else None,
+                    mcp_verify_key_param=policy.verify_key_param if policy else None,
+                    max_retries=0 if receipt == "transactional" else 1,
+                )
+            )
+        return specs, snapshots
+
+    def _apply_tools(self, config: ServerConfig, tools: list[MCPTool]) -> None:
+        self._tools[config.name] = tools
+        if self.database is None or self.registry is None:
+            return
+        specs, snapshots = self._specs(config, tools)
+        server = mcp_store.get_server(self.database, config.name)
+        if server is None:
+            raise RuntimeError("mcp_server_removed")
+        mcp_store.apply_discovery(
+            self.database,
+            server.server_id,
+            snapshots,
+            trace_id=new_id("trace"),
+            swap_registry=lambda: self.registry.swap_dynamic(config.name, specs),
+        )
 
     async def connect(self, config: ServerConfig) -> list[MCPTool]:
         if not self.settings.enabled:
             raise RuntimeError("mcp_disabled")
+        if config.transport == "http" and self.egress is not None:
+            config = replace(config, http_transport=MCPHTTPTransport(self.egress, config.host))
         client = self.client_factory()
 
         async def changed() -> None:
             tools = await client.list_tools()
             if len(tools) > self.settings.max_tools_per_server:
                 raise RuntimeError("mcp_tool_limit_exceeded")
-            self._tools[config.name] = tools
+            self._apply_tools(config, tools)
 
         await client.connect(config, tools_changed=changed)
         await changed()
         old = self._clients.pop(config.name, None)
         self._clients[config.name] = client
+        self._configs[config.name] = config
         if old is not None:
             await old.disconnect()
         return list(self._tools[config.name])
@@ -111,6 +323,9 @@ class MCPManager:
     async def disconnect(self, name: str) -> None:
         client = self._clients.pop(name, None)
         self._tools.pop(name, None)
+        self._configs.pop(name, None)
+        if self.registry is not None:
+            self.registry.swap_dynamic(name, [])
         if client is not None:
             await client.disconnect()
 
@@ -120,8 +335,29 @@ class MCPManager:
         tools = await client.list_tools()
         if len(tools) > self.settings.max_tools_per_server:
             raise RuntimeError("mcp_tool_limit_exceeded")
-        self._tools[name] = tools
+        self._apply_tools(self._configs[name], tools)
         return list(tools)
+
+    async def call_tool(
+        self,
+        server: str,
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        credential: str | None = None,
+    ) -> MCPCallResult:
+        client = self._clients.get(server)
+        config = self._configs.get(server)
+        if client is None or config is None:
+            raise RuntimeError("mcp_server_removed")
+        if credential is None:
+            return await client.call_tool(tool, arguments)
+        ephemeral = self.client_factory()
+        await ephemeral.connect(replace(config, credential=credential))
+        try:
+            return await ephemeral.call_tool(tool, arguments)
+        finally:
+            await ephemeral.disconnect()
 
     def client(self, name: str) -> MCPClient | None:
         return self._clients.get(name)

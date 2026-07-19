@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
+import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import DEFAULT_INHERITED_ENV_VARS, stdio_client
 from mcp.client.streamable_http import streamable_http_client
@@ -36,6 +37,13 @@ class MCPCallResult:
     structured_content: Any
     is_error: bool
     omitted_content: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class McpRequest:
+    server: str
+    tool: str
+    arguments: dict[str, Any]
 
 
 class CappedStderr(io.TextIOBase):
@@ -103,12 +111,25 @@ class MCPClient:
         await stack.__aenter__()
         try:
             if config.transport == "http":
+                headers = (
+                    {"Authorization": f"Bearer {config.credential}"} if config.credential else None
+                )
+                http_client = await stack.enter_async_context(
+                    httpx.AsyncClient(
+                        headers=headers,
+                        transport=config.http_transport,
+                        follow_redirects=False,
+                        timeout=config.timeout_s,
+                    )
+                )
                 read, write, _session_id = await stack.enter_async_context(
-                    streamable_http_client(config.url)
+                    streamable_http_client(config.url, http_client=http_client)
                 )
             else:
                 clean_env = {key: "" for key in DEFAULT_INHERITED_ENV_VARS}
                 clean_env.update(config.env)
+                if config.credential:
+                    clean_env["MCP_CREDENTIAL"] = config.credential
                 params = StdioServerParameters(
                     command=config.command,
                     args=list(config.args),
