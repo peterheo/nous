@@ -48,6 +48,13 @@ Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.
+- Every phase/milestone implementation MUST leave a record under
+  `build_history/phase<n>/` (`planning/`, `implementation/`,
+  `verification/` as applicable — e.g.
+  `build_history/phase4/implementation/M13_IMPLEMENTATION.md`): what was
+  built, notable choices, and how it was verified. Live verifications get
+  their own file under `verification/`. `PROGRESS.md` stays one paragraph;
+  the detail lives here.
 - At each phase gate, review every row in `RISKS.md` alongside the Phase 4 §7 sophistication ledger.
 - Commit per milestone with message `M<n>: <summary>`.
 
