@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi",
     "httpx",
+    "mcp>=1.27,<2",
     "pydantic>=2,<3",
     "sqlite-vec",
     "uvicorn",

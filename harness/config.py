@@ -113,6 +113,15 @@ class CredentialSettings(_Config):
     file_root: str | None = None
 
 
+class MCPSettings(_Config):
+    enabled: bool = False
+    default_timeout_s: float = Field(default=30.0, gt=0)
+    default_output_limit_bytes: int = Field(default=200_000, gt=0)
+    max_tools_per_server: int = Field(default=64, gt=0)
+    description_max_chars: int = Field(default=500, gt=0)
+    schema_max_bytes: int = Field(default=16_384, gt=0)
+
+
 class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
@@ -126,6 +135,7 @@ class Settings(_Config):
     egress: EgressSettings = EgressSettings()
     providers: ProviderSettings = ProviderSettings()
     credentials: CredentialSettings = CredentialSettings()
+    mcp: MCPSettings = MCPSettings()
 
 
 def load(path: str | Path = "config.toml") -> Settings:

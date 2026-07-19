@@ -80,3 +80,11 @@ keychain_service_prefix = "nous-harness"
 # files mounted read-only into the container (see docker-compose.yml).
 source = "file"
 file_root = "/secrets"
+
+[mcp]
+enabled = false
+default_timeout_s = 30.0
+default_output_limit_bytes = 200000
+max_tools_per_server = 64
+description_max_chars = 500
+schema_max_bytes = 16384

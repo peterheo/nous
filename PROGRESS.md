@@ -1,5 +1,17 @@
 # Progress
 
+## M18 — MCP client and lifecycle manager (2026-07-18)
+
+Implemented the official-SDK MCP session boundary under `harness/mcp/`, with Streamable HTTP and
+direct-argv stdio transports, protocol-version validation, discovery and calls, structured-content
+preference, non-text omission accounting, `isError` preservation, reconnect and tool-list-change
+refresh, and explicit refusal of sampling, elicitation, and roots requests. Stdio starts with an
+operator-only environment (the SDK's inherited keys are explicitly blanked), a per-server working
+directory, process-tree shutdown through the SDK, and a secret-scanned capped stderr sink. The new
+`[mcp]` configuration ships disabled, `mcp>=1.27,<2` is the one approved dependency, and an import
+scan confines it to `harness/mcp/`. Six M18 tests pass; the complete suite passes 308 tests with two
+optional live tests deselected, and Ruff lint/format are clean.
+
 ## M17 — Phase 5 governance recorded: general MCP client specified, nothing built (2026-07-18)
 
 Wrote the complete governance set for Phase 5, the operator-directed adoption of a general MCP
