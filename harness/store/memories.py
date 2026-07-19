@@ -20,8 +20,12 @@ _TRUST = {
     "assistant_claim": 1,
     "system_inference": 2,
     "tool_observation": 3,
+    "external_document": 3,
+    "external_feed": 3,
+    "external_calendar": 3,
     "user_statement": 4,
 }
+_EXTERNAL_SOURCE_TYPES = frozenset({"external_document", "external_feed", "external_calendar"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +37,7 @@ class Memory:
     source_type: str
     source_event_id: str | None
     source_span: str | None
+    ingest_item_id: str | None
     confidence: str
     valid_from: str
     valid_until: str | None
@@ -66,6 +71,7 @@ def _from_row(row: sqlite3.Row) -> Memory:
         source_type=row["source_type"],
         source_event_id=row["source_event_id"],
         source_span=row["source_span"],
+        ingest_item_id=row["ingest_item_id"],
         confidence=row["confidence"],
         valid_from=row["valid_from"],
         valid_until=row["valid_until"],
@@ -264,6 +270,7 @@ def _insert(
     confidence: str,
     source_span: str,
     source_event_id: str | None,
+    ingest_item_id: str | None,
     supersedes: str | None,
     pinned_by_user: bool,
     now: str,
@@ -271,8 +278,8 @@ def _insert(
     connection.execute(
         "INSERT INTO memories "
         "(memory_id, type, subject_key, value, source_type, source_event_id, source_span, "
-        "confidence, valid_from, supersedes, pinned_by_user, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "ingest_item_id, confidence, valid_from, supersedes, pinned_by_user, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             memory_id,
             memory_type,
@@ -281,6 +288,7 @@ def _insert(
             source_type,
             source_event_id,
             source_span,
+            ingest_item_id,
             confidence,
             now,
             supersedes,
@@ -304,6 +312,7 @@ def write_candidate(
     source_event_id: str | None,
     trace_id: str,
     session_id: str | None,
+    ingest_item_id: str | None = None,
     pinned_by_user: bool = False,
     allow_pinned_supersession: bool = False,
     expected_current_id: str | None = None,
@@ -314,6 +323,21 @@ def write_candidate(
     now = utc_now()
     span_hash = source_span_hash(source_span)
     with transaction(database) as connection:
+        is_external = source_type in _EXTERNAL_SOURCE_TYPES
+        if is_external:
+            if confidence != "inferred":
+                raise ValueError("external memory confidence cannot exceed inferred")
+            if ingest_item_id is None:
+                raise ValueError("external memory provenance is required")
+            item = connection.execute(
+                "SELECT 1 FROM ingest_items WHERE item_id = ? AND tombstoned_at IS NULL",
+                (ingest_item_id,),
+            ).fetchone()
+            if item is None:
+                raise ValueError("external memory provenance is invalid")
+        elif ingest_item_id is not None:
+            raise ValueError("external provenance is invalid for non-external memory")
+
         tombstone = connection.execute(
             "SELECT 1 FROM tombstones WHERE subject_key = ? AND source_span_hash = ?",
             (subject_key, span_hash),
@@ -376,6 +400,7 @@ def write_candidate(
             confidence=confidence,
             source_span=source_span,
             source_event_id=source_event_id,
+            ingest_item_id=ingest_item_id,
             supersedes=old.memory_id if old else None,
             pinned_by_user=pinned_by_user,
             now=now,

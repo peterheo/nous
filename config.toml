@@ -94,3 +94,9 @@ enabled = false
 max_fires_per_day = 12
 catch_up_grace_s = 3600
 default_task_deadline_s = 3600
+
+[ingest]
+enabled = false
+max_items_per_run = 50
+max_new_memories_per_run = 20
+default_sensitivity = "personal"

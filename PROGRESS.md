@@ -1,5 +1,18 @@
 # Progress
 
+## M27 — Ingestion sources, items, and enforced provenance (2026-07-19)
+
+Added dormant `[ingest]` configuration, migration 0006, the audited
+operator-only source registry/API/CLI, exact binding to attached MCP servers or
+allowlisted HTTPS `web_fetch` targets, per-source SHA-256 item deduplication,
+and the review-queue schema. External document/feed/calendar source types now
+carry a mandatory `ingest_item_id` chain and a database-enforced
+`confidence='inferred'` ceiling; non-external memories cannot claim ingestion
+provenance, and the existing trust ordering prevents external content from
+superseding human facts. Seven M27 tests pass with the complete 377-test offline
+suite; two live tests are deselected, Ruff lint and format are clean, no new
+dependency was added, and shipped ingestion remains disabled with zero sources.
+
 ## M26 — Phase 7 governance ratified, nothing implemented (2026-07-19)
 
 The project owner explicitly ratified passive ingestion and memory provenance,

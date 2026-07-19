@@ -129,6 +129,13 @@ class ScheduleSettings(_Config):
     default_task_deadline_s: int = Field(default=3600, gt=0)
 
 
+class IngestSettings(_Config):
+    enabled: bool = False
+    max_items_per_run: int = Field(default=50, gt=0)
+    max_new_memories_per_run: int = Field(default=20, gt=0)
+    default_sensitivity: str = Field(default="personal", pattern="^(public|personal|sensitive)$")
+
+
 class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
@@ -144,6 +151,7 @@ class Settings(_Config):
     credentials: CredentialSettings = CredentialSettings()
     mcp: MCPSettings = MCPSettings()
     schedules: ScheduleSettings = ScheduleSettings()
+    ingest: IngestSettings = IngestSettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:
         """Return the maximum budget values an operator-ratified template may use."""

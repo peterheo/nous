@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -23,6 +24,7 @@ from harness.mcp.manager import MCPManager, ServerConfig
 from harness.memory import retrieval, secrets
 from harness.router.rules import decide
 from harness.store import core, events, memories, sessions, summaries, tasks
+from harness.store import ingest as ingest_store
 from harness.store import mcp as mcp_store
 from harness.store import schedules as schedule_store
 from harness.store.db import Database, initialize, initialize_vector, transaction
@@ -153,6 +155,7 @@ class MemoryResponse(BaseModel):
     source_type: str
     source_event_id: str | None
     source_span: str | None
+    ingest_item_id: str | None
     confidence: str
     valid_from: str
     valid_until: str | None
@@ -223,6 +226,15 @@ class ScheduleCreate(BaseModel):
     cron_expr: str
     enabled: bool = False
     overlap_policy: str = "skip"
+
+
+class IngestSourceCreate(BaseModel):
+    name: str
+    transport: str
+    transport_ref: str
+    purpose: str
+    schedule_id: str | None = None
+    sensitivity_default: str = "personal"
 
 
 def _memory_response(memory: memories.Memory) -> MemoryResponse:
@@ -640,6 +652,73 @@ def create_app(
             )
         except schedule_store.ScheduleNotFound as error:
             raise HTTPException(status_code=404, detail="schedule not found") from error
+
+    async def require_ingest_operator(request: Request) -> None:
+        if not settings.ingest.enabled:
+            raise HTTPException(status_code=409, detail="ingestion is disabled")
+        if "x-nous-tool-execution" in request.headers:
+            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
+
+    def reject_ingest_secret(value: BaseModel) -> None:
+        match = _check_model_secrets(value)
+        if match is not None:
+            _record_secret_rejection(database, match.pattern)
+            raise HTTPException(status_code=400, detail="ingest input rejected by secret policy")
+
+    def validate_ingest_transport(request: IngestSourceCreate) -> None:
+        if request.transport == "mcp":
+            if mcp_store.get_server(database, request.transport_ref) is None:
+                raise ValueError("MCP source server is not attached")
+            return
+        if request.transport != "web_fetch":
+            raise ValueError("invalid ingest transport")
+        target = urlsplit(request.transport_ref)
+        if (
+            target.scheme != "https"
+            or not target.hostname
+            or target.username is not None
+            or target.password is not None
+            or target.hostname not in settings.egress.allowed_hosts
+        ):
+            raise ValueError("web_fetch source target is not allowlisted")
+
+    @app.get("/ingest/source", dependencies=[Depends(require_ingest_operator)])
+    async def list_ingest_sources() -> list[dict[str, Any]]:
+        return [asdict(value) for value in ingest_store.list_sources(database)]
+
+    @app.post("/ingest/source", dependencies=[Depends(require_ingest_operator)])
+    async def create_ingest_source(request: IngestSourceCreate) -> dict[str, Any]:
+        reject_ingest_secret(request)
+        try:
+            validate_ingest_transport(request)
+            value = ingest_store.create_source(
+                database,
+                name=request.name,
+                transport=request.transport,
+                transport_ref=request.transport_ref,
+                purpose=request.purpose,
+                schedule_id=request.schedule_id,
+                sensitivity_default=request.sensitivity_default,
+                trace_id=new_id("trace"),
+            )
+        except (ValueError, sqlite3.IntegrityError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return asdict(value)
+
+    @app.post(
+        "/ingest/source/{source_id}/disable",
+        dependencies=[Depends(require_ingest_operator)],
+    )
+    async def disable_ingest_source(source_id: str) -> dict[str, Any]:
+        try:
+            value = ingest_store.disable_source(database, source_id, trace_id=new_id("trace"))
+        except ingest_store.IngestSourceNotFound as error:
+            raise HTTPException(status_code=404, detail="ingest source not found") from error
+        return asdict(value)
+
+    @app.get("/ingest/review", dependencies=[Depends(require_ingest_operator)])
+    async def list_ingest_reviews() -> list[dict[str, Any]]:
+        return [asdict(value) for value in ingest_store.list_reviews(database)]
 
     @app.post("/task")
     async def create_task(request: TaskCreate) -> dict[str, Any]:
