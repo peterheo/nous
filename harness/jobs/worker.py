@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from harness.config import ContextSettings, MemorySettings
+from harness.config import ContextSettings, MemorySettings, ScheduleSettings
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
@@ -60,6 +60,9 @@ class Worker:
         agent_memory_settings: MemorySettings | None = None,
         embedding_query_prefix: str = "",
         workspace=None,
+        schedule_settings: ScheduleSettings | None = None,
+        scheduled_budget_defaults: dict[str, int] | None = None,
+        schedule_clock=None,
     ) -> None:
         self.database = database
         self.llm = llm
@@ -78,9 +81,31 @@ class Worker:
         self.agent_memory_settings = agent_memory_settings
         self.embedding_query_prefix = embedding_query_prefix
         self.workspace = workspace
+        self.schedule_settings = schedule_settings
+        self.scheduled_budget_defaults = scheduled_budget_defaults
+        self.schedule_clock = schedule_clock
 
     async def run_once(self) -> bool:
         """Run at most one supported job; return whether a job was claimed."""
+        if (
+            self.activity.can_run_p1()
+            and self.schedule_settings is not None
+            and self.schedule_settings.enabled
+            and self.scheduled_budget_defaults is not None
+        ):
+            from datetime import UTC, datetime
+
+            from harness.schedule.fire import run_due_once
+
+            now = self.schedule_clock() if self.schedule_clock is not None else datetime.now(UTC)
+            fired = run_due_once(
+                self.database,
+                now=now,
+                settings=self.schedule_settings,
+                budget_defaults=self.scheduled_budget_defaults,
+            )
+            if fired is not None:
+                return True
         if (
             self.activity.can_run_p1()
             and self.agent_registry is not None
@@ -200,6 +225,22 @@ class Worker:
             from harness.agent.recover import reconcile
 
             reconcile(self.database, workspace=self.workspace, registry=self.agent_registry)
+        if (
+            self.schedule_settings is not None
+            and self.schedule_settings.enabled
+            and self.scheduled_budget_defaults is not None
+        ):
+            from datetime import UTC, datetime
+
+            from harness.schedule.fire import recover_startup
+
+            now = self.schedule_clock() if self.schedule_clock is not None else datetime.now(UTC)
+            recover_startup(
+                self.database,
+                now=now,
+                settings=self.schedule_settings,
+                budget_defaults=self.scheduled_budget_defaults,
+            )
         while True:
             handled = await self.run_once()
             if not handled:

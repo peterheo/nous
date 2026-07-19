@@ -333,6 +333,8 @@ def create_app(
         agent_memory_settings=settings.memory,
         embedding_query_prefix=settings.embeddings.query_prefix,
         workspace=settings.workspace.root,
+        schedule_settings=settings.schedules,
+        scheduled_budget_defaults=settings.scheduled_budget_snapshot(),
     )
 
     @asynccontextmanager

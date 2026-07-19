@@ -8,12 +8,13 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from harness.ids import new_id, utc_now
 from harness.schedule.cron import CronExpression
 from harness.store import events
+from harness.store import jobs as job_store
 from harness.store.db import Database, transaction
 
 InjectionHook = Callable[[sqlite3.Connection], None]
@@ -53,6 +54,15 @@ class Schedule:
     next_fire_at: str
     last_fired_at: str | None
     created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class FireResult:
+    status: str
+    schedule_id: str
+    scheduled_fire_time: str
+    task_id: str | None
+    next_fire_at: str
 
 
 def _canonical(value: object) -> str:
@@ -354,3 +364,218 @@ def merged_budgets(template: TaskTemplate, defaults: dict[str, int]) -> dict[str
     result: dict[str, Any] = dict(defaults)
     result.update(template.budget_overrides or {})
     return result
+
+
+def _text(value: datetime) -> str:
+    if value.tzinfo is None:
+        raise ValueError("schedule timestamps must be timezone-aware")
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _next_future(cron_expr: str, now: datetime) -> str:
+    return _text(CronExpression.parse(cron_expr).next_fire_at(now))
+
+
+def _event_and_advance(
+    connection: sqlite3.Connection,
+    *,
+    row: sqlite3.Row,
+    event_type: str,
+    trace_id: str,
+    scheduled_fire_time: str,
+    next_fire_at: str,
+) -> FireResult:
+    connection.execute(
+        "UPDATE schedules SET next_fire_at = ? WHERE schedule_id = ?",
+        (next_fire_at, row["schedule_id"]),
+    )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        event_type=event_type,
+        payload={
+            "schedule_id": row["schedule_id"],
+            "template_id": row["template_id"],
+            "scheduled_fire_time": scheduled_fire_time,
+            "next_fire_at": next_fire_at,
+        },
+    )
+    status = {
+        "schedule_missed": "missed",
+        "schedule_skipped_overlap": "overlap",
+        "schedule_capped": "capped",
+    }[event_type]
+    return FireResult(status, row["schedule_id"], scheduled_fire_time, None, next_fire_at)
+
+
+def process_fire(
+    database: Database,
+    identifier: str,
+    *,
+    now: datetime,
+    budget_defaults: dict[str, int],
+    max_fires_per_day: int,
+    catch_up_grace_s: int,
+    startup: bool,
+    trace_id: str,
+    after_change: InjectionHook | None = None,
+    after_commit: Callable[[], None] | None = None,
+) -> FireResult:
+    """Atomically originate or suppress one scheduled fire."""
+    now_text = _text(now)
+    committed: FireResult | None = None
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT s.*, t.name AS template_name, t.goal_template, t.purpose, "
+            "t.budget_overrides_json, t.disabled_at FROM schedules s "
+            "JOIN task_templates t ON t.template_id = s.template_id "
+            "WHERE s.schedule_id = ?",
+            (identifier,),
+        ).fetchone()
+        if row is None:
+            raise ScheduleNotFound(identifier)
+        if not row["enabled"] or row["disabled_at"] is not None:
+            raise ValueError("schedule is not enabled")
+        scheduled_fire_time = row["next_fire_at"]
+        scheduled = datetime.fromisoformat(scheduled_fire_time.replace("Z", "+00:00"))
+        if scheduled > now.astimezone(UTC):
+            raise ValueError("schedule is not due")
+        next_fire_at = _next_future(row["cron_expr"], now)
+
+        existing = connection.execute(
+            "SELECT task_id FROM events WHERE type = 'schedule_fired' "
+            "AND json_extract(payload, '$.schedule_id') = ? "
+            "AND json_extract(payload, '$.scheduled_fire_time') = ? LIMIT 1",
+            (row["schedule_id"], scheduled_fire_time),
+        ).fetchone()
+        if existing is not None:
+            committed = FireResult(
+                "duplicate",
+                row["schedule_id"],
+                scheduled_fire_time,
+                existing["task_id"],
+                row["next_fire_at"],
+            )
+        elif startup and (now.astimezone(UTC) - scheduled).total_seconds() > catch_up_grace_s:
+            committed = _event_and_advance(
+                connection,
+                row=row,
+                event_type="schedule_missed",
+                trace_id=trace_id,
+                scheduled_fire_time=scheduled_fire_time,
+                next_fire_at=next_fire_at,
+            )
+        else:
+            origin = f"schedule:{row['schedule_id']}"
+            active = connection.execute(
+                "SELECT 1 FROM tasks WHERE origin = ? AND status NOT IN "
+                "('completed','failed','cancelled','expired') LIMIT 1",
+                (origin,),
+            ).fetchone()
+            if active is not None:
+                committed = _event_and_advance(
+                    connection,
+                    row=row,
+                    event_type="schedule_skipped_overlap",
+                    trace_id=trace_id,
+                    scheduled_fire_time=scheduled_fire_time,
+                    next_fire_at=next_fire_at,
+                )
+            else:
+                day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+                day_end = day_start + timedelta(days=1)
+                fire_count = connection.execute(
+                    "SELECT COUNT(*) FROM events WHERE type = 'schedule_fired' "
+                    "AND created_at >= ? AND created_at < ?",
+                    (_text(day_start), _text(day_end)),
+                ).fetchone()[0]
+                if fire_count >= max_fires_per_day:
+                    committed = _event_and_advance(
+                        connection,
+                        row=row,
+                        event_type="schedule_capped",
+                        trace_id=trace_id,
+                        scheduled_fire_time=scheduled_fire_time,
+                        next_fire_at=next_fire_at,
+                    )
+                else:
+                    task_id = new_id("task")
+                    budget_overrides = (
+                        json.loads(row["budget_overrides_json"])
+                        if row["budget_overrides_json"] is not None
+                        else {}
+                    )
+                    budgets = dict(budget_defaults)
+                    budgets.update(budget_overrides)
+                    deadline = _text(
+                        now.astimezone(UTC) + timedelta(seconds=int(budgets["task_deadline_s"]))
+                    )
+                    spent = {
+                        "steps": 0,
+                        "tool_calls": 0,
+                        "failures": 0,
+                        "consecutive_failures": 0,
+                        "revisions": 0,
+                    }
+                    from harness.schedule.cron import expand_placeholders
+
+                    goal = expand_placeholders(row["goal_template"], scheduled)
+                    connection.execute(
+                        "INSERT INTO tasks(task_id, goal, status, budgets, spent, deadline_at, "
+                        "created_at, updated_at, origin) "
+                        "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+                        (
+                            task_id,
+                            goal,
+                            _canonical(budgets),
+                            _canonical(spent),
+                            deadline,
+                            now_text,
+                            now_text,
+                            origin,
+                        ),
+                    )
+                    events.append(
+                        connection,
+                        trace_id=trace_id,
+                        task_id=task_id,
+                        event_type="task_created",
+                        payload={"deadline_at": deadline, "origin": origin},
+                    )
+                    job_store.enqueue_in_transaction(
+                        connection,
+                        kind="agent_step",
+                        payload={"task_id": task_id, "trace_id": trace_id},
+                        priority=1,
+                    )
+                    connection.execute(
+                        "UPDATE schedules SET last_fired_at = ?, next_fire_at = ? "
+                        "WHERE schedule_id = ?",
+                        (scheduled_fire_time, next_fire_at, row["schedule_id"]),
+                    )
+                    events.append(
+                        connection,
+                        trace_id=trace_id,
+                        task_id=task_id,
+                        event_type="schedule_fired",
+                        payload={
+                            "schedule_id": row["schedule_id"],
+                            "template_id": row["template_id"],
+                            "scheduled_fire_time": scheduled_fire_time,
+                            "next_fire_at": next_fire_at,
+                        },
+                    )
+                    committed = FireResult(
+                        "fired",
+                        row["schedule_id"],
+                        scheduled_fire_time,
+                        task_id,
+                        next_fire_at,
+                    )
+        if after_change is not None:
+            after_change(connection)
+    if after_commit is not None:
+        after_commit()
+    if committed is None:
+        raise RuntimeError("schedule fire produced no outcome")
+    return committed

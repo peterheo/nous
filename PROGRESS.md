@@ -1,5 +1,15 @@
 # Progress
 
+## M24 — Exactly-once schedule firing and recovery (2026-07-18)
+
+Integrated due-schedule scans at the worker's P1 activity gate and added bounded startup catch-up.
+Each successful fire atomically creates one ordinary queued task with scheduled origin, expands the
+ratified template from the scheduled timestamp, advances cadence, appends `schedule_fired`, and
+enqueues the agent step. Crash-before/after-commit and mid-catch-up tests prove idempotence; overlap,
+daily-cap, and stale-miss suppressions audit and advance without model or egress calls. Six M24 tests,
+including a fake-LLM digest through completion and an active-chat priority check, pass with the full
+357-test offline suite; Ruff lint and format are clean.
+
 ## M23 — Templates, schedules, and operator surface (2026-07-18)
 
 Added migration 0005 with task-template and schedule stores plus queryable task origin, the bounded
