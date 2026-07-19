@@ -88,7 +88,11 @@ Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
   default suite.
 
 ## Environment notes
-- Generation server (llama.cpp, OpenAI-compatible): http://127.0.0.1:11434
-- Embedding server (llama.cpp --embedding, CPU GGUF): http://127.0.0.1:11435
+- Generation server (llama.cpp, OpenAI-compatible): http://peter-sys:11235
+  (systemd unit `llama-gen.service`)
+- Embedding server (llama.cpp --embedding, CPU GGUF): http://peter-sys:8888
+  (systemd unit `llama-embed.service`)
 - Both are external processes; the harness must start and pass all offline
-  tests without them.
+  tests without them. The production harness runs in the `nous` Docker
+  container (compose project in this directory); rebuilding the image is
+  part of deploying any harness or `servers/` change.

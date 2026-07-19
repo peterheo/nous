@@ -1,5 +1,28 @@
 # Decisions
 
+## First MCP server ratified: nous-status, operator-built and read-only (2026-07-19)
+
+The first production server attached under the Phase 5 ratification model is `nous-status`
+(`mcpsrv_c8d35ac2`), purpose recorded as read-only host operational health — disk usage, data-store
+file status, backup freshness — for self-maintenance digests. It was chosen to make the
+unsandboxed-stdio risk row's vetting condition trivially satisfiable: the binary is built in-repo
+(`servers/nous_status.py`), stdlib-only with no `mcp` SDK import (so the dependency allowlist and
+import-scan boundary are untouched), opens no sockets, spawns no subprocesses, and writes nothing —
+guarantees pinned by `tests/servers/test_nous_status.py` including a working-directory-unchanged
+assertion and an import allowlist scan. `[mcp].enabled` flipped to true in config.toml as part of
+this act. All four discovered tools remain on deny-biased defaults; a proposed relaxation of
+`server_info` to `not_required` was deliberately left undone — weakening a confirmation gate is the
+operator's own hand, recorded here as an open option, not a default.
+
+The attach ceremony surfaced three latent defects that offline fakes could not see, each fixed with
+a regression test before proceeding: the operator surfaces scanned compact `model_dump_json()` so
+any multi-arg registration false-positived as `high_entropy`; nothing created the harness-owned
+stdio `state_dir` before the first spawn; and SDK sessions' anyio cancel scopes were entered and
+exited on different request tasks, breaking every cross-request lifecycle operation — sessions now
+live in a dedicated owner task. Full evidence in
+`build_history/phase5/verification/LIVE_FIRST_SERVER_ATTACH.md`, which closes the live-verification
+gap recorded at M21.
+
 ## Phase 6 adopts scheduled task origination, amending one named stop line (2026-07-18)
 
 The operator directed adoption of scheduled task origination — operator-ratified task templates

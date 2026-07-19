@@ -19,11 +19,11 @@
 | Every Phase 5 `RISKS.md` row reviewed with outcome recorded | `PHASE5_GATES.md` "Gate reviews" section (§7 ledger also reviewed; no trigger crossed) |
 | Shipped config dormant | `[mcp].enabled = false` in `config.toml`; zero-server migration proven at M19 |
 
-## Recorded gap
+## Recorded gap — CLOSED 2026-07-19
 
-The spec's **optional** `-m live` smoke against a reference server over
-tailnet HTTPS has not been run: no real MCP server has ever been attached,
-and the shipped store has zero rows, so all Phase 5 evidence is offline.
-When the first production server is attached, that ratification should come
-with a live verification record here (connect, discovery, one confirmed
-`tools/call`, drift acknowledgement round-trip).
+At M21 no real MCP server had ever been attached, so all Phase 5 evidence
+was offline. The gap closed with the first production ratification:
+`LIVE_FIRST_SERVER_ATTACH.md` records connect, discovery, confirmed
+`tools/call`s inside a real task, and the drift-acknowledgement round-trip
+against the live stack (stdio transport rather than the spec's optional
+tailnet-HTTPS shape; an HTTPS server attach should add its own record).

@@ -1,5 +1,21 @@
 # Progress
 
+## First MCP server attached live: nous-status (2026-07-19)
+
+Ratified and attached the first production MCP server under the Phase 5 model: `nous-status`, an
+operator-built, stdlib-only, read-only stdio server (`servers/nous_status.py`, no `mcp` SDK import,
+no sockets, no subprocesses, no writes — guarantees pinned by its own spawn tests). The live
+ceremony exercised the full surface: attach with recorded purpose, fail-closed enable on a broken
+spawn, connect and four-tool discovery, drift detection on a real v1.0.1 description change with
+snapshot-hash re-acknowledgement, and three always-confirmed `mcp.nous-status.*` calls executed
+inside real task `task_0a780ee7` on the live model, whose result reported actual disk/data-store
+numbers and flagged the unconfigured backup directory. The ceremony surfaced and fixed three latent
+management-surface defects (compact-JSON secret false positive, missing stdio state_dir, cross-task
+anyio teardown — sessions now owned by a dedicated task), each with a regression test; suite at 370
+green, Ruff clean. `[mcp].enabled` is now true; all tools remain deny-biased. Records:
+`LIVE_FIRST_SERVER_ATTACH.md` (closing the M21 live gap), `FIRST_ATTACH_REPAIRS.md`, and the
+ratification entry in `DECISIONS.md`.
+
 ## M25 — Unattended semantics and Phase 6 posture (2026-07-18)
 
 Closed Phase 6 with hostile context, cap exhaustion, overlap, bounded catch-up, attempted automatic

@@ -26,7 +26,7 @@ from typing import Any
 
 PROTOCOL_VERSION = "2025-11-25"
 SERVER_NAME = "nous-status"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.0.1"
 STARTED_AT = time.time()
 
 
@@ -129,7 +129,7 @@ def tool_backup_status(config: argparse.Namespace) -> dict[str, Any]:
 
 TOOLS: dict[str, tuple[str, Any]] = {
     "server_info": (
-        "Report nous-status server identity, uptime, and configuration.",
+        "Report nous-status server identity, uptime in seconds, and configured probe paths.",
         tool_server_info,
     ),
     "disk_usage": (

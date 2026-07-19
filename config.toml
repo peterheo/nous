@@ -82,7 +82,7 @@ source = "file"
 file_root = "/secrets"
 
 [mcp]
-enabled = false
+enabled = true  # enabled 2026-07-19 for the first server ratification (nous-status)
 default_timeout_s = 30.0
 default_output_limit_bytes = 200000
 max_tools_per_server = 64
