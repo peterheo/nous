@@ -1,5 +1,32 @@
 # Decisions
 
+## Phase 6 adopts scheduled task origination, amending one named stop line (2026-07-18)
+
+The operator directed adoption of scheduled task origination — operator-ratified task templates
+fired by operator-ratified cron schedules — so the assistant can run digests, standing checks, and
+reviews without a typed request. This is an authority decision by the spec's author, made after the
+stop-line rationale was explicitly reviewed, and recorded as what it is: a deliberate governance
+amendment, not a §7 activation (Phase 4 §7 survives untouched). `BUILD_SPEC_PHASE6.md` is now the
+normative spec for this scope. Its §0.2 names the single amended bullet exhaustively — the Phase 3
+prohibition on autonomous task creation, relaxed only for schedules and templates stored in the
+database, mutated solely through the authenticated operator surface with atomic audit, with
+model-initiated scheduling and task-created tasks remaining forbidden in full. Everything else
+survives, explicitly including autonomous-egress prohibitions (a fire performs zero egress) and the
+context-authority prohibition extended verbatim to the schedule store.
+
+Three §0.3 decisions were recorded with the direction, adopting the design draft's
+recommendations: standing confirmations are excluded from v1, so scheduled tasks are
+read-and-report and every confirmation-gated action parks for a human — the re-proposal path
+(≥ 30 clean unattended fires, spec amendment, own risk row) is written into §5.6 so it cannot
+arrive as an interpretation; the global fire cap defaults to 12/day; template placeholders are
+`{date}` and `{yesterday}` only, expanded from the scheduled fire timestamp.
+
+Chronology: M22 (governance, no code) is recorded the same day Phase 5's implementation milestones
+were being completed in parallel — M20 committed and M21 in progress at recording time. Milestone
+ordering constraints are per-phase and unaffected; Phase 6 implementation (M23) additionally waits
+behind its §0 entry gate, which requires Phase 5 fully built and its M21 posture report green. Accepted residual risks carry three new `RISKS.md` rows (unattended
+execution, schedule store as origination surface, push metadata exposure).
+
 ## Phase 5 adopts a general MCP client, rewriting four named stop lines (2026-07-18)
 
 The operator directed adoption of a general Model Context Protocol client — runtime server

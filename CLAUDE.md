@@ -7,9 +7,14 @@ verified (M1–M16), including the bounded agent loop, reversible local writes,
 and deny-by-default external actions. Phase 4 Part II remains governed by
 `BUILD_SPEC_PHASE4.md` §7 and MUST NOT be implemented without its metric
 trigger, attribution test, and recorded spec amendment. Phase 5 (general MCP
-client) is specified and governance-recorded (M17, 2026-07-18) but NOT yet
-implemented; `BUILD_SPEC_PHASE5.md` governs it, including the four stop-line
-amendments its §0.2 names exhaustively.
+client) is specified and governance-recorded (M17, 2026-07-18) and under
+implementation (milestone status in `PROGRESS.md`); `BUILD_SPEC_PHASE5.md` governs it, including
+the four stop-line amendments its §0.2 names exhaustively. Phase 6 (scheduled
+task origination) is specified and governance-recorded (M22, 2026-07-18) but
+NOT yet implemented; `BUILD_SPEC_PHASE6.md` governs it, including the single
+stop-line amendment its §0.2 names exhaustively; its M23 entry gate requires
+Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
+`OPERATIONS_DURABILITY.md` are drafts with no authority.
 
 ## Authority order
 1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
@@ -21,8 +26,12 @@ amendments its §0.2 names exhaustively.
 4. `BUILD_SPEC_PHASE5.md` — normative for MCP scope only; where it and
    prior text differ on MCP scope, it wins, but only through the stop-line
    amendments named in its §0.2. Its §0 entry gate governs M18+.
-5. `cognitive_agent_harness_design_v5.md` — rationale and background only.
-6. This file — working conventions.
+5. `BUILD_SPEC_PHASE6.md` — normative for scheduled-origination scope only;
+   where it and prior text differ on that scope, it wins, but only through
+   the single stop-line amendment named in its §0.2. Its §0 entry gate
+   governs M23+.
+6. `cognitive_agent_harness_design_v5.md` — rationale and background only.
+7. This file — working conventions.
 
 ## Workflow
 - Follow BUILD_SPEC milestones M1→M7 and BUILD_SPEC_PHASE3 milestones
@@ -30,8 +39,12 @@ amendments its §0.2 names exhaustively.
   when its acceptance tests pass. Phase 4 Part I starts at M13 only after
   the BUILD_SPEC_PHASE4 §0 entry gate and revision checkpoint both pass;
   M13–M16 are now complete. Part II has no generally buildable milestone.
-  Phase 5 proceeds M17→M21 strictly in order per BUILD_SPEC_PHASE5; M17
-  (governance) is complete, M18 MUST NOT start before its §0 entry gate.
+  Phase 5 proceeds M17→M21 strictly in order per BUILD_SPEC_PHASE5
+  (milestone status in PROGRESS.md). Phase 6 proceeds M22→M25 strictly in
+  order per
+  BUILD_SPEC_PHASE6; M22 (governance) is complete, M23 MUST NOT start before
+  its §0 entry gate, which requires Phase 5 fully built (M18–M21 green with
+  the M21 posture report).
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.
@@ -59,12 +72,12 @@ amendments its §0.2 names exhaustively.
 - Structured LLM output only via `response_format json_schema`; never parse
   JSON out of free text.
 - Respect the stop lines in BUILD_SPEC §9, BUILD_SPEC_PHASE3 §9,
-  BUILD_SPEC_PHASE4 §9, and BUILD_SPEC_PHASE5 §9. Do not build ahead of the
-  spec; Phase 3 items stay forbidden until its entry gate passes, Phase 4
-  Part I proceeds only in M13→M16 order, Phase 4 Part II items stay
-  forbidden until their metric triggers are recorded per its §7.1 protocol,
-  and Phase 5 amends prior stop lines only as its §0.2 names — every bullet
-  not named there remains in force.
+  BUILD_SPEC_PHASE4 §9, BUILD_SPEC_PHASE5 §9, and BUILD_SPEC_PHASE6 §9. Do
+  not build ahead of the spec; Phase 3 items stay forbidden until its entry
+  gate passes, Phase 4 Part I proceeds only in M13→M16 order, Phase 4
+  Part II items stay forbidden until their metric triggers are recorded per
+  its §7.1 protocol, and Phases 5 and 6 amend prior stop lines only as
+  their §0.2 sections name — every bullet not named there remains in force.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 
