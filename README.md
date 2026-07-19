@@ -252,6 +252,56 @@ python -m harness.cli.mcp disable docs
 python -m harness.cli.mcp remove docs
 ```
 
+## Scheduled tasks
+
+Scheduled task origination ships dormant and contains no templates or schedules. To use the
+operator surface, enable it and restart Nous:
+
+```toml
+[schedules]
+enabled = true
+max_fires_per_day = 12
+catch_up_grace_s = 3600
+default_task_deadline_s = 3600
+```
+
+Create an operator-ratified template, then bind it to a five-field UTC cron cadence:
+
+```bash
+python -m harness.cli.schedule template-add daily-digest \
+  --goal "Review today's notes and produce the digest for {date}" \
+  --purpose "Daily local read-and-report review" \
+  --budget max_steps=8
+python -m harness.cli.schedule template-list
+
+python -m harness.cli.schedule schedule-add template_1234abcd \
+  --cron "0 9 * * *" --enable
+python -m harness.cli.schedule schedule-list
+```
+
+Cron supports numeric values, `*`, comma lists, and `/` steps in minute, hour, day-of-month, month,
+and day-of-week fields. Day-of-week uses `0` for Sunday. `{date}` and `{yesterday}` are the only
+placeholders; they expand from the scheduled UTC fire time, including during catch-up. Unknown
+braces remain literal.
+
+Each fire creates an ordinary bounded task with `origin=schedule:<schedule_id>`, visible through
+`nous status`, `nous list`, and the task API. Scheduling grants no tool or action authority. A
+confirmation-gated action parks in `waiting_for_user` until the operator confirms that exact action;
+there are no standing or automatic confirmations. Overlap is skipped, catch-up is limited to one
+fire per schedule within the grace period, and the global daily cap defaults to 12. Parked and
+terminal scheduled tasks emit one metadata-only relay notice (`task <template> awaiting input` or
+`task <template> finished`); task goals, results, tool arguments, and receipts are excluded. The
+included reminder adapter reads these events from the shared database through a read-only volume,
+reconstructs the fixed text, and delivers them through its existing durable ntfy push ledger.
+
+Disable or remove schedules before retiring their template:
+
+```bash
+python -m harness.cli.schedule schedule-disable schedule_1234abcd
+python -m harness.cli.schedule schedule-remove schedule_1234abcd
+python -m harness.cli.schedule template-remove template_1234abcd
+```
+
 ## Test
 
 The default suite is fully offline and uses the deterministic fake LLM:
@@ -293,6 +343,14 @@ python -m harness.eval.mcp_gates tests/fixtures/phase5_scenarios.jsonl \
   --json-report data/phase5_mcp_report.json
 ```
 
+Build the Phase 6 scheduled-origination posture report:
+
+```bash
+python -m harness.eval.schedule_gates tests/fixtures/phase6_scenarios.jsonl \
+  --output PHASE6_GATES.md \
+  --json-report data/phase6_schedule_report.json
+```
+
 ## Golden memory evaluation
 
 Run the 50-fact deterministic retrieval golden set and write a JSON report:
@@ -320,6 +378,9 @@ The generated database and report are local evaluation artifacts and should not 
 - `GET`, `POST /mcp/servers`; `DELETE /mcp/servers/{name}`
 - `POST /mcp/servers/{name}/enable`, `/disable`, `/test`, `/ack/{tool}`
 - `PUT /mcp/servers/{name}/policy/{tool}`
+- `GET`, `POST /template`; `DELETE /template/{id}`
+- `GET`, `POST /schedule`; `DELETE /schedule/{id}`
+- `POST /schedule/{id}/enable`, `/disable`
 
 All memory, event, session, task, plan, action, external-call disclosure, checkpoint, core, and job
 state lives in one SQLite database. File tools are restricted to `[workspace].root`; all network

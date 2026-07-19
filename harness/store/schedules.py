@@ -561,6 +561,7 @@ def process_fire(
                         payload={
                             "schedule_id": row["schedule_id"],
                             "template_id": row["template_id"],
+                            "template_name": row["template_name"],
                             "scheduled_fire_time": scheduled_fire_time,
                             "next_fire_at": next_fire_at,
                         },
@@ -579,3 +580,49 @@ def process_fire(
     if committed is None:
         raise RuntimeError("schedule fire produced no outcome")
     return committed
+
+
+def surface_task_status(database: Database, task_id: str, *, trace_id: str) -> bool:
+    """Append one metadata-only relay notice for a parked or terminal scheduled task."""
+    with transaction(database) as connection:
+        task = connection.execute(
+            "SELECT task_id, status, version, origin FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if task is None or not task["origin"].startswith("schedule:"):
+            return False
+        if task["status"] == "waiting_for_user":
+            suffix = "awaiting input"
+        elif task["status"] in {"completed", "failed", "cancelled", "expired"}:
+            suffix = "finished"
+        else:
+            return False
+        existing = connection.execute(
+            "SELECT 1 FROM events WHERE task_id = ? AND type = 'scheduled_task_notice' "
+            "AND json_extract(payload, '$.task_version') = ? LIMIT 1",
+            (task_id, task["version"]),
+        ).fetchone()
+        if existing is not None:
+            return False
+        fired = connection.execute(
+            "SELECT payload FROM events WHERE task_id = ? AND type = 'schedule_fired' "
+            "ORDER BY event_seq LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        if fired is None:
+            return False
+        task_name = str(json.loads(fired["payload"]).get("template_name") or "scheduled task")
+        # The payload is an intentionally closed metadata shape. Task result,
+        # goal, tool arguments, and action receipts never enter the relay event.
+        events.append(
+            connection,
+            trace_id=trace_id,
+            task_id=task_id,
+            event_type="scheduled_task_notice",
+            payload={
+                "message": f"task {task_name} {suffix}",
+                "status": task["status"],
+                "task_name": task_name,
+                "task_version": task["version"],
+            },
+        )
+    return True

@@ -9,9 +9,8 @@ and deny-by-default external actions. Phase 4 Part II remains governed by
 trigger, attribution test, and recorded spec amendment. Phase 5 (general MCP
 client) is built and posture-verified (M17–M21, 2026-07-18);
 `BUILD_SPEC_PHASE5.md` governs it, including the four stop-line amendments its
-§0.2 names exhaustively. Phase 6 (scheduled task origination) is in progress:
-governance, management, and firing/recovery are built (M22–M24, 2026-07-18),
-while posture work remains (M25);
+§0.2 names exhaustively. Phase 6 (scheduled task origination) is built and
+posture-verified (M22–M25, 2026-07-18);
 `BUILD_SPEC_PHASE6.md` governs it, including the single
 stop-line amendment its §0.2 names exhaustively; its M23 entry gate requires
 Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
@@ -43,7 +42,7 @@ Phase 5 fully built first. `DESIGN_PHASE7_INGESTION.md` and
   Phase 5 proceeds M17→M21 strictly in order per BUILD_SPEC_PHASE5 and is
   complete. Phase 6 proceeds M22→M25 strictly in
   order per
-  BUILD_SPEC_PHASE6; M22–M24 are complete and M25 is next. The M23 §0 entry
+  BUILD_SPEC_PHASE6; M22–M25 are complete. The M23 §0 entry
   gate was satisfied by Phase 5 M18–M21 and its green posture report.
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update

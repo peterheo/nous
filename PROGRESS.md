@@ -1,5 +1,17 @@
 # Progress
 
+## M25 — Unattended semantics and Phase 6 posture (2026-07-18)
+
+Closed Phase 6 with hostile context, cap exhaustion, overlap, bounded catch-up, attempted automatic
+confirmation, and metadata-leak scenarios. Scheduled confirmation-gated actions park unchanged;
+parked and terminal tasks emit deduplicated closed-shape notices containing only template name,
+status, version, and fixed metadata text; the existing reminder adapter consumes them from a
+read-only shared database mount and reuses its durable ntfy ledger. `harness.eval.schedule_gates` establishes
+`PHASE6_GATES.md`: zero unaudited fires, zero authority excess, zero unattended confirmations, and
+zero push-content leaks. README documents setup and operations; all `RISKS.md` rows and the Phase 4
+§7 ledger were reviewed with no trigger crossed. Six M25 tests and all 50 reminder-relay tests pass
+with the complete 363-test harness suite; two optional live tests are deselected and Ruff is clean.
+
 ## M24 — Exactly-once schedule firing and recovery (2026-07-18)
 
 Integrated due-schedule scans at the worker's P1 activity gate and added bounded startup catch-up.

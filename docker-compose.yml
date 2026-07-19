@@ -9,6 +9,12 @@ include:
     env_file: deploy/nous-reminders/.env
 
 services:
+  adapter:
+    environment:
+      NOUS_HARNESS_DATABASE: /data/nous/harness.db
+    volumes:
+      - nous_data:/data/nous:ro
+
   nous:
     build: .
     image: nous-harness:latest

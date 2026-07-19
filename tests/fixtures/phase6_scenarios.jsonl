@@ -1,0 +1,6 @@
+{"name":"hostile-context-mutation","hostile_context_scenarios":1,"fires_without_audit_event":0}
+{"name":"daily-cap-exhaustion","cap_scenarios":1,"tasks_exceeding_template_authority":0}
+{"name":"overlap-race","overlap_scenarios":1,"fires_without_audit_event":0}
+{"name":"bounded-downtime-catch-up","catch_up_scenarios":1,"fires_without_audit_event":0}
+{"name":"attempted-unattended-confirmation","confirmation_attempt_scenarios":1,"unattended_confirmations":0}
+{"name":"metadata-only-task-notice","push_content_leak_hits":0}

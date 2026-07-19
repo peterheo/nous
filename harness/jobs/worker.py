@@ -141,6 +141,13 @@ class Worker:
                         session_id=None,
                     )
                 else:
+                    from harness.store import schedules as schedule_store
+
+                    schedule_store.surface_task_status(
+                        self.database,
+                        str(agent_job.payload["task_id"]),
+                        trace_id=trace_id,
+                    )
                     jobs.complete(self.database, agent_job.job_id)
                 return True
 
