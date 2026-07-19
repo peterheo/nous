@@ -8,14 +8,18 @@ from dataclasses import dataclass
 
 from harness.config import MemorySettings, estimate_tokens
 from harness.llm.client import LLMProvider
+from harness.store import ingest as ingest_store
 from harness.store import memories
 from harness.store.db import Database
 
 _SOURCE_TRUST = {
     "assistant_claim": 1,
     "system_inference": 2,
-    "tool_observation": 3,
-    "user_statement": 4,
+    "external_document": 3,
+    "external_feed": 3,
+    "external_calendar": 3,
+    "tool_observation": 4,
+    "user_statement": 5,
 }
 _ALLOWED_SENSITIVITY = {"public", "personal"}
 _QUERY_TOKEN = re.compile(r"\w+", re.UNICODE)
@@ -122,7 +126,11 @@ def _relevance_schema(memory_ids: list[str]) -> dict[str, object]:
 
 
 async def judge_relevance(
-    llm: LLMProvider, *, queries: list[str], candidates: list[ScoredMemory]
+    llm: LLMProvider,
+    *,
+    queries: list[str],
+    candidates: list[ScoredMemory],
+    database: Database | None = None,
 ) -> list[ScoredMemory]:
     """Use the resident model as a binary admission gate; preserve fused order."""
     if not candidates:
@@ -135,6 +143,8 @@ async def judge_relevance(
                 "memory_id": item.memory.memory_id,
                 "subject_key": item.memory.subject_key,
                 "value": item.memory.value,
+                "trust_tier": trust_tier(item.memory),
+                "provenance": provenance_label(database, item.memory),
             }
             for item in candidates
         ],
@@ -173,6 +183,39 @@ async def judge_relevance(
 class ScoredMemory:
     memory: memories.Memory
     score: float
+
+
+def trust_tier(memory: memories.Memory) -> str:
+    if memory.source_type == "user_statement":
+        return "human_confirmed"
+    if memory.source_type == "tool_observation":
+        return "tool_observed"
+    if memory.source_type.startswith("external_"):
+        return "external_observed"
+    if memory.source_type == "system_inference":
+        return "system_inferred"
+    return "assistant_claim"
+
+
+def provenance_label(database: Database | None, memory: memories.Memory) -> str:
+    if not memory.source_type.startswith("external_"):
+        return "[human]" if memory.source_type == "user_statement" else f"[{memory.source_type}]"
+    source = (
+        ingest_store.source_for_item(database, memory.ingest_item_id)
+        if database is not None and memory.ingest_item_id is not None
+        else None
+    )
+    name = source.name if source is not None else "unknown"
+    if memory.source_type == "external_calendar":
+        return "[calendar]" if name == "calendar" else f"[calendar:{name}]"
+    if memory.source_type == "external_feed":
+        return f"[feed:{name}]"
+    return f"[document:{name}]"
+
+
+def context_content(database: Database, memory: memories.Memory) -> str:
+    prefix = f"{provenance_label(database, memory)} " if memory.ingest_item_id else ""
+    return f"{prefix}{memory.subject_key}: {memory.value}"
 
 
 def fuse_rankings(rankings: list[list[memories.Memory]], *, rrf_k: int) -> list[ScoredMemory]:
@@ -219,6 +262,7 @@ def select_injected(
         if (
             memory.tombstoned
             or memory.valid_until is not None
+            or not memory.injection_allowed
             or memory.sensitivity not in sensitivity
             or memory.subject_key in subjects
         ):
@@ -283,5 +327,5 @@ async def search(
         max_injected=settings.max_injected,
     )
     if settings.relevance_judge_enabled:
-        return await judge_relevance(llm, queries=queries, candidates=selected)
+        return await judge_relevance(llm, database=database, queries=queries, candidates=selected)
     return selected

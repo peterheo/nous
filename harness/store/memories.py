@@ -605,6 +605,136 @@ def update_pin(
     return _from_row(row)
 
 
+def promote_external_as_user_in_transaction(
+    connection: sqlite3.Connection,
+    memory_id: str,
+    *,
+    trace_id: str,
+) -> Memory:
+    """Create a human-authored reviewed copy without external-over-human supersession."""
+    row = connection.execute(
+        "SELECT * FROM memories WHERE memory_id = ? AND ingest_item_id IS NOT NULL "
+        "AND valid_until IS NULL AND tombstoned = 0",
+        (memory_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(memory_id)
+    external = _from_row(row)
+    old_row = connection.execute(
+        "SELECT * FROM memories WHERE subject_key = ? AND memory_id != ? "
+        "AND source_type = 'user_statement' AND valid_until IS NULL AND tombstoned = 0 "
+        "ORDER BY created_at DESC LIMIT 1",
+        (external.subject_key, memory_id),
+    ).fetchone()
+    old = _from_row(old_row) if old_row is not None else None
+    now = utc_now()
+    for current_id in (memory_id, old.memory_id if old is not None else None):
+        if current_id is None:
+            continue
+        connection.execute(
+            "UPDATE memories SET valid_until = ? WHERE memory_id = ?", (now, current_id)
+        )
+        if _vector_table_exists(connection):
+            connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (current_id,))
+    promoted = _insert(
+        connection,
+        memory_id=new_id("mem"),
+        subject_key=external.subject_key,
+        value=external.value,
+        memory_type=external.type,
+        source_type="user_statement",
+        confidence="confirmed",
+        source_span=external.source_span or external.value,
+        source_event_id=None,
+        ingest_item_id=None,
+        injection_allowed=True,
+        supersedes=old.memory_id if old is not None else external.memory_id,
+        pinned_by_user=False,
+        sensitivity=external.sensitivity,
+        now=now,
+    )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        event_type="memory_superseded",
+        payload={
+            "memory_id": promoted.memory_id,
+            "reviewed_external_memory_id": external.memory_id,
+            "subject_key": promoted.subject_key,
+            "supersedes": promoted.supersedes,
+        },
+    )
+    jobs.enqueue_in_transaction(
+        connection,
+        kind="embed",
+        payload={"memory_id": promoted.memory_id},
+    )
+    return promoted
+
+
+def tombstone_in_transaction(
+    connection: sqlite3.Connection,
+    memory_id: str,
+    *,
+    trace_id: str,
+    session_id: str | None = None,
+) -> None:
+    """Apply the deletion contract inside a caller-owned transaction."""
+    row = connection.execute(
+        "SELECT rowid, * FROM memories WHERE memory_id = ? AND tombstoned = 0",
+        (memory_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(memory_id)
+    subject_key = row["subject_key"]
+    source_span = row["source_span"] or ""
+    now = utc_now()
+    connection.execute(
+        "UPDATE memories SET value = '', source_span = NULL, tombstoned = 1 WHERE memory_id = ?",
+        (memory_id,),
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO tombstones(subject_key, source_span_hash, deleted_at) "
+        "VALUES (?, ?, ?)",
+        (subject_key, source_span_hash(source_span), now),
+    )
+    if row["ingest_item_id"] is not None:
+        connection.execute(
+            "UPDATE ingest_items SET tombstoned_at = COALESCE(tombstoned_at, ?) WHERE item_id = ?",
+            (now, row["ingest_item_id"]),
+        )
+    connection.execute(
+        "INSERT INTO memories_fts(memories_fts, rowid, value, subject_key) "
+        "VALUES ('delete', ?, '', ?)",
+        (row["rowid"], subject_key),
+    )
+    if _vector_table_exists(connection):
+        connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (memory_id,))
+    core.scrub_for_deletion_in_transaction(
+        connection,
+        deleted_value=row["value"],
+        subject_key=subject_key,
+        trace_id=trace_id,
+    )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        session_id=session_id,
+        event_type="memory_deleted",
+        payload={"memory_id": memory_id, "subject_key": subject_key},
+    )
+    active_consolidation = connection.execute(
+        "SELECT 1 FROM jobs WHERE kind = 'consolidate' AND status IN ('queued', 'running') LIMIT 1"
+    ).fetchone()
+    if active_consolidation is None:
+        session_count = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        jobs.enqueue_in_transaction(
+            connection,
+            kind="consolidate",
+            payload={"reason": "memory_deleted", "session_count": session_count},
+        )
+
+
 def delete(
     database: Database,
     memory_id: str,

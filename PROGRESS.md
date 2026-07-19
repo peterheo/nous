@@ -1,5 +1,21 @@
 # Progress
 
+## M29 — Labeled retrieval, human review, digest integration, and Phase 7 posture (2026-07-19)
+
+Closed Phase 7 with an explicit external-observed retrieval tier, hard filtering
+of non-injectable contradictions, `[calendar]`/`[feed:<source>]`/document labels
+in both relevance-judge payloads and model context, and atomic operator review
+resolutions for supersession, core/sensitivity promotion, dismissal, and
+tombstoning. Source-bound scheduled task notices surface only the pending-review
+count; external golden probes recover correctly with labels while a hostile
+document title remains inert data. `harness.eval.ingest_gates` establishes
+`PHASE7_GATES.md`: zero unprovenanced external memories, zero external
+supersessions of human facts, zero poisoned-fixture escapes, poisoning exercised,
+and review latency reported. Seven M29 tests and the full 395-test offline suite
+pass; two live tests are deselected, Ruff lint/format are clean, all risk rows
+and the Phase 4 §7 ledger were reviewed, and ingestion remains disabled with no
+production sources.
+
 ## M28 — Receipt-bound ingestion pipeline and deterministic containment (2026-07-19)
 
 Implemented the bounded receipt→dedup→schema-constrained extraction→contained

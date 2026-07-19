@@ -14,9 +14,10 @@ posture-verified (M22–M25, 2026-07-18);
 `BUILD_SPEC_PHASE6.md` governs it, including the single
 stop-line amendment its §0.2 names exhaustively; its M23 entry gate requires
 Phase 5 fully built first. Phase 7 (passive ingestion and memory provenance)
-was ratified by the project owner on 2026-07-19; `BUILD_SPEC_PHASE7.md`
-governs it, proposes zero stop-line amendments, and proceeds M26→M29 with M26
-governance complete. `DESIGN_PHASE7_INGESTION.md` remains the superseded draft;
+was ratified, built, and posture-verified (M26–M29, 2026-07-19);
+`BUILD_SPEC_PHASE7.md` governs it with zero stop-line amendments and
+`PHASE7_GATES.md` records its green posture. `DESIGN_PHASE7_INGESTION.md`
+remains the superseded draft;
 `OPERATIONS_DURABILITY.md` remains a draft with no authority.
 
 ## Authority order
@@ -51,10 +52,9 @@ governance complete. `DESIGN_PHASE7_INGESTION.md` remains the superseded draft;
   BUILD_SPEC_PHASE6; M22–M25 are complete. The M23 §0 entry
   gate was satisfied by Phase 5 M18–M21 and its green posture report.
 - Phase 7 proceeds M26→M29 strictly in order per `BUILD_SPEC_PHASE7.md`.
-  M26 governance is complete; M27 begins only while the Phase 5 and Phase 6
-  dependency gates remain green and the renewed durable-ingestion risks stay
-  accepted. The feature lands dormant: `[ingest].enabled = false`, with zero
-  shipped source rows.
+  M26–M29 are complete. Phase 5 and Phase 6 dependency gates remain green and
+  the renewed durable-ingestion risks stay accepted. The feature remains
+  dormant: `[ingest].enabled = false`, with zero shipped source rows.
 - Before writing code for a milestone, write its acceptance tests first.
 - After each milestone: run `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.

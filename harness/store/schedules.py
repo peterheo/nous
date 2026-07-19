@@ -611,18 +611,35 @@ def surface_task_status(database: Database, task_id: str, *, trace_id: str) -> b
         if fired is None:
             return False
         task_name = str(json.loads(fired["payload"]).get("template_name") or "scheduled task")
+        schedule_id = task["origin"].removeprefix("schedule:")
+        ingest_review_count = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM memory_review r "
+                "JOIN memories m ON m.memory_id = r.memory_id "
+                "JOIN ingest_items i ON i.item_id = m.ingest_item_id "
+                "JOIN ingest_sources s ON s.source_id = i.source_id "
+                "WHERE s.schedule_id = ? AND r.resolved_at IS NULL",
+                (schedule_id,),
+            ).fetchone()[0]
+        )
+        message = f"task {task_name} {suffix}"
+        if ingest_review_count:
+            message += f"; {ingest_review_count} ingestion reviews pending"
         # The payload is an intentionally closed metadata shape. Task result,
         # goal, tool arguments, and action receipts never enter the relay event.
+        payload = {
+            "message": message,
+            "status": task["status"],
+            "task_name": task_name,
+            "task_version": task["version"],
+        }
+        if ingest_review_count:
+            payload["ingest_review_count"] = ingest_review_count
         events.append(
             connection,
             trace_id=trace_id,
             task_id=task_id,
             event_type="scheduled_task_notice",
-            payload={
-                "message": f"task {task_name} {suffix}",
-                "status": task["status"],
-                "task_name": task_name,
-                "task_version": task["version"],
-            },
+            payload=payload,
         )
     return True

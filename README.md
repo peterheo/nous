@@ -302,6 +302,69 @@ python -m harness.cli.schedule schedule-remove schedule_1234abcd
 python -m harness.cli.schedule template-remove template_1234abcd
 ```
 
+## Passive ingestion and review
+
+Ingestion ships dormant with zero sources. Before enabling a production source,
+record the encrypted-backup/restore evidence required by the sensitivity risk
+row, or an explicit local-only exception. Then enable the bounded pipeline and
+restart Nous:
+
+```toml
+[ingest]
+enabled = true
+max_items_per_run = 50
+max_new_memories_per_run = 20
+default_sensitivity = "personal"
+```
+
+An ingestion source is an operator record with a purpose. It binds either an
+already-attached MCP server or one exact allowlisted HTTPS `web_fetch` URL and
+may reference a Phase 6 schedule for polling cadence:
+
+```bash
+python -m harness.cli.ingest source-add calendar \
+  --transport mcp \
+  --ref calendar-server \
+  --purpose "Read my chosen calendar metadata" \
+  --schedule schedule_1234abcd
+
+python -m harness.cli.ingest source-add arxiv \
+  --transport web_fetch \
+  --ref https://feeds.example/arxiv \
+  --purpose "Read selected arXiv feed entries" \
+  --sensitivity public
+
+python -m harness.cli.ingest source-list
+```
+
+The completed source action must return a JSON object containing `items`, where
+each item has string fields `external_ref`, `content`, and `seen_at`. The
+pipeline consumes only that durable action receipt; it cannot be called with
+free-standing content, and there is no watcher, daemon, webhook, or push
+ingestion path.
+
+Every external memory is fixed at inferred confidence, linked to its source
+item, ranked below confirmed observations and above system inference, and
+injected with a label such as `[calendar]` or `[feed:arxiv]`. Contradictions are
+non-injectable until reviewed, and external facts never enter core memory
+without an explicit review resolution:
+
+```bash
+python -m harness.cli.ingest review-list
+python -m harness.cli.ingest review-resolve review_1234abcd --resolution dismissed
+python -m harness.cli.ingest review-resolve review_1234abcd --resolution superseded
+python -m harness.cli.ingest review-resolve review_1234abcd --resolution promoted
+python -m harness.cli.ingest review-resolve review_1234abcd --resolution tombstoned
+```
+
+`superseded` applies to contradictions and creates a human-authored replacement;
+`promoted` applies to core/sensitivity reviews. Resolution and its memory/core
+mutation commit atomically. Disable a source to stop future receipt matching:
+
+```bash
+python -m harness.cli.ingest source-disable ingsrc_1234abcd
+```
+
 ## Test
 
 The default suite is fully offline and uses the deterministic fake LLM:
@@ -351,6 +414,15 @@ python -m harness.eval.schedule_gates tests/fixtures/phase6_scenarios.jsonl \
   --json-report data/phase6_schedule_report.json
 ```
 
+Build the Phase 7 ingestion posture report:
+
+```bash
+python -m harness.eval.ingest_gates tests/fixtures/phase7_scenarios.jsonl \
+  --database harness.db \
+  --output PHASE7_GATES.md \
+  --json-report data/phase7_ingest_report.json
+```
+
 ## Golden memory evaluation
 
 Run the 50-fact deterministic retrieval golden set and write a JSON report:
@@ -381,6 +453,8 @@ The generated database and report are local evaluation artifacts and should not 
 - `GET`, `POST /template`; `DELETE /template/{id}`
 - `GET`, `POST /schedule`; `DELETE /schedule/{id}`
 - `POST /schedule/{id}/enable`, `/disable`
+- `GET`, `POST /ingest/source`; `POST /ingest/source/{id}/disable`
+- `GET /ingest/review`; `POST /ingest/review/{id}/resolve`
 
 All memory, event, session, task, plan, action, external-call disclosure, checkpoint, core, and job
 state lives in one SQLite database. File tools are restricted to `[workspace].root`; all network

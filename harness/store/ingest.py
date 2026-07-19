@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 
+from harness.config import estimate_tokens
 from harness.ids import new_id, utc_now
 from harness.store import events, memories
 from harness.store.db import Database, transaction
@@ -75,6 +76,13 @@ class ExtractionCommitResult:
     review_count: int = 0
     contradictions: int = 0
     secret_rejected: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewResolution:
+    review: MemoryReview
+    promoted_memory_id: str | None = None
+    core_version: int | None = None
 
 
 def _source(row: sqlite3.Row) -> IngestSource:
@@ -260,6 +268,18 @@ def find_item_by_hash(
     return _item(row) if row is not None else None
 
 
+def source_for_item(database: Database, item_id: str | None) -> IngestSource | None:
+    if item_id is None:
+        return None
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT s.* FROM ingest_sources s JOIN ingest_items i ON i.source_id = s.source_id "
+            "WHERE i.item_id = ?",
+            (item_id,),
+        ).fetchone()
+    return _source(row) if row is not None else None
+
+
 def list_items(database: Database, *, source_id: str | None = None) -> list[IngestItem]:
     query = "SELECT * FROM ingest_items"
     parameters: tuple[str, ...] = ()
@@ -281,7 +301,7 @@ def list_reviews(database: Database, *, include_resolved: bool = False) -> list[
     return [_review(row) for row in rows]
 
 
-def _park_review(
+def park_review_in_transaction(
     connection: sqlite3.Connection,
     *,
     memory_id: str,
@@ -401,7 +421,7 @@ def commit_extraction(
                 elif source_row["sensitivity_default"] == "sensitive":
                     reason = "sensitivity"
                 if reason is not None:
-                    _park_review(
+                    park_review_in_transaction(
                         connection,
                         memory_id=result.memory.memory_id,
                         reason=reason,
@@ -439,4 +459,120 @@ def commit_extraction(
         memory_statuses=tuple(statuses),
         review_count=review_count,
         contradictions=contradictions,
+    )
+
+
+def resolve_review(
+    database: Database,
+    review_id: str,
+    *,
+    resolution: str,
+    trace_id: str,
+    core_token_budget: int,
+    after_change: InjectionHook | None = None,
+) -> ReviewResolution:
+    """Resolve one review with its memory/core mutation in one transaction."""
+    allowed = {
+        "contradiction": {"superseded", "tombstoned", "dismissed"},
+        "core_promotion": {"promoted", "tombstoned", "dismissed"},
+        "sensitivity": {"promoted", "tombstoned", "dismissed"},
+    }
+    now = utc_now()
+    promoted_memory_id: str | None = None
+    core_version: int | None = None
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT * FROM memory_review WHERE review_id = ?", (review_id,)
+        ).fetchone()
+        if row is None:
+            raise LookupError(review_id)
+        if row["resolved_at"] is not None:
+            raise ValueError("review is already resolved")
+        reason = row["reason"]
+        if resolution not in allowed[reason]:
+            raise ValueError(f"invalid resolution for {reason}")
+        memory_row = connection.execute(
+            "SELECT * FROM memories WHERE memory_id = ?", (row["memory_id"],)
+        ).fetchone()
+        if memory_row is None:
+            raise LookupError(row["memory_id"])
+
+        if resolution == "superseded":
+            promoted = memories.promote_external_as_user_in_transaction(
+                connection, row["memory_id"], trace_id=trace_id
+            )
+            promoted_memory_id = promoted.memory_id
+        elif resolution == "tombstoned":
+            memories.tombstone_in_transaction(connection, row["memory_id"], trace_id=trace_id)
+        elif resolution == "promoted" and reason == "sensitivity":
+            connection.execute(
+                "UPDATE memories SET sensitivity = 'personal', injection_allowed = 1 "
+                "WHERE memory_id = ? AND tombstoned = 0",
+                (row["memory_id"],),
+            )
+        elif resolution == "promoted":
+            value = memory_row["value"]
+            line = f"[{memory_row['subject_key']}] {value}"
+            previous = connection.execute(
+                "SELECT content FROM core_memory WHERE pending_review = 0 "
+                "ORDER BY version DESC LIMIT 1"
+            ).fetchone()
+            old_content = previous["content"] if previous is not None else ""
+            content = (
+                old_content
+                if line in old_content.splitlines()
+                else "\n".join(part for part in (old_content, line) if part)
+            )
+            if estimate_tokens(content) > core_token_budget:
+                raise ValueError("core memory exceeds token budget")
+            core_version = connection.execute(
+                "SELECT COALESCE(MAX(version), 0) + 1 FROM core_memory"
+            ).fetchone()[0]
+            connection.execute(
+                "INSERT INTO core_memory(version, content, diff, created_by, pending_review, "
+                "created_at) VALUES (?, ?, NULL, 'user', 0, ?)",
+                (core_version, content, now),
+            )
+            connection.execute("UPDATE sessions SET core_memory_version = ?", (core_version,))
+            events.append(
+                connection,
+                trace_id=trace_id,
+                event_type="core_memory_written",
+                payload={
+                    "created_by": "user",
+                    "pending_review": False,
+                    "review_id": review_id,
+                    "version": core_version,
+                },
+            )
+
+        if after_change is not None:
+            after_change(connection)
+        connection.execute(
+            "UPDATE memory_review SET resolved_at = ?, resolution = ? WHERE review_id = ?",
+            (now, resolution, review_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            event_type="memory_review_resolved",
+            payload={
+                "memory_id": row["memory_id"],
+                "resolution": resolution,
+                "review_id": review_id,
+                **(
+                    {"promoted_memory_id": promoted_memory_id}
+                    if promoted_memory_id is not None
+                    else {}
+                ),
+                **({"core_version": core_version} if core_version is not None else {}),
+            },
+        )
+        updated = connection.execute(
+            "SELECT * FROM memory_review WHERE review_id = ?", (review_id,)
+        ).fetchone()
+    return ReviewResolution(
+        review=_review(updated),
+        promoted_memory_id=promoted_memory_id,
+        core_version=core_version,
     )

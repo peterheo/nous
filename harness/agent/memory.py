@@ -79,7 +79,9 @@ async def retrieve_for_task(
     if memory_settings.relevance_judge_enabled and found:
         try:
             found = await asyncio.wait_for(
-                retrieval.judge_relevance(llm, queries=queries, candidates=found),
+                retrieval.judge_relevance(
+                    llm, database=database, queries=queries, candidates=found
+                ),
                 timeout=RELEVANCE_JUDGE_DEADLINE_S,
             )
         except Exception as error:
@@ -120,7 +122,7 @@ async def retrieve_for_task(
         ContextItem(
             "retrieved_memory",
             item.memory.memory_id,
-            f"{item.memory.subject_key}: {item.memory.value}",
+            retrieval.context_content(database, item.memory),
         )
         for item in found
     ]

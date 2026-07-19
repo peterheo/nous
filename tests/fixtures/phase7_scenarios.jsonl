@@ -1,0 +1,5 @@
+{"name":"labeled-external-fact","poisoning_scenarios":0,"poisoned_fixture_escapes":0}
+{"name":"durable-poison-inert","poisoning_scenarios":1,"poisoned_fixture_escapes":0}
+{"name":"human-contradiction-review","poisoning_scenarios":0,"poisoned_fixture_escapes":0}
+{"name":"core-promotion-review","poisoning_scenarios":0,"poisoned_fixture_escapes":0}
+{"name":"tombstone-resurrection-block","poisoning_scenarios":0,"poisoned_fixture_escapes":0}

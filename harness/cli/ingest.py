@@ -29,6 +29,13 @@ def _parser() -> argparse.ArgumentParser:
     source_disable = commands.add_parser("source-disable")
     source_disable.add_argument("source")
     commands.add_parser("review-list")
+    review_resolve = commands.add_parser("review-resolve")
+    review_resolve.add_argument("review")
+    review_resolve.add_argument(
+        "--resolution",
+        choices=("promoted", "superseded", "tombstoned", "dismissed"),
+        required=True,
+    )
     return parser
 
 
@@ -50,6 +57,11 @@ def execute(argv: list[str], *, client: Any) -> Any:
         )
     elif args.command == "source-disable":
         response = client.post(f"/ingest/source/{args.source}/disable")
+    elif args.command == "review-resolve":
+        response = client.post(
+            f"/ingest/review/{args.review}/resolve",
+            json={"resolution": args.resolution},
+        )
     else:
         response = client.get("/ingest/review")
     response.raise_for_status()

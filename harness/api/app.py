@@ -238,6 +238,10 @@ class IngestSourceCreate(BaseModel):
     sensitivity_default: str = "personal"
 
 
+class IngestReviewResolve(BaseModel):
+    resolution: str
+
+
 def _memory_response(memory: memories.Memory) -> MemoryResponse:
     return MemoryResponse(**asdict(memory))
 
@@ -722,6 +726,25 @@ def create_app(
     async def list_ingest_reviews() -> list[dict[str, Any]]:
         return [asdict(value) for value in ingest_store.list_reviews(database)]
 
+    @app.post(
+        "/ingest/review/{review_id}/resolve",
+        dependencies=[Depends(require_ingest_operator)],
+    )
+    async def resolve_ingest_review(review_id: str, request: IngestReviewResolve) -> dict[str, Any]:
+        try:
+            value = ingest_store.resolve_review(
+                database,
+                review_id,
+                resolution=request.resolution,
+                trace_id=new_id("trace"),
+                core_token_budget=settings.context.core_memory,
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="ingest review not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return asdict(value)
+
     @app.post("/task")
     async def create_task(request: TaskCreate) -> dict[str, Any]:
         if not settings.agent.enabled:
@@ -956,7 +979,10 @@ def create_app(
                     try:
                         found = await asyncio.wait_for(
                             retrieval.judge_relevance(
-                                llm, queries=route.retrieval_queries, candidates=found
+                                llm,
+                                database=database,
+                                queries=route.retrieval_queries,
+                                candidates=found,
                             ),
                             timeout=JUDGE_DEADLINE_S,
                         )
@@ -986,7 +1012,7 @@ def create_app(
                     ContextItem(
                         "retrieved_memory",
                         item.memory.memory_id,
-                        f"{item.memory.subject_key}: {item.memory.value}",
+                        retrieval.context_content(database, item.memory),
                     )
                     for item in found
                 ]
