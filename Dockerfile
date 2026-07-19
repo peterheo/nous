@@ -4,9 +4,9 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY harness ./harness
 
-# Operator-built MCP servers (read-only stdio; see servers/nous_status.py).
-# Baked into the image so mcp_servers rows can reference stable absolute
-# paths like /app/servers/nous_status.py.
+# Operator-built MCP stdio servers. Baked into the image so mcp_servers rows
+# can reference stable absolute paths under /app/servers; each server's own
+# source header and tests pin its narrower capability and audit boundary.
 COPY servers ./servers
 
 # Editable install: keeps harness/store/migrations/*.sql resolvable via

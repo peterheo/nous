@@ -229,6 +229,61 @@ python -m harness.cli.mcp add localdocs \
 python -m harness.cli.mcp enable localdocs
 ```
 
+### Firecrawl and Exa bridges
+
+The image includes two audited stdlib-only bridges. They are not registered
+automatically and add no server rows on upgrade:
+
+- `firecrawl_bridge.py`: `scrape` and metadata-only `search` against one
+  self-hosted Firecrawl origin.
+- `exa_bridge.py`: metadata-only `search` and capped `get_contents` against
+  one Exa origin.
+
+Both refuse redirects, accept no upstream base credentials, project only the
+planned fields, redact `MCP_CREDENTIAL` if an upstream response repeats it, and
+cap content at 200,000 bytes before the MCP gateway applies its own cap. Page
+URLs are validated as public HTTP(S) targets; literal localhost and non-global
+IP targets are denied. DNS-level and redirect SSRF containment must still be
+provided by the Firecrawl deployment.
+
+Do not attach Firecrawl until its separate containers use an isolated network,
+its API binds only to host `127.0.0.1`, and recorded probes prove that
+localhost, tailnet, and private-address fetches fail while a public fetch
+succeeds. After that ceremony, rebuild/restart Nous and attach the baked bridge:
+
+```bash
+python -m harness.cli.mcp add firecrawl \
+  --command /usr/local/bin/python3.12 \
+  --arg=/app/servers/firecrawl_bridge.py \
+  --arg=--base \
+  --arg=http://127.0.0.1:3002 \
+  --purpose "JS-rendered page fetch and site search via self-hosted Firecrawl; content returns as capped untrusted observations."
+python -m harness.cli.mcp enable firecrawl
+python -m harness.cli.mcp test firecrawl
+```
+
+For Exa, first place its API key in the configured credential store under a
+reference such as `exa-api-key` (the established Bitwarden-to-root-only-file
+workflow may materialize it without printing it), then attach the bridge. The
+credential reference—not its value—is the only value stored in SQLite:
+
+```bash
+python -m harness.cli.mcp add exa \
+  --command /usr/local/bin/python3.12 \
+  --arg=/app/servers/exa_bridge.py \
+  --arg=--base \
+  --arg=https://api.exa.ai \
+  --credential-ref exa-api-key \
+  --purpose "Semantic web search trial against ratified web_search; keep/drop by comparison protocol in DECISIONS."
+python -m harness.cli.mcp enable exa
+python -m harness.cli.mcp test exa
+```
+
+All four tools retain the MCP default of confirmation required. Firecrawl
+`crawl`/`map`/`extract` and Exa `find_similar`/research are intentionally absent.
+Fetched results remain transient task observations unless a separately
+ratified Phase 7 source processes the durable action receipt.
+
 Discovered tools appear as `mcp.<server>.<tool>` and default to external, always-confirmed,
 transactional actions. Server annotations never relax policy. An operator may relax a specific
 tool only after reviewing its definition; verifiable overrides must name a same-server lookup tool

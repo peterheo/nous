@@ -1,5 +1,10 @@
 # Plan: Firecrawl and Exa Integration
 
+*Implementation status (2026-07-19): Step 1 is complete and verified offline.
+Steps 0, 2, and 3 remain deliberately open: no Firecrawl deployment, Firecrawl
+or Exa server attachment, credential mutation, or Exa comparison result is
+claimed by the bridge implementation.*
+
 *Written 2026-07-19, operator-directed. Governance status: **no amendments
 required** — search and content-fetch are ratified capability categories, both
 servers attach under the standard Phase 5 model, and everything lands

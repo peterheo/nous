@@ -1,5 +1,23 @@
 # Progress
 
+## Phase 5 integration — Firecrawl and Exa stdio bridges (2026-07-19)
+
+Implemented the operator-directed Firecrawl/Exa integration plan as two
+standalone stdlib-only stdio MCP bridges baked into the existing image: the
+Firecrawl surface is exactly `scrape` plus metadata-only `search`, and the Exa
+surface is metadata-only `search` plus single-URL `get_contents`. Fixed-origin
+REST dispatch refuses redirects, page URLs reject literal private targets,
+upstream failures are opaque, credentials cannot echo through results/errors,
+and content is capped at 200 KB before the existing gateway boundary. Thirteen
+offline tests spawn both bridges through raw framing and Nous's production MCP
+client, pin exact request/header shapes, caps, import/no-write constraints, and
+protocol robustness. No dependency, confirmation policy, credential, server
+row, or memory path changed; live Firecrawl deployment/SSRF proof and both
+attach ceremonies remain open, with Exa still governed by its 20-query
+keep/drop trial.
+The full Python 3.12 gate passes with 408 tests (two live tests deselected),
+and Ruff lint/format are clean across 140 files.
+
 ## M29 — Labeled retrieval, human review, digest integration, and Phase 7 posture (2026-07-19)
 
 Closed Phase 7 with an explicit external-observed retrieval tier, hard filtering

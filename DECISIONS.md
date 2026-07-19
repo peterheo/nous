@@ -1,5 +1,30 @@
 # Decisions
 
+## Firecrawl and Exa use narrow in-repo bridges; attachment stays separately gated (2026-07-19)
+
+The operator directed implementation of the recorded Phase 5 Firecrawl/Exa
+integration plan. The implementation keeps its bridge-over-vendor-server
+decision: two standalone, stdlib-only stdio servers are baked into the Nous
+image, with no Node runtime or new dependency. Firecrawl exposes only
+`scrape` and metadata-only `search`; Exa exposes only metadata-only `search`
+and single-URL `get_contents`. Crawl orchestration, extraction, similarity,
+and research tools remain absent by construction.
+
+Each bridge sends JSON only to the single argv-recorded base origin, refuses
+redirects, validates page URLs, returns opaque upstream errors, redacts an
+injected credential if upstream content repeats it, and enforces the 200 KB
+pre-gateway cap. Exa receives its API key only through `MCP_CREDENTIAL` from
+the existing credential-reference path. Results are transient untrusted task
+observations; this decision creates no alternate Phase 7 memory path and
+changes no MCP confirmation policy.
+
+Implementation is not attachment ratification. No production server row,
+credential, or policy was created. Firecrawl remains blocked on a separately
+recorded loopback binding and private/tailnet/localhost SSRF-denial ceremony;
+Exa remains subject to the existing 20-query keep/drop trial after attach.
+Those live outcomes belong in Phase 5 verification records and cannot be
+inferred from the offline bridge suite.
+
 ## Phase 7 ratified: passive ingestion with provenance-first containment (2026-07-19)
 
 The project owner explicitly ratified `DESIGN_PHASE7_INGESTION.md` as the
