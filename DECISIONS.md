@@ -1,5 +1,16 @@
 # Decisions
 
+## Design v6 adopted as the current rationale document (2026-07-19)
+
+`cognitive_agent_harness_design_v6.md` replaces v5 in the authority order's
+rationale slot (CLAUDE.md item 7). Its status is unchanged from v5's:
+rationale and background only, losing every conflict with the normative
+`BUILD_SPEC*.md` files. v6 is an as-built record — measurements replace
+targets, the three post-v5 capability layers (Phases 5–7) and the as-built
+deviations are documented plainly — while v5 is retained unchanged as the
+predictive record the build was measured against. No stop line, gate, or
+spec text is amended by this adoption.
+
 ## Firecrawl and Exa use narrow in-repo bridges; attachment stays separately gated (2026-07-19)
 
 The operator directed implementation of the recorded Phase 5 Firecrawl/Exa

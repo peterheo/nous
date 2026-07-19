@@ -37,7 +37,10 @@ remains the superseded draft;
 6. `BUILD_SPEC_PHASE7.md` — normative for passive-ingestion and external
    memory-provenance scope only; it amends no prior stop line. Its §0 entry
    gate governs M27+.
-7. `cognitive_agent_harness_design_v5.md` — rationale and background only.
+7. `cognitive_agent_harness_design_v6.md` — rationale and background only.
+   Supersedes v5 as the current rationale document;
+   `cognitive_agent_harness_design_v5.md` is retained unchanged as the
+   predictive record the build was measured against.
 8. This file — working conventions.
 
 ## Workflow
