@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 
 from harness.ids import new_id, utc_now
-from harness.store import events
+from harness.store import events, memories
 from harness.store.db import Database, transaction
 
 InjectionHook = Callable[[sqlite3.Connection], None]
+StageHook = Callable[[str, sqlite3.Connection], None]
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _CONTENT_HASH = re.compile(r"^[0-9a-f]{64}$")
 _SENSITIVITIES = frozenset({"public", "personal", "sensitive"})
@@ -64,6 +65,16 @@ class MemoryReview:
     created_at: str
     resolved_at: str | None
     resolution: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractionCommitResult:
+    status: str
+    item: IngestItem
+    memory_statuses: tuple[str, ...] = ()
+    review_count: int = 0
+    contradictions: int = 0
+    secret_rejected: bool = False
 
 
 def _source(row: sqlite3.Row) -> IngestSource:
@@ -238,6 +249,17 @@ def get_item(database: Database, item_id: str) -> IngestItem | None:
     return _item(row) if row is not None else None
 
 
+def find_item_by_hash(
+    database: Database, *, source_id: str, content_hash: str
+) -> IngestItem | None:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM ingest_items WHERE source_id = ? AND content_hash = ?",
+            (source_id, content_hash),
+        ).fetchone()
+    return _item(row) if row is not None else None
+
+
 def list_items(database: Database, *, source_id: str | None = None) -> list[IngestItem]:
     query = "SELECT * FROM ingest_items"
     parameters: tuple[str, ...] = ()
@@ -257,3 +279,164 @@ def list_reviews(database: Database, *, include_resolved: bool = False) -> list[
             f"SELECT * FROM memory_review{where} ORDER BY created_at, review_id"  # noqa: S608
         ).fetchall()
     return [_review(row) for row in rows]
+
+
+def _park_review(
+    connection: sqlite3.Connection,
+    *,
+    memory_id: str,
+    reason: str,
+    trace_id: str,
+) -> str:
+    review_id = new_id("review")
+    connection.execute(
+        "INSERT INTO memory_review(review_id, memory_id, reason, created_at) VALUES (?, ?, ?, ?)",
+        (review_id, memory_id, reason, utc_now()),
+    )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        event_type="memory_review_parked",
+        payload={"memory_id": memory_id, "reason": reason, "review_id": review_id},
+    )
+    return review_id
+
+
+def commit_extraction(
+    database: Database,
+    *,
+    source_id: str,
+    content_hash: str,
+    external_ref: str,
+    seen_at: str,
+    candidates: Sequence[object],
+    trace_id: str,
+    session_id: str | None,
+    secret_pattern: str | None = None,
+    after_stage: StageHook | None = None,
+) -> ExtractionCommitResult:
+    """Commit contract 13: item, memories, reviews, and event atomically."""
+    if not _CONTENT_HASH.fullmatch(content_hash):
+        raise ValueError("content_hash must be lowercase sha256")
+    with transaction(database) as connection:
+        source_row = connection.execute(
+            "SELECT * FROM ingest_sources WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        if source_row is None:
+            raise IngestSourceNotFound(source_id)
+        if source_row["disabled_at"] is not None:
+            raise ValueError("ingest source is disabled")
+        item_row = connection.execute(
+            "SELECT * FROM ingest_items WHERE source_id = ? AND content_hash = ?",
+            (source_id, content_hash),
+        ).fetchone()
+        if item_row is not None and item_row["tombstoned_at"] is not None:
+            return ExtractionCommitResult(status="tombstoned", item=_item(item_row))
+        if item_row is not None and item_row["extracted_at"] is not None:
+            return ExtractionCommitResult(status="duplicate", item=_item(item_row))
+        if item_row is None:
+            item_id = new_id("ingitem")
+            connection.execute(
+                "INSERT INTO ingest_items(item_id, source_id, content_hash, external_ref, seen_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (item_id, source_id, content_hash, external_ref, seen_at),
+            )
+        else:
+            item_id = item_row["item_id"]
+        if after_stage is not None:
+            after_stage("item", connection)
+
+        now = utc_now()
+        if secret_pattern is not None:
+            connection.execute(
+                "UPDATE ingest_items SET extracted_at = ? WHERE item_id = ?", (now, item_id)
+            )
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="secret_rejected",
+                payload={"pattern": secret_pattern},
+            )
+            events.append(
+                connection,
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="ingest_item_rejected",
+                payload={"item_id": item_id, "reason": "secret", "source_id": source_id},
+            )
+            if after_stage is not None:
+                after_stage("event", connection)
+            updated = connection.execute(
+                "SELECT * FROM ingest_items WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            return ExtractionCommitResult(
+                status="rejected", item=_item(updated), secret_rejected=True
+            )
+
+        statuses: list[str] = []
+        review_count = 0
+        contradictions = 0
+        for candidate in candidates:
+            result = memories.write_external_candidate_in_transaction(
+                connection,
+                subject_key=candidate.subject_key,
+                value=candidate.value,
+                memory_type=candidate.memory_type,
+                source_type=candidate.source_type,
+                source_span=candidate.source_span,
+                ingest_item_id=item_id,
+                sensitivity=source_row["sensitivity_default"],
+                trace_id=trace_id,
+                session_id=session_id,
+            )
+            statuses.append(result.status)
+            if result.memory is not None and result.memory.ingest_item_id == item_id:
+                reason = None
+                if result.status == "contradiction":
+                    reason = "contradiction"
+                    contradictions += 1
+                elif candidate.core_candidate:
+                    reason = "core_promotion"
+                elif source_row["sensitivity_default"] == "sensitive":
+                    reason = "sensitivity"
+                if reason is not None:
+                    _park_review(
+                        connection,
+                        memory_id=result.memory.memory_id,
+                        reason=reason,
+                        trace_id=trace_id,
+                    )
+                    review_count += 1
+                if after_stage is not None:
+                    after_stage("memory", connection)
+
+        connection.execute(
+            "UPDATE ingest_items SET extracted_at = ? WHERE item_id = ?", (now, item_id)
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="ingest_extracted",
+            payload={
+                "item_id": item_id,
+                "memory_count": sum(
+                    status in {"written", "superseded", "contradiction"} for status in statuses
+                ),
+                "review_count": review_count,
+                "source_id": source_id,
+            },
+        )
+        if after_stage is not None:
+            after_stage("event", connection)
+        updated = connection.execute(
+            "SELECT * FROM ingest_items WHERE item_id = ?", (item_id,)
+        ).fetchone()
+    return ExtractionCommitResult(
+        status="extracted",
+        item=_item(updated),
+        memory_statuses=tuple(statuses),
+        review_count=review_count,
+        contradictions=contradictions,
+    )

@@ -156,6 +156,7 @@ class MemoryResponse(BaseModel):
     source_event_id: str | None
     source_span: str | None
     ingest_item_id: str | None
+    injection_allowed: bool
     confidence: str
     valid_from: str
     valid_until: str | None
@@ -367,6 +368,7 @@ def create_app(
         agent_gateway=gateway,
         context_settings=settings.context,
         agent_memory_settings=settings.memory,
+        ingest_settings=settings.ingest,
         embedding_query_prefix=settings.embeddings.query_prefix,
         workspace=settings.workspace.root,
         schedule_settings=settings.schedules,

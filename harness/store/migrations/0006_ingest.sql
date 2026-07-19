@@ -8,7 +8,8 @@ CREATE TABLE ingest_sources (
     sensitivity_default TEXT NOT NULL
         CHECK (sensitivity_default IN ('public','personal','sensitive')),
     created_at TEXT NOT NULL,
-    disabled_at TEXT
+    disabled_at TEXT,
+    UNIQUE(transport, transport_ref)
 );
 
 CREATE INDEX idx_ingest_sources_schedule ON ingest_sources(schedule_id)
@@ -45,6 +46,7 @@ CREATE TABLE memories (
   source_event_id TEXT,
   source_span TEXT,
   ingest_item_id TEXT REFERENCES ingest_items(item_id),
+  injection_allowed INTEGER NOT NULL DEFAULT 1 CHECK (injection_allowed IN (0,1)),
   confidence TEXT NOT NULL CHECK (confidence IN ('explicit','confirmed','inferred')),
   valid_from TEXT NOT NULL,
   valid_until TEXT,
@@ -59,18 +61,18 @@ CREATE TABLE memories (
       AND ingest_item_id IS NOT NULL AND confidence = 'inferred')
     OR
     (source_type NOT IN ('external_document','external_feed','external_calendar')
-      AND ingest_item_id IS NULL)
+      AND ingest_item_id IS NULL AND injection_allowed = 1)
   )
 );
 
 INSERT INTO memories (
   rowid, memory_id, type, subject_key, value, source_type, source_event_id,
-  source_span, ingest_item_id, confidence, valid_from, valid_until, supersedes,
+  source_span, ingest_item_id, injection_allowed, confidence, valid_from, valid_until, supersedes,
   pinned_by_user, sensitivity, retention_policy, tombstoned, created_at
 )
 SELECT
   rowid, memory_id, type, subject_key, value, source_type, source_event_id,
-  source_span, NULL, confidence, valid_from, valid_until, supersedes,
+  source_span, NULL, 1, confidence, valid_from, valid_until, supersedes,
   pinned_by_user, sensitivity, retention_policy, tombstoned, created_at
 FROM memories_pre_ingest;
 

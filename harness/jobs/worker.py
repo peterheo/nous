@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from harness.config import ContextSettings, MemorySettings, ScheduleSettings
+from harness.config import ContextSettings, IngestSettings, MemorySettings, ScheduleSettings
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
@@ -58,6 +58,7 @@ class Worker:
         agent_gateway: ToolGateway | None = None,
         context_settings: ContextSettings | None = None,
         agent_memory_settings: MemorySettings | None = None,
+        ingest_settings: IngestSettings | None = None,
         embedding_query_prefix: str = "",
         workspace=None,
         schedule_settings: ScheduleSettings | None = None,
@@ -79,6 +80,7 @@ class Worker:
         self.agent_gateway = agent_gateway
         self.context_settings = context_settings
         self.agent_memory_settings = agent_memory_settings
+        self.ingest_settings = ingest_settings
         self.embedding_query_prefix = embedding_query_prefix
         self.workspace = workspace
         self.schedule_settings = schedule_settings
@@ -127,6 +129,7 @@ class Worker:
                         context_settings=self.context_settings,
                         memory_settings=self.agent_memory_settings,
                         embedding_query_prefix=self.embedding_query_prefix,
+                        ingest_settings=self.ingest_settings,
                         trace_id=trace_id,
                     )
                 except asyncio.CancelledError:

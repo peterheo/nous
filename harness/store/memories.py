@@ -38,6 +38,7 @@ class Memory:
     source_event_id: str | None
     source_span: str | None
     ingest_item_id: str | None
+    injection_allowed: bool
     confidence: str
     valid_from: str
     valid_until: str | None
@@ -72,6 +73,7 @@ def _from_row(row: sqlite3.Row) -> Memory:
         source_event_id=row["source_event_id"],
         source_span=row["source_span"],
         ingest_item_id=row["ingest_item_id"],
+        injection_allowed=bool(row["injection_allowed"]),
         confidence=row["confidence"],
         valid_from=row["valid_from"],
         valid_until=row["valid_until"],
@@ -103,6 +105,16 @@ def list_current(database: Database) -> list[Memory]:
         rows = connection.execute(
             "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
             "ORDER BY created_at, memory_id"
+        ).fetchall()
+    return [_from_row(row) for row in rows]
+
+
+def list_core_eligible(database: Database) -> list[Memory]:
+    """Return current non-external memories eligible for automatic consolidation."""
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
+            "AND ingest_item_id IS NULL ORDER BY created_at, memory_id"
         ).fetchall()
     return [_from_row(row) for row in rows]
 
@@ -271,15 +283,18 @@ def _insert(
     source_span: str,
     source_event_id: str | None,
     ingest_item_id: str | None,
+    injection_allowed: bool,
     supersedes: str | None,
     pinned_by_user: bool,
+    sensitivity: str,
     now: str,
 ) -> Memory:
     connection.execute(
         "INSERT INTO memories "
         "(memory_id, type, subject_key, value, source_type, source_event_id, source_span, "
-        "ingest_item_id, confidence, valid_from, supersedes, pinned_by_user, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "ingest_item_id, injection_allowed, confidence, valid_from, supersedes, "
+        "pinned_by_user, sensitivity, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             memory_id,
             memory_type,
@@ -289,10 +304,12 @@ def _insert(
             source_event_id,
             source_span,
             ingest_item_id,
+            int(injection_allowed),
             confidence,
             now,
             supersedes,
             int(pinned_by_user),
+            sensitivity,
             now,
         ),
     )
@@ -313,6 +330,7 @@ def write_candidate(
     trace_id: str,
     session_id: str | None,
     ingest_item_id: str | None = None,
+    sensitivity: str = "personal",
     pinned_by_user: bool = False,
     allow_pinned_supersession: bool = False,
     expected_current_id: str | None = None,
@@ -401,8 +419,10 @@ def write_candidate(
             source_span=source_span,
             source_event_id=source_event_id,
             ingest_item_id=ingest_item_id,
+            injection_allowed=True,
             supersedes=old.memory_id if old else None,
             pinned_by_user=pinned_by_user,
+            sensitivity=sensitivity,
             now=now,
         )
         event_type = "memory_superseded" if old else "memory_written"
@@ -426,6 +446,135 @@ def write_candidate(
         status="superseded" if old else "written",
         memory=memory,
         embed_job_id=embed_job_id,
+    )
+
+
+def write_external_candidate_in_transaction(
+    connection: sqlite3.Connection,
+    *,
+    subject_key: str,
+    value: str,
+    memory_type: str,
+    source_type: str,
+    source_span: str,
+    ingest_item_id: str,
+    sensitivity: str,
+    trace_id: str,
+    session_id: str | None,
+) -> WriteResult:
+    """Write one contained external candidate inside contract 13's transaction.
+
+    Unlike the chat write path, a contradiction is retained as a parallel,
+    non-injectable memory so a human can inspect its provenance. It never
+    supersedes the human row.
+    """
+    if source_type not in _EXTERNAL_SOURCE_TYPES:
+        raise ValueError("external memory source type is required")
+    item = connection.execute(
+        "SELECT 1 FROM ingest_items WHERE item_id = ? AND tombstoned_at IS NULL",
+        (ingest_item_id,),
+    ).fetchone()
+    if item is None:
+        raise ValueError("external memory provenance is invalid")
+    if memory_type not in {"semantic", "episodic"}:
+        raise ValueError("external procedural memory is forbidden")
+
+    span_hash = source_span_hash(source_span)
+    tombstone = connection.execute(
+        "SELECT 1 FROM tombstones WHERE subject_key = ? AND source_span_hash = ?",
+        (subject_key, span_hash),
+    ).fetchone()
+    if tombstone is not None:
+        return WriteResult(status="tombstoned", memory=None)
+
+    old_row = connection.execute(
+        "SELECT * FROM memories WHERE subject_key = ? AND valid_until IS NULL "
+        "AND tombstoned = 0 ORDER BY CASE WHEN source_type = 'user_statement' THEN 0 "
+        "WHEN pinned_by_user = 1 THEN 1 ELSE 2 END, created_at DESC LIMIT 1",
+        (subject_key,),
+    ).fetchone()
+    old = _from_row(old_row) if old_row is not None else None
+    if old is not None and old.value == value:
+        return WriteResult(status="duplicate", memory=old)
+
+    now = utc_now()
+    if old is not None and (old.source_type == "user_statement" or old.pinned_by_user):
+        memory = _insert(
+            connection,
+            memory_id=new_id("mem"),
+            subject_key=subject_key,
+            value=value,
+            memory_type=memory_type,
+            source_type=source_type,
+            confidence="inferred",
+            source_span=source_span,
+            source_event_id=None,
+            ingest_item_id=ingest_item_id,
+            injection_allowed=False,
+            supersedes=None,
+            pinned_by_user=False,
+            sensitivity=sensitivity,
+            now=now,
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="memory_conflict",
+            payload={
+                "existing_memory_id": old.memory_id,
+                "external_memory_id": memory.memory_id,
+                "reason": "human_existing",
+                "subject_key": subject_key,
+            },
+        )
+        return WriteResult(status="contradiction", memory=memory)
+
+    if old is not None:
+        connection.execute(
+            "UPDATE memories SET valid_until = ? WHERE memory_id = ?",
+            (now, old.memory_id),
+        )
+        if _vector_table_exists(connection):
+            connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (old.memory_id,))
+
+    memory = _insert(
+        connection,
+        memory_id=new_id("mem"),
+        subject_key=subject_key,
+        value=value,
+        memory_type=memory_type,
+        source_type=source_type,
+        confidence="inferred",
+        source_span=source_span,
+        source_event_id=None,
+        ingest_item_id=ingest_item_id,
+        injection_allowed=True,
+        supersedes=old.memory_id if old is not None else None,
+        pinned_by_user=False,
+        sensitivity=sensitivity,
+        now=now,
+    )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        session_id=session_id,
+        event_type="memory_superseded" if old is not None else "memory_written",
+        payload={
+            "memory_id": memory.memory_id,
+            "subject_key": subject_key,
+            **({"supersedes": old.memory_id} if old is not None else {}),
+        },
+    )
+    job_id = jobs.enqueue_in_transaction(
+        connection,
+        kind="embed",
+        payload={"memory_id": memory.memory_id},
+    )
+    return WriteResult(
+        status="superseded" if old is not None else "written",
+        memory=memory,
+        embed_job_id=job_id,
     )
 
 
@@ -486,6 +635,12 @@ def delete(
             "VALUES (?, ?, ?)",
             (subject_key, source_span_hash(source_span), utc_now()),
         )
+        if row["ingest_item_id"] is not None:
+            connection.execute(
+                "UPDATE ingest_items SET tombstoned_at = COALESCE(tombstoned_at, ?) "
+                "WHERE item_id = ?",
+                (utc_now(), row["ingest_item_id"]),
+            )
         # The update trigger inserted the blank new content row; remove that
         # row explicitly so no FTS entry remains for a tombstoned memory.
         connection.execute(

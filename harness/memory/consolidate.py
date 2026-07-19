@@ -57,7 +57,9 @@ async def run(
     large_diff_fraction: float,
     trace_id: str,
 ) -> core.CoreMemory:
-    current_memories = memories.list_current(database)
+    # External memories have no automatic path to core. Promotion is a human
+    # review resolution owned by Phase 7, never consolidation input.
+    current_memories = memories.list_core_eligible(database)
     pinned = [memory.value for memory in current_memories if memory.pinned_by_user]
     facts = (
         "\n".join(f"- [{memory.subject_key}] {memory.value}" for memory in current_memories)

@@ -1,5 +1,19 @@
 # Progress
 
+## M28 — Receipt-bound ingestion pipeline and deterministic containment (2026-07-19)
+
+Implemented the bounded receipt→dedup→schema-constrained extraction→contained
+write pipeline and wired it only to successful, uniquely matching completed task
+actions. Contract 13 commits each item, its external memories/review rows, embed
+jobs, and `ingest_extracted` event atomically; three injected crash seams roll
+back whole and retry cleanly. Human contradictions persist as non-injectable
+external rows with review records, core candidates park and external rows are
+excluded from consolidation, raw secret items are pattern-only rejected and
+deduplicated, per-run item/memory caps bind, authority strings remain inert
+facts, and deletion tombstones the upstream item to block resurrection. Eleven
+M28 adversarial/integration tests pass with the complete 388-test offline suite;
+two live tests are deselected and Ruff lint/format are clean.
+
 ## M27 — Ingestion sources, items, and enforced provenance (2026-07-19)
 
 Added dormant `[ingest]` configuration, migration 0006, the audited

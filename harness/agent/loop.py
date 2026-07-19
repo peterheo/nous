@@ -17,7 +17,7 @@ from harness.agent.schema import (
     SchemaValueError,
     validate_decision_document,
 )
-from harness.config import ContextSettings, MemorySettings
+from harness.config import ContextSettings, IngestSettings, MemorySettings
 from harness.context.assemble import ContextItem
 from harness.ids import new_id
 from harness.llm.client import LLMProvider, StructuredOutputError
@@ -137,6 +137,8 @@ async def _execute_action(
     action: tasks.Action,
     *,
     trace_id: str,
+    llm: LLMProvider | None = None,
+    ingest_settings: IngestSettings | None = None,
 ) -> None:
     task = tasks.get(database, action.task_id)
     if action.tool_id == "write_file":
@@ -208,7 +210,7 @@ async def _execute_action(
                 output={"reconciliation": reconciliation["evidence"]},
                 error="effect_not_observed",
             )
-    tasks.complete_action(
+    completed_action = tasks.complete_action(
         database,
         action.action_id,
         receipt=_receipt(result),
@@ -216,6 +218,26 @@ async def _execute_action(
         trace_id=trace_id,
         side_effect=(spec is not None and spec.side_effect_level != "none"),
     )
+    if result.ok and llm is not None and ingest_settings is not None and ingest_settings.enabled:
+        from harness.ingest import pipeline as ingest_pipeline
+
+        if ingest_pipeline.is_source_action(database, completed_action):
+            try:
+                await ingest_pipeline.run_for_action(
+                    database,
+                    llm,
+                    action_id=completed_action.action_id,
+                    settings=ingest_settings,
+                    trace_id=trace_id,
+                )
+            except Exception:
+                tasks.record_event(
+                    database,
+                    action.task_id,
+                    trace_id=trace_id,
+                    event_type="ingest_failed",
+                    payload={"action_id": action.action_id, "reason": "pipeline_error"},
+                )
     actions = [value for value in tasks.list_actions(database, action.task_id) if value.receipt]
     if len(actions) >= 2 and actions[-1].receipt == actions[-2].receipt:
         repeat = 2
@@ -282,6 +304,7 @@ async def _call_tool(
     context_settings: ContextSettings,
     retrieved_memories: list[ContextItem] | None = None,
     prior_tasks: list[dict[str, object]] | None = None,
+    ingest_settings: IngestSettings | None = None,
 ) -> None:
     tool_id = decision["tool_id"]
     if tool_id not in step.tools:
@@ -434,7 +457,14 @@ async def _call_tool(
         # prior attempt must be retried under a new attempt key.
         return
     if not action.requires_confirmation:
-        await _execute_action(database, gateway, action, trace_id=trace_id)
+        await _execute_action(
+            database,
+            gateway,
+            action,
+            trace_id=trace_id,
+            llm=llm,
+            ingest_settings=ingest_settings,
+        )
         current = tasks.get(database, task.task_id)
         if (
             spec.side_effect_level == "none"
@@ -461,6 +491,7 @@ async def run_iteration(
     context_settings: ContextSettings,
     memory_settings: MemorySettings | None = None,
     embedding_query_prefix: str = "",
+    ingest_settings: IngestSettings | None = None,
     trace_id: str | None = None,
 ) -> None:
     trace_id = trace_id or new_id("trace")
@@ -506,7 +537,14 @@ async def run_iteration(
             )
             return
         if action.requires_confirmation and action.confirmed_at and task.status == "running":
-            await _execute_action(database, gateway, action, trace_id=trace_id)
+            await _execute_action(
+                database,
+                gateway,
+                action,
+                trace_id=trace_id,
+                llm=llm,
+                ingest_settings=ingest_settings,
+            )
         return
 
     prior_tasks = tasks.prior_session_context(database, task_id)
@@ -689,6 +727,7 @@ async def run_iteration(
             context_settings=context_settings,
             retrieved_memories=retrieved_memories,
             prior_tasks=prior_tasks,
+            ingest_settings=ingest_settings,
         )
     elif kind == "complete_step":
         if step is None or (decision.get("step_id") and decision["step_id"] != step.step_id):
@@ -862,6 +901,7 @@ async def run_and_reschedule(
     context_settings: ContextSettings,
     memory_settings: MemorySettings | None = None,
     embedding_query_prefix: str = "",
+    ingest_settings: IngestSettings | None = None,
     trace_id: str,
 ) -> None:
     await run_iteration(
@@ -873,6 +913,7 @@ async def run_and_reschedule(
         context_settings=context_settings,
         memory_settings=memory_settings,
         embedding_query_prefix=embedding_query_prefix,
+        ingest_settings=ingest_settings,
         trace_id=trace_id,
     )
     task = tasks.get(database, task_id)
