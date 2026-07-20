@@ -1,5 +1,14 @@
 # OPERATIONS_DURABILITY — DB Migration, Backups, Model Upgrades (DRAFT)
 
+**Execution status (2026-07-20):** Workstream A completed 2026-07-18
+(database migrated to peter-sys and merged). Workstream B is tooled —
+implementation and rationale in `deploy/backup/` and
+`build_history/operations/DURABILITY_WORKSTREAM_B.md` — and completes
+when the operator finishes the key ceremony, enables the timer, and
+the first restore drill passes. Repo-push discipline (41 backlogged
+commits found and pushed 2026-07-20) is recorded there as part of the
+durability posture. Workstream C remains unstarted.
+
 **STATUS: DRAFT.** This is an operations plan, not a spec: it proposes no
 stop-line or contract changes and needs no M17-pattern ceremony. It still
 touches the database that holds all durable state, so each workstream
