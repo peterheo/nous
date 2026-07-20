@@ -49,6 +49,13 @@ _OBSERVATION_GUIDANCE = (
     "latest.output.iso8601 or latest.output.result. Tool return fields are never direct children "
     "of latest."
 )
+_INFORMATION_SUFFICIENCY_GUIDANCE = (
+    "\nInformation sufficiency rule: A successful lookup or search receipt proves tool execution, "
+    "not that its output contains every fact needed for the answer. Search-result snippets may be "
+    "insufficient, stale, or contradictory. For current-information goals, include appropriate "
+    "follow-up search or content-fetch tools in the lookup step or in a fallback step. Do not use "
+    "latest.ok as proof that the returned content itself is adequate."
+)
 _RECEIPT_FIELDS = frozenset({"error", "ok", "output", "tool_id", "truncated"})
 
 
@@ -206,6 +213,7 @@ async def produce(
                 + " Use an empty tools array for steps that need no tool. Never invent a tool ID."
                 + _SIDE_EFFECT_GUIDANCE
                 + _OBSERVATION_GUIDANCE
+                + _INFORMATION_SUFFICIENCY_GUIDANCE
                 + (
                     f"\nThe previous plan was rejected by {last_rule}: "
                     f"{tasks.canonical_json(last_detail)}. Return a corrected plan."

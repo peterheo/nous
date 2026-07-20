@@ -133,7 +133,7 @@ async def test_all_results_dirty_still_fails_secret_detected(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_secret_outside_results_still_fails_the_whole_tool(tmp_path):
+async def test_secret_outside_results_is_redacted_in_place(tmp_path):
     body = {
         "provider_note": f"debug token {SECRET}",
         "results": [{"title": "Clean", "url": "https://example.com/list"}],
@@ -141,6 +141,6 @@ async def test_secret_outside_results_still_fails_the_whole_tool(tmp_path):
     database, registry, gateway = _gateway(tmp_path, body)
     result = await _run_search(database, registry, gateway)
 
-    assert result.ok is False
-    assert result.error == "secret_detected"
-    assert result.output["redacted"] is True
+    assert result.ok is True
+    assert result.error is None
+    assert result.output["body"]["provider_note"] == "debug token [REDACTED]"

@@ -81,6 +81,110 @@ async def test_premature_finish_after_satisfied_tool_step_repairs_to_complete_st
     assert "active_step_satisfied_requires_complete_step" in repair_prompt
 
 
+@pytest.mark.asyncio
+async def test_completed_but_insufficient_lookup_repairs_to_revised_plan(runtime):
+    database, workspace, registry, gateway = runtime
+    (workspace / "weather-search.txt").write_text(
+        "Falls Church weather result links; no current temperature.", encoding="utf-8"
+    )
+    (workspace / "weather-details.txt").write_text(
+        "Falls Church: 82 F, partly cloudy.", encoding="utf-8"
+    )
+    fake = FakeLLM()
+    fake.add_structured_sequence(
+        PLAN_SCHEMA_NAME,
+        [
+            {
+                "steps": [
+                    {
+                        "description": "Look up today's Falls Church weather",
+                        "tools": ["read_file"],
+                        "completion_criteria": [
+                            {
+                                "text": "The lookup succeeded",
+                                "verification": "observational",
+                                "evidence": "latest.ok",
+                            }
+                        ],
+                    }
+                ]
+            },
+            {
+                "steps": [
+                    {
+                        "description": "Read a source with current weather details",
+                        "tools": ["read_file"],
+                        "completion_criteria": [
+                            {
+                                "text": "Detailed weather source read successfully",
+                                "verification": "observational",
+                                "evidence": "latest.ok",
+                            }
+                        ],
+                    }
+                ]
+            },
+        ],
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {
+                "decision": "call_tool",
+                "tool_id": "read_file",
+                "arguments": {"path": "weather-search.txt"},
+            },
+            {"decision": "complete_step"},
+            {
+                "decision": "fail",
+                "message": "The search output lacks the current temperature.",
+            },
+            {"decision": "revise_plan"},
+            {
+                "decision": "call_tool",
+                "tool_id": "read_file",
+                "arguments": {"path": "weather-details.txt"},
+            },
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "Falls Church is 82 F and partly cloudy."},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="What's the weather today in Falls Church?",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_weather_repair",
+        enqueue=False,
+    )
+
+    for _ in range(7):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_weather_repair",
+        )
+
+    completed = tasks.get(database, task.task_id)
+    assert completed.status == "completed"
+    assert completed.result == "Falls Church is 82 F and partly cloudy."
+    assert completed.spent["revisions"] == 1
+    assert [action.arguments["path"] for action in tasks.list_actions(database, task.task_id)] == [
+        "weather-search.txt",
+        "weather-details.txt",
+    ]
+    plan_calls = [messages for name, messages in fake.structured_calls if name == PLAN_SCHEMA_NAME]
+    assert "Search-result snippets may be insufficient" in plan_calls[0][-1]["content"]
+    decision_calls = [
+        messages for name, messages in fake.structured_calls if name == DECISION_SCHEMA_NAME
+    ]
+    assert "semantically sufficient" in decision_calls[1][-1]["content"]
+    assert "all_steps_complete_requires_finish_or_revise" in decision_calls[3][-1]["content"]
+
+
 def test_latest_observation_is_scoped_to_its_plan_step(runtime):
     database, _workspace, _registry, _gateway = runtime
     task = tasks.create(

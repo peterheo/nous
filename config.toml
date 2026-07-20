@@ -65,6 +65,7 @@ write_file_max_bytes = 262144
 
 [egress]
 enabled = true
+max_observation_redactions = 10
 allowed_hosts = [
   "nous-search.nous-provider.workers.dev",
   "peter-sys.tail8078de.ts.net",

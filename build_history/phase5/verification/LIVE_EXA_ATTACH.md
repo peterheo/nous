@@ -4,9 +4,8 @@
   live database, the live generation model, and the real `api.exa.ai`
   endpoint
 - **Verdict:** complete — attach, credential containment, and confirmed
-  live calls of both tools green; one document-content limitation surfaced
-  live and is recorded below with its amendment decision left to the
-  operator
+  live calls of both tools green; the document-content limitation surfaced
+  here was superseded by the ratified and live-verified token-redaction repair
 - **Server:** `mcpsrv_ca1f5842`, stdio, `/usr/local/bin/python3.12
   /app/servers/exa_bridge.py --base https://api.exa.ai`,
   `credential_ref: exa-api-key`
@@ -22,7 +21,7 @@
 | Confirmed `tools/call` inside a task | Task `task_4b96ea28`: `mcp.exa.search` parked `requires_confirmation: true`, executed after CLI confirmation against the real API, `completed` with real results. Task `task_f7a52c65`: `mcp.exa.get_contents` of example.com, confirmed, `completed` |
 | Real result | Search returned real result sets for "sqlite WAL checkpoint starvation" (top hit sqlite.org/wal.html); get_contents reported "# Example Domain" |
 
-## Limitation surfaced live — long-document fetches vs. the entropy detector
+## Resolved limitation — long-document fetches vs. the entropy detector
 
 `get_contents` of `https://sqlite.org/wal.html` — an ordinary public
 documentation page — failed `secret_detected: high_entropy` twice
@@ -33,12 +32,13 @@ task was cancelled and the ceremony element completed against a clean
 page. Consequence: `mcp.exa.get_contents` and `mcp.firecrawl.scrape` will
 fail closed on any page containing one dense token (minified script
 fragments, long URLs, hashes in text). Fail-closed is the specified
-posture — no secret can flow — but the utility gap is real. The candidate
-amendment (NOT enacted; hard-rule territory, operator decision):
-token-level redaction for document observations — replace the matched
-span with `[REDACTED]` and continue, the same in-place treatment already
-applied to credential echoes. Until decided, the limitation stands
-recorded.
+posture — no secret can flow — but the utility gap was real. The candidate
+amendment was subsequently ratified and implemented: tool observations replace
+matched spans with `[REDACTED]`, re-scan, and fail whole above the configured
+density cutoff or if any match remains. Live task `task_a40e91f6` fetched this
+same WAL page successfully with one `high_entropy` replacement and reported
+real content; `task_81f0a8ea` supplied the zero-redaction clean control. Full
+evidence is in `LIVE_TOOL_TOKEN_REDACTION.md`.
 
 ## Trial clock
 

@@ -631,11 +631,16 @@ async def run_iteration(
         "that should be shown to the user. Directly answer the original goal and include every "
         "requested deliverable, such as the actual advice, draft, explanation, or facts. Do not "
         "describe the plan or say what you provided, prepared, or completed. The decision wrapper "
-        "is internal and is never user-facing. Do not return complete_step or call another tool."
+        "is internal and is never user-facing. If the observations are insufficient, stale, or "
+        "contradictory, return revise_plan instead of fail. Do not return complete_step or call "
+        "another tool."
         if all_steps_complete
         else (
-            "The active step's completion criteria are already satisfied by durable evidence. "
-            "Return complete_step now. Do not return finish and do not call or repeat a tool."
+            "The active step's completion criteria are mechanically satisfied by durable evidence. "
+            "Check whether the observation is semantically sufficient for the user's actual goal. "
+            "If it is sufficient, return complete_step. If it is missing requested facts, stale, "
+            "or contradictory, call an allowed tool with better arguments or return revise_plan. "
+            "Do not return finish or repeat an identical tool call."
             if active_step_ready
             else "Choose exactly one next decision for the active plan step."
         )
@@ -679,7 +684,9 @@ async def run_iteration(
             candidate = validate_decision_document(raw)
             if all_steps_complete and candidate["decision"] == "complete_step":
                 raise SchemaValueError("all_steps_complete_requires_finish")
-            if active_step_ready and candidate["decision"] in {"call_tool", "finish"}:
+            if all_steps_complete and candidate["decision"] not in {"finish", "revise_plan"}:
+                raise SchemaValueError("all_steps_complete_requires_finish_or_revise")
+            if active_step_ready and candidate["decision"] == "finish":
                 raise SchemaValueError("active_step_satisfied_requires_complete_step")
             decision = candidate
             break

@@ -1,5 +1,36 @@
 # Progress
 
+## Post-Phase 4 — Tool-observation token redaction implemented and live-verified (2026-07-19)
+
+Implemented the ratified uniform tool-observation redaction amendment: explicit
+matches, entropy tokens, and credential-like URL path segments are replaced
+with `[REDACTED]`; JSON-encoded string spans get the same treatment; a re-scan,
+invalid replacement, or more than the configured default of 10 replacements
+still fails whole. `tool_tokens_redacted` stores only tool ID, count, and
+pattern names, while inputs and memory writes retain reject semantics. The
+previously failing SQLite WAL page completed live through Exa as
+`task_a40e91f6` with one `high_entropy` replacement and real content;
+`task_81f0a8ea` was the zero-redaction clean control. Original weather replay
+`task_bc0643c5` then completed in five decisions/one search with concrete Falls
+Church conditions. The full offline suite passes 416 tests with two live tests
+deselected; Ruff lint/format are clean, and the repaired container is deployed.
+
+## Post-Phase 4 — Current-information sufficiency repair (2026-07-19)
+
+Fixed live weather failure `task_53231272`, where a successful search receipt
+contained only generic/stale-looking snippets, the plan treated `latest.ok` as
+proof that the requested weather facts were present, and Nous marked every step
+complete before terminating with `fail`. Planning now distinguishes transport
+success from information sufficiency and requests follow-up search/content
+tools for current-information fallbacks; the decision loop permits a better
+non-identical lookup or plan revision when mechanically valid evidence is
+semantically inadequate; and an all-complete plan may only finish or revise,
+never fail contradictorily. The regression proves the complete inadequate
+lookup → rejected failure → revised source → concrete answer path, and all 47
+M9/M12 agent tests pass. The full offline suite passed 409 tests with two live
+tests deselected at that repair point, and live replay `task_bc0643c5` now
+completes the original question. Final combined verification is recorded above.
+
 ## Phase 5 live — Exa attached; trial clock running (2026-07-19)
 
 Attached the Exa bridge after the operator materialized `exa-api-key` into

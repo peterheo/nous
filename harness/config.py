@@ -100,6 +100,7 @@ class AgentSettings(_Config):
 class EgressSettings(_Config):
     enabled: bool = False
     allowed_hosts: tuple[str, ...] = ()
+    max_observation_redactions: int = Field(default=10, ge=0)
 
 
 class ProviderSettings(_Config):

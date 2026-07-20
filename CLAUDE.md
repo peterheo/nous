@@ -22,8 +22,8 @@ remains the superseded draft;
 `DESIGN_OBSERVATION_TOKEN_REDACTION.md` was ratified 2026-07-19
 (DECISIONS.md entry naming its §4 amendments; §8 questions answered as
 proposed): tool observations get in-place token redaction with a re-scan
-backstop and a >10-redaction density cutoff. Implementation is pending,
-tests first; live re-verification against sqlite.org/wal.html closes it.
+backstop and a >10-redaction density cutoff. Implementation and the required
+live sqlite.org/wal.html re-verification completed 2026-07-19.
 
 ## Authority order
 1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.

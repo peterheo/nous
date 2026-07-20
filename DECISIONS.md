@@ -24,6 +24,14 @@ live re-verification against the recorded failing page
 (sqlite.org/wal.html) required before the limitation rows in
 `LIVE_EXA_ATTACH.md` can be marked superseded.
 
+**Implementation closure, 2026-07-19:** complete. The gateway now performs
+bounded in-place replacement plus re-scan exactly at the tool-observation
+boundary, with JSON string-span handling for escaped newlines and the ratified
+default density cutoff of 10. Live task `task_a40e91f6` fetched the previously
+failing WAL page with one `high_entropy` replacement and returned real content;
+clean control `task_81f0a8ea` emitted no redaction event. Evidence is in
+`build_history/phase5/verification/LIVE_TOOL_TOKEN_REDACTION.md`.
+
 ## Exa attached live; keep/drop trial clock started (2026-07-19)
 
 The operator placed `exa-api-key` in the root-only file store (the harness

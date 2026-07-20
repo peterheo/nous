@@ -348,6 +348,7 @@ def create_app(
         settings.workspace.root,
         egress_settings=settings.egress,
         credential_settings=settings.credentials,
+        max_observation_redactions=settings.egress.max_observation_redactions,
     )
     mcp_manager = mcp_manager or MCPManager(
         settings.mcp,

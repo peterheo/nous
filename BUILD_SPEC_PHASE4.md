@@ -189,6 +189,7 @@ All values below are the defaults the code MUST ship with.
 [egress]
 enabled = false            # master switch; false denies ALL external calls
 allowed_hosts = []         # exact hostnames; no wildcards, no CIDR
+max_observation_redactions = 10  # fail whole above this many in-place replacements
 
 [providers]
 search_host = ""           # exact web_search provider; must be allowlisted

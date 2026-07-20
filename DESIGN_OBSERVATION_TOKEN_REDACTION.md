@@ -1,13 +1,13 @@
 # Design: Token-Level Redaction for Tool Observations
 
-**Status: ratified 2026-07-19** by the `DECISIONS.md` entry naming the two
+**Status: ratified and implemented 2026-07-19** by the `DECISIONS.md` entry naming the two
 §4 amendments (the M17 pattern), with the §8 questions answered as
 proposed: uniform scope, >10-redaction density cutoff as a config default,
 no disclosure-text change. `BUILD_SPEC_PHASE4.md` §6.5 and the `CLAUDE.md`
 hard rule now carry the amended text; this document remains rationale.
-Implementation is pending (tests first); the limitation recorded in
-`build_history/phase5/verification/LIVE_EXA_ATTACH.md` stands until the
-live re-verification against sqlite.org/wal.html passes.
+Implementation and the required live re-verification against
+sqlite.org/wal.html are complete; evidence is in
+`build_history/phase5/verification/LIVE_TOOL_TOKEN_REDACTION.md`.
 
 ## 1. Problem
 

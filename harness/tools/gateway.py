@@ -147,6 +147,74 @@ def _drop_redacted_results(output: Any) -> tuple[Any, int, list[str]]:
     return filtered, len(patterns), patterns
 
 
+def _redact_observation(value: Any) -> tuple[Any, int, list[str]]:
+    if isinstance(value, str):
+        result = secrets.redact(value)
+        return result.value, result.count, list(result.patterns)
+    if isinstance(value, list):
+        output: list[Any] = []
+        count = 0
+        patterns: list[str] = []
+        for item in value:
+            clean, item_count, item_patterns = _redact_observation(item)
+            output.append(clean)
+            count += item_count
+            patterns.extend(item_patterns)
+        return output, count, patterns
+    if isinstance(value, dict):
+        output: dict[Any, Any] = {}
+        count = 0
+        patterns: list[str] = []
+        for key, item in value.items():
+            clean_key, key_count, key_patterns = _redact_observation(key)
+            clean_item, item_count, item_patterns = _redact_observation(item)
+            output[clean_key] = clean_item
+            count += key_count + item_count
+            patterns.extend(key_patterns)
+            patterns.extend(item_patterns)
+        return output, count, patterns
+    return value, 0, []
+
+
+def _json_string_spans(value: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    escaped = False
+    for index, character in enumerate(value):
+        if start is None:
+            if character == '"':
+                start = index + 1
+            continue
+        if escaped:
+            escaped = False
+        elif character == "\\":
+            escaped = True
+        elif character == '"':
+            spans.append((start, index))
+            start = None
+    return spans
+
+
+def _redact_serialized_strings(value: str) -> tuple[str, int, list[str]]:
+    redacted = value
+    count = 0
+    patterns: list[str] = []
+    for start, end in reversed(_json_string_spans(value)):
+        result = secrets.redact(value[start:end])
+        if result.count:
+            redacted = f"{redacted[:start]}{result.value}{redacted[end:]}"
+            count += result.count
+            patterns.extend(result.patterns)
+    return redacted, count, patterns
+
+
+def _serialized_secret(value: str) -> secrets.SecretMatch | None:
+    for start, end in _json_string_spans(value):
+        if match := secrets.check(value[start:end]):
+            return match
+    return None
+
+
 class ToolGateway:
     def __init__(
         self,
@@ -159,6 +227,7 @@ class ToolGateway:
         egress_settings: EgressSettings | None = None,
         credential_settings: CredentialSettings | None = None,
         mcp_manager: Any = None,
+        max_observation_redactions: int = 10,
     ) -> None:
         self.database = database
         self.registry = registry
@@ -178,6 +247,7 @@ class ToolGateway:
             else None
         )
         self.mcp_manager = mcp_manager
+        self.max_observation_redactions = max_observation_redactions
 
     def prepare(
         self, tool_id: str, arguments: object, *, allowed_tools: set[str]
@@ -346,11 +416,54 @@ class ToolGateway:
             and output["status_code"] >= 300
         )
         secret_failed = isinstance(output, dict) and output.get("redacted") is True
-        serialized = json.dumps(output, ensure_ascii=False, default=str)
-        match = secrets.check(serialized)
-        if match is not None:
-            output = {"redacted": True, "secret_pattern": match.pattern}
-            secret_failed = True
+        if not secret_failed:
+            redacted_output, redaction_count, redaction_patterns = _redact_observation(output)
+            serialized = json.dumps(redacted_output, ensure_ascii=False, default=str)
+            serialized, serialized_count, serialized_patterns = _redact_serialized_strings(
+                serialized
+            )
+            serialized_invalid = False
+            if serialized_count:
+                redaction_count += serialized_count
+                redaction_patterns.extend(serialized_patterns)
+                try:
+                    redacted_output = json.loads(serialized)
+                except json.JSONDecodeError:
+                    serialized_invalid = True
+                else:
+                    serialized = json.dumps(redacted_output, ensure_ascii=False, default=str)
+            remaining = (
+                secrets.SecretMatch(redaction_patterns[0])
+                if serialized_invalid
+                else _serialized_secret(serialized)
+            )
+            if redaction_count:
+                self._event(
+                    trace_id=trace_id,
+                    session_id=session_id,
+                    event_type="tool_tokens_redacted",
+                    payload={
+                        "tool_id": tool_id,
+                        "count": redaction_count,
+                        "patterns": sorted(set(redaction_patterns)),
+                    },
+                )
+            if redaction_count > self.max_observation_redactions or remaining is not None:
+                pattern = (
+                    remaining.pattern
+                    if remaining is not None
+                    else redaction_patterns[0]
+                    if redaction_patterns
+                    else "unknown"
+                )
+                output = {"redacted": True, "secret_pattern": pattern}
+                if isinstance(redacted_output, dict) and isinstance(
+                    redacted_output.get("status_code"), int
+                ):
+                    output["status_code"] = redacted_output["status_code"]
+                secret_failed = True
+            else:
+                output = redacted_output
         output, truncated = _cap_output(output, spec.output_limit_bytes)
         failure_reason = (
             "mcp_tool_error"
@@ -524,13 +637,6 @@ class ToolGateway:
                     "patterns": sorted(set(patterns)),
                 },
             )
-        match = secrets.check(serialized)
-        if match is not None:
-            output = {
-                "redacted": True,
-                "secret_pattern": match.pattern,
-                "status_code": response.status_code,
-            }
         return output
 
     async def verify_action(

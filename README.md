@@ -139,6 +139,7 @@ External access ships disabled. To opt in, set exact HTTPS hostnames and restart
 ```toml
 [egress]
 enabled = true
+max_observation_redactions = 10
 allowed_hosts = ["nous-search.example.workers.dev", "reminders.example.com"]
 
 [providers]
@@ -162,8 +163,9 @@ Nous. Its tests, secret setup, deployment, and health-check commands are in
 [`deploy/cloudflare-search-worker/README.md`](deploy/cloudflare-search-worker/README.md). Vikunja and
 the reminder adapter remain tailnet-only through Tailscale Serve; they do not require Cloudflare
 Tunnel. Search result URLs are normalized to public HTTP(S) origins and paths with query strings and
-fragments removed. A provider response that triggers secret redaction is failed with
-`secret_detected`, so redacted content cannot be treated as evidence.
+fragments removed. Tool observations replace matched secret spans with `[REDACTED]`, emit only the
+count and pattern names, and are scanned again; a remaining match or more than
+`max_observation_redactions` replacements fails with `secret_detected`.
 
 `web_search` and `create_reminder` read credentials only at execution time from the macOS Keychain.
 Create the items under `<credentials.keychain_service_prefix>/<tool_id>` (the default prefix is

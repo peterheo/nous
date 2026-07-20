@@ -14,6 +14,13 @@ class SecretMatch:
     pattern: str
 
 
+@dataclass(frozen=True, slots=True)
+class Redaction:
+    value: str
+    count: int
+    patterns: tuple[str, ...]
+
+
 _PATTERNS = (
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     (
@@ -113,6 +120,46 @@ def _public_url_has_high_entropy_path_segment(token: str) -> bool:
     except ValueError:
         return False
     return any(_segment_is_credential_like(segment) for segment in path.split("/"))
+
+
+def _url_path_redaction_spans(token: str, *, offset: int) -> list[tuple[int, int]]:
+    stripped = "'\"[]{}(),"
+    normalized = token.strip(stripped)
+    leading = len(token) - len(token.lstrip(stripped))
+    try:
+        path = urlsplit(normalized).path
+    except ValueError:
+        return []
+    path_start = normalized.find(path)
+    if path_start < 0:
+        return []
+    spans: list[tuple[int, int]] = []
+    for match in re.finditer(r"[^/]+", path):
+        if _segment_is_credential_like(match.group()):
+            start = offset + leading + path_start + match.start()
+            spans.append((start, start + len(match.group())))
+    return spans
+
+
+def redact(value: str) -> Redaction:
+    """Replace detector-matched spans without changing ``check`` semantics."""
+    redacted = value
+    patterns: list[str] = []
+    for name, pattern in _PATTERNS:
+        redacted, count = pattern.subn("[REDACTED]", redacted)
+        patterns.extend([name] * count)
+
+    entropy_spans: list[tuple[int, int]] = []
+    for match in _TOKEN.finditer(redacted):
+        token = match.group()
+        if _queryless_public_url(token):
+            entropy_spans.extend(_url_path_redaction_spans(token, offset=match.start()))
+        elif _entropy(token) > 4.5:
+            entropy_spans.append(match.span())
+    for start, end in reversed(entropy_spans):
+        redacted = f"{redacted[:start]}[REDACTED]{redacted[end:]}"
+    patterns.extend(["high_entropy"] * len(entropy_spans))
+    return Redaction(redacted, len(patterns), tuple(patterns))
 
 
 def check(value: str) -> SecretMatch | None:
