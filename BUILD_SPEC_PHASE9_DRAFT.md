@@ -1,0 +1,288 @@
+# BUILD_SPEC_PHASE9_DRAFT — Earned Autonomy: Standing Grants (v0, DRAFT)
+
+**STATUS: DRAFT — NO AUTHORITY.** Written 2026-07-19 as forward planning
+at the operator's request. Nothing here may be built or cited until
+entry-time ratification (a `DECISIONS.md` entry, `CLAUDE.md`
+amendments, renaming to `BUILD_SPEC_PHASE9.md`). All thresholds are
+placeholders the ratification MUST confirm. This is the highest-stakes
+document in the draft series: it is the phase where the human leaves
+selected action loops. It amends **exactly two stop lines** (§0.2) and
+not one word more.
+
+Revised 2026-07-20 for local-model discipline (§0.3): this phase adds
+zero resident-model calls — noted explicitly so the constraint is a
+recorded property, not an accident.
+
+Scope: converting confirmation from a binary interactive gate into a
+graduated, evidence-accumulated, operator-granted, budget-bounded,
+instantly-forfeitable standing authority — per (tool, argument-shape)
+grant, never wholesale.
+
+---
+
+## 0. Entry Gate, Provenance, and Ground Rules
+
+**Entry gate (MUST).** Implementation (M35) MUST NOT begin until:
+
+1. Entire prior suite and all posture reports green; full `RISKS.md`
+   review at this gate recorded.
+2. The v6 §9.3 calendar-time gate is satisfied with margin:
+   ≥ 30 clean unattended scheduled fires (placeholder), zero incident
+   rows attributed to scheduled origination.
+3. A corrections baseline exists: the durable history demonstrates
+   ≥ 50 confirmed external executions (placeholder) across ≥ 2 distinct
+   tools, with the operator's observed correction rate recorded in the
+   evidence memo (if corrections were never tracked, M35 builds the
+   tracking and the gate for M36 re-arms on 14 more days of data).
+4. The M34 governance record is complete and the operator has
+   re-ratified this document against the memo — including explicit
+   re-affirmation of §0.2, since this phase spends the architecture's
+   central safety property.
+
+**Provenance.** Owner-authority adoption. The Part II ledger is
+untouched (§7). The declined alternative, recorded now: keeping
+confirmation binary forever. It is safe, already built, and caps the
+assistant at "secretary who must interrupt you"; the operator declines
+it knowingly or this phase does not happen.
+
+**Ground rules.** No new dependency. Dormant landing:
+`[grants].enabled = false`, zero shipped grant rows; with the switch
+off, gateway behavior is byte-identical to Phase 6.
+
+### 0.1 What survives unchanged (MUST)
+
+- Model proposes, infrastructure decides. The model's dispatch path is
+  identical whether or not a grant exists; it MUST NOT be able to
+  observe, query, or be told grant or ledger state (§6.5).
+- Confirmation binding semantics for everything not covered by a live
+  grant; disclosure rows before network I/O; receipts, audit events,
+  secrets scanning, caps — all unchanged on every path including the
+  standing path.
+- Every attach/ratification surface of Phases 4–7; MCP drift semantics
+  (extended, not weakened, by §6.6).
+- Payment, financial, account-creation prohibitions — no grant can
+  exist for them because the tools cannot exist (unamended).
+
+### 0.2 Stop-line amendments (exhaustive)
+
+- `BUILD_SPEC_PHASE4.md` §6.5 (`confirmation_policy: "always"` on
+  external mutations) — AMENDED: the operator management surface MAY
+  attach a **standing grant** to a (tool, argument-shape) pair, under
+  which a matching dispatch executes without interactive confirmation,
+  within the grant's budgets. Everything outside a live grant's exact
+  match keeps `"always"`. Grants are created only by the operator, only
+  after the §6.3 eligibility evidence exists, and never automatically.
+- `BUILD_SPEC_PHASE6.md` (v1 read-and-report; anything
+  confirmation-gated parks for a human) — AMENDED: a scheduled task MAY
+  execute an action covered by a live standing grant unattended, within
+  budgets; anything not covered still parks. This is the operational
+  point of the phase and the amendment the v6 §9.3 gate was written
+  for.
+
+Every other stop line in every prior spec remains in force, including
+Phase 5 §9 in full (a grant never relaxes discovery, policy, or server
+rules) and Phase 7's zero-amendment rule.
+
+### 0.3 Local-model discipline (MUST)
+
+This phase adds **zero resident-model calls**. Trust arithmetic, shape
+matching, budgets, and forfeiture are pure infrastructure —
+deliberately, because autonomy earned by evidence must not depend on
+model judgment anywhere in its loop. The founding constraint (local
+llama.cpp on consumer hardware) is untouched, and no milestone may
+introduce a model call to satisfy an acceptance criterion.
+
+---
+
+## 1. What Is Being Built
+
+1. **Corrections capture** — undo/edit/explicit-flag signals become
+   durable, attributable evidence rows.
+2. **Trust ledger** — per (tool, argument-shape): clean-execution
+   counts, correction counts, calendar span; computed from receipts and
+   corrections, never self-reported.
+3. **Standing grants** — operator-created, exhaustively-shaped,
+   budget-bounded, audited; a gateway fast-path that honors them.
+4. **Forfeiture** — any correction, revocation, drift, or anomaly
+   suspends the grant atomically and resets its evidence.
+
+---
+
+## 2. Pinned Stack
+
+No new dependency. Grant shapes are constrained JSON evaluated by the
+existing validator machinery; no expression language, no pattern
+matching beyond exact values and closed numeric/enum ranges.
+
+## 3. Repository Layout (additions only)
+
+```text
+harness/
+  grants/
+    ledger.py       # evidence computation from receipts + corrections
+    shapes.py       # argument-shape definition + exact matching
+  store/
+    grants.py
+    migrations/000N_grants.sql
+  cli/
+    grants.py       # eligibility report, grant/revoke/ack, budgets
+tests/
+  m35/ ... m37/
+```
+
+`harness/tools/gateway.py` gains the standing-path check; the
+management API gains `/grants*` routes with the same
+never-model-reachable properties as `/mcp/servers*`.
+
+## 4. Configuration
+
+```toml
+[grants]
+enabled = false
+eligibility_min_clean = 30        # placeholder
+eligibility_min_days = 14         # placeholder
+eligibility_max_corrections = 0
+default_daily_budget = 5          # per grant, placeholder
+global_daily_standing_cap = 20    # all grants combined, placeholder
+```
+
+## 5. Database Schema (migration 000N)
+
+```sql
+CREATE TABLE corrections (
+  correction_id TEXT PRIMARY KEY,
+  action_id TEXT NOT NULL,          -- receipt/action it corrects
+  kind TEXT NOT NULL CHECK (kind IN ('undo','edit','flag','revoke_context')),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE standing_grants (
+  grant_id TEXT PRIMARY KEY,
+  tool_id TEXT NOT NULL,
+  shape TEXT NOT NULL,              -- constrained-JSON argument shape
+  shape_sha256 TEXT NOT NULL,
+  daily_budget INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('active','suspended','revoked')),
+  evidence_snapshot TEXT NOT NULL,  -- counts+span at grant time
+  granted_at TEXT NOT NULL,
+  suspended_reason TEXT
+);
+```
+
+Events: `correction_recorded`, `grant_eligible` (informational, to the
+operator report only), `grant_created`, `grant_matched`,
+`grant_budget_exhausted`, `grant_suspended`, `grant_revoked`,
+`grant_reinstated`. Payloads: ids, hashes, counts — never argument
+values.
+
+### 5.1 Transaction Contracts (MUST)
+
+- **Grant mutation:** row change + audit event, one transaction (the
+  Phase 5 server-mutation pattern).
+- **Standing execution:** the gateway's grant-match check, budget
+  decrement, and `grant_matched` event commit with the dispatch's
+  existing disclosure transaction; budget exhaustion discovered here
+  parks the action (never drops, never queues).
+- **Forfeiture:** correction row (or drift/anomaly signal), grant
+  `active → suspended`, and event commit atomically; in-flight matched
+  actions are unaffected (already disclosed), subsequent dispatches
+  park.
+
+## 6. Behavioral Contracts
+
+### 6.1 Argument shapes
+A shape binds every parameter of the tool: each is an exact value, a
+closed enum, or a bounded numeric/date range. No wildcards, no regex,
+no omitted parameters (an absent-in-shape parameter present in a
+dispatch is a non-match). Matching is exact and total; any non-match
+takes the confirmation path silently.
+
+### 6.2 Ledger
+Computed, never stored as authority: counts derive from receipts joined
+to corrections at read time; the grant stores only a snapshot for the
+audit trail. Eligibility (≥ `eligibility_min_clean` clean matching
+executions over ≥ `eligibility_min_days`, ≤ `eligibility_max_corrections`)
+unlocks nothing by itself — it makes the pair *visible* in the
+operator's eligibility report.
+
+### 6.3 Granting
+CLI/API only, with the eligibility evidence displayed and stored in
+`evidence_snapshot`. The surface refuses grants for: tools absent from
+the registry; MCP tools whose current snapshot is un-acked; any tool
+whose `data_categories` include outbound third-party communication
+(v1 hard refusal — see §9); shapes failing §6.1.
+
+### 6.4 Budgets
+Per-grant daily budget plus `global_daily_standing_cap`, both enforced
+in the dispatch transaction, both parking on exhaustion with
+`grant_budget_exhausted`. Budget raises are a new grant (old one
+revoked, new evidence snapshot), never an edit.
+
+### 6.5 Model opacity
+No grant, ledger, budget, or eligibility state appears in model
+context, tool descriptions, capability catalogs, or observations. A
+parked action reads identically whether it parked for confirmation or
+budget. Tests assert byte-level absence.
+
+### 6.6 Forfeiture
+Suspends on: any correction attributed to a matched action; operator
+revoke; MCP drift on the underlying tool (extends Phase 5 §6.6 — drift
+already reverts policy, now also suspends grants); server disable or
+removal; three consecutive failures of the tool. Reinstatement is a new
+operator act requiring fresh eligibility over a fresh window.
+
+## 7. Relation to the Phase 4 Part II Ledger
+Untouched; the ledger's own §7.1 protocol still governs its items.
+
+## 8. Milestones and Acceptance Criteria
+
+### M34 — Governance (no code)
+This file re-ratified with the evidence memo; `DECISIONS.md` entry
+recording the declined alternative; `RISKS.md` rows (grant-shape
+drafting error, correction-signal gaps, budget-bounded blast radius,
+model-inference-of-grant-state); `CLAUDE.md` amendments.
+Done when: documents merged, suite green, no source change.
+
+### M35 — Corrections and ledger (evidence only, no behavior change)
+Done when: correction kinds round-trip from CLI and chat surfaces to
+rows attributed to actions; ledger computation matches hand-computed
+fixtures including calendar-span and correction-reset math;
+eligibility report lists exactly the qualifying pairs; gateway behavior
+provably unchanged (golden comparison, switch on and off).
+
+### M36 — Grants, standing path, forfeiture
+Done when: a granted shape executes unattended end-to-end (scheduled
+fixture) with disclosure, receipts, secrets scan, caps intact and
+`grant_matched` in the dispatch transaction; every §6.1 non-match takes
+confirmation; budgets park at the boundary under crash injection
+(exactly-once decrement); every §6.6 trigger suspends atomically;
+refused-grant classes are refused; model-opacity assertions pass.
+
+### M37 — Abuse scenarios and posture
+Done when: adversarial suite passes — injection attempts to widen
+shapes, infer grant state, or burn budgets via retries; drift-suspend
+race with in-flight actions; recovery-time grant checks (a suspension
+during downtime parks queued actions); `PHASE9_GATES.md` reports
+0 ungranted unattended executions, 0 budget overruns, 100% forfeiture
+latency ≤ one dispatch, 0 model-context leaks of grant state.
+
+## 9. Stop Lines — MUST NOT Build
+
+- Automatic graduation: eligibility never creates, widens, reinstates,
+  or extends a grant. Every grant is an operator act.
+- Trust transfer: no evidence aggregation across tools, shapes,
+  servers, or time-windows beyond the pair's own history.
+- Model-visible trust state, or any model influence on ledger inputs
+  other than performing actions (self-reported success never counts).
+- Grants over outbound third-party communication (email send,
+  messaging) in this phase — a future phase may propose it against its
+  own evidence; this spec deliberately cannot.
+- Wildcard, regex, or open-ended shapes; shape edit-in-place; budget
+  edit-in-place.
+- Grants on payment/financial/account-creation (impossible by
+  construction; restated for the exhaustive record).
+- Any weakening of disclosure, receipts, or secrets scanning on the
+  standing path — "unattended" changes who watches, never what is
+  recorded.
+
+If any of these seems necessary to pass a test, re-read the milestone.
