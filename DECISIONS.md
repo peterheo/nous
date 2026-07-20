@@ -1,5 +1,39 @@
 # Decisions
 
+## Google Calendar attached live for reads; write ceremony not yet run (2026-07-20)
+
+The operator directed the live attach ceremony for the ratified
+`DESIGN_GCAL_MCP.md` bridge. The reported failure traced to an attachment gap,
+not a bridge defect: the running image lacked `gcal_bridge.py`, the MCP
+registry had no `gcal` row, and no credential was mounted. The image was
+rebuilt, the server registered disabled with only its reviewed purpose and
+`credential_ref`, and an in-container stdio handshake confirmed the exact
+four-tool catalog without touching a credential.
+
+Two placed credentials failed a controlled token exchange (`401
+unauthorized_client`, then `400 invalid_grant`); both were credential-shape
+problems on Google's side, not bridge or containment defects, and each left
+zero occurrences of any credential component in the database. A third
+credential — a refresh token reissued under the same Web OAuth client —
+exchanged successfully for exactly the `calendar.events` scope. The server
+was enabled, and confirmed task `task_80eaf396` completed a real
+`mcp.gcal.list_events` call for 2026-07-20 through 07-27 (24 events retained,
+one removed by the existing observation redactor, no truncation). A repeat
+containment scan, now including the derived access token, found zero
+occurrences of all four secret values.
+
+Outstanding: the enclosing agent task failed to synthesize a natural-language
+answer from the 24 events (a structured-output/plan-validator failure, not a
+bridge or MCP fault) — this record claims the transport-level read, not a
+completed conversational task. `create_event`, `get_event`, and
+`update_event` remain unexercised against a disposable event; per the design
+and RISKS.md, that write ceremony still requires a separate explicit operator
+confirmation, and — because v1 ships no delete tool — any disposable test
+event created for it will need manual removal in Google Calendar afterward.
+RISKS.md's pre-attach item to verify and record the OAuth consent app's
+publishing status (Testing vs. Published, which bounds refresh-token
+lifetime) was not separately performed in this ceremony and remains open.
+
 ## Google Calendar bridge ratified for implementation, not attachment (2026-07-19)
 
 The operator directed implementation of `DESIGN_GCAL_MCP.md`, ratifying its

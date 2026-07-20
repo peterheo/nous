@@ -1,5 +1,24 @@
 # Progress
 
+## Phase 5 live — Google Calendar attached for reads; writes pending (2026-07-20)
+
+Attached the `gcal` bridge after diagnosing and fixing a deployment gap
+(missing bridge file, missing registry row, missing credential mount) rather
+than a code defect. Registered the server disabled with only its reviewed
+purpose and `credential_ref`; an in-container stdio handshake confirmed
+exactly `list_events`, `get_event`, `create_event`, and `update_event`. Two
+credential attempts failed a controlled OAuth token exchange
+(`unauthorized_client`, then `invalid_grant`) with zero database occurrences
+of any credential material; a third, reissued under the same Web OAuth
+client, exchanged for the exact `calendar.events` scope. Enabled the server
+and completed a confirmed live `list_events` call (24 events, one redacted)
+with a clean repeat containment scan across all secret and derived-token
+values. The enclosing conversational task failed downstream on
+structured-output synthesis, not on the MCP call itself.
+`create_event`/`get_event`/`update_event` remain unexercised pending a
+separate operator-confirmed write ceremony against a disposable event, and
+the RISKS.md OAuth-publishing-status check was not performed in this pass.
+
 ## Phase 5 integration — Google Calendar stdio bridge (2026-07-19)
 
 Implemented the operator-ratified, not-yet-attached Google Calendar bridge as a

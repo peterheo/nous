@@ -1,11 +1,15 @@
 # Design: Google Calendar MCP Server (`gcal`)
 
-**Status: ratified for offline implementation 2026-07-19; live attachment is
-not yet authorized.** The operator directed implementation, answering §10 as
-proposed. Per the Firecrawl/Exa precedent this authorizes the bridge, tests,
-and operating documentation but creates no credential, production server row,
-or policy. A separate operator direction is still required for the live attach
-ceremony. This design makes **zero spec amendments and zero stop-line changes**.
+**Status: ratified for offline implementation 2026-07-19; live attachment
+directed, enabled, and read-verified 2026-07-20; write verification remains
+pending explicit operator confirmation.**
+The implementation direction answered §10 as proposed. The later live-fix
+direction authorized deployment and registration: the production server row
+and reviewed policies now exist. After two contained credential corrections,
+Google accepted the exact `calendar.events` scope and a confirmed live
+`list_events` task succeeded. The server is enabled; mutation verification is
+still deliberately unclaimed. This design makes **zero spec amendments and
+zero stop-line changes**.
 
 ## 1. Goal
 
