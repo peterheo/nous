@@ -1,5 +1,22 @@
 # Progress
 
+## Phase 5 integration — Google Calendar stdio bridge (2026-07-19)
+
+Implemented the operator-ratified, not-yet-attached Google Calendar bridge as a
+standalone stdlib-only stdio server baked into the existing image. Its exact
+surface is two reads (`list_events`, `get_event`) and two attendee-free writes
+(`create_event`, `update_event`) against argv-pinned `primary`; there is no
+delete, attendee, calendar, conferencing, visibility, or URL input, and every
+write pins `sendUpdates=none`. OAuth refresh credentials arrive only through
+`MCP_CREDENTIAL`, access tokens remain in process memory with one 401 refresh
+retry, all raw and derived secrets are redacted, list observations are capped
+structured results, and caller-supplied event IDs make create reconciliation
+available at attach. Eleven bridge cases pass through raw framing and Nous's
+production MCP client; the full Python 3.12 offline suite passes 427 tests with
+two live tests deselected, and Ruff lint/format are clean. No dependency, spec,
+policy, credential, server row, or memory path changed; the OAuth/status check,
+containment scan, and confirmed live ceremony remain separately gated.
+
 ## Post-Phase 4 — Tool-observation token redaction implemented and live-verified (2026-07-19)
 
 Implemented the ratified uniform tool-observation redaction amendment: explicit

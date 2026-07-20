@@ -286,6 +286,62 @@ All four tools retain the MCP default of confirmation required. Firecrawl
 Fetched results remain transient task observations unless a separately
 ratified Phase 7 source processes the durable action receipt.
 
+### Google Calendar bridge
+
+The image also includes `gcal_bridge.py`, a dormant stdlib-only bridge for the
+operator's primary Google Calendar. It exposes exactly `list_events`,
+`get_event`, `create_event`, and `update_event`. There is no delete, attendee,
+conference, visibility, calendar-selection, or URL input. Every write pins
+`sendUpdates=none`, so the bridge cannot send attendee notifications.
+
+Create an OAuth grant in the operator's own Google Cloud project with exactly
+`https://www.googleapis.com/auth/calendar.events`, verify that the consent app
+is not left in a token-expiring Testing state, and place this JSON value in the
+root-only credential store as `gcal-oauth` without printing it:
+
+```json
+{"client_id":"...","client_secret":"...","refresh_token":"..."}
+```
+
+Live attachment requires its separately directed ceremony and containment
+scan; the implementation commit does not create a server row. The ceremony's
+registration and policy commands are:
+
+```bash
+python -m harness.cli.mcp add gcal \
+  --command /usr/local/bin/python3.12 \
+  --arg=/app/servers/gcal_bridge.py \
+  --arg=--api-base \
+  --arg=https://www.googleapis.com \
+  --arg=--token-base \
+  --arg=https://oauth2.googleapis.com \
+  --arg=--calendar \
+  --arg=primary \
+  --credential-ref gcal-oauth \
+  --purpose "Confirmed reads and attendee-free writes on the operator's primary Google Calendar."
+python -m harness.cli.mcp enable gcal
+python -m harness.cli.mcp test gcal
+python -m harness.cli.mcp policy gcal list_events \
+  --data-category "query time range"
+python -m harness.cli.mcp policy gcal get_event \
+  --data-category "event ID"
+python -m harness.cli.mcp policy gcal create_event \
+  --receipt verifiable \
+  --verify-tool get_event \
+  --verify-key-param event_id \
+  --data-category "event title, times, description, location"
+python -m harness.cli.mcp policy gcal update_event \
+  --data-category "event title, times, description, location"
+```
+
+All four tools remain confirmation-always. `create_event` requires a
+caller-supplied lowercase base32hex event ID (a random hex ID satisfies the
+constraint), allowing `get_event` reconciliation. `update_event` remains
+transactional because a lookup cannot prove which patch produced the current
+state. Access tokens are refreshed at call time, cached only in bridge memory,
+and refreshed once after a 401; credential fields and derived access tokens are
+redacted from successful results and errors.
+
 Discovered tools appear as `mcp.<server>.<tool>` and default to external, always-confirmed,
 transactional actions. Server annotations never relax policy. An operator may relax a specific
 tool only after reviewing its definition; verifiable overrides must name a same-server lookup tool

@@ -1,5 +1,29 @@
 # Decisions
 
+## Google Calendar bridge ratified for implementation, not attachment (2026-07-19)
+
+The operator directed implementation of `DESIGN_GCAL_MCP.md`, ratifying its
+proposed v1 choices: read and write access under the narrow
+`calendar.events` OAuth scope; no delete tool; `primary` as the only accepted
+calendar; and confirmation-always for all four tools. This is the product-goal
+authority decision for calendar mutation that the design's §2 called out.
+
+The implementation is one standalone stdlib-only stdio bridge with exactly
+`list_events`, `get_event`, `create_event`, and `update_event`. Calendar and
+Google origins are argv-pinned; schemas contain no attendees, conferencing,
+visibility, calendar selector, or URL; writes force `sendUpdates=none`; create
+requires a caller-supplied base32hex event ID; and OAuth secrets plus derived
+access tokens are redacted from every result and error. No dependency, spec,
+stop line, confirmation policy, production credential, MCP server row, or
+memory path changes.
+
+As with the Firecrawl/Exa implementation decision, this is not live attachment
+ratification. The OAuth client/status check, root-only credential placement,
+containment scans, per-tool policy recording, and confirmed live read/create/
+get/update calls remain a separate operator-directed ceremony. The three
+calendar-specific risks are accepted for building the dormant bridge and must
+be reviewed again before attachment.
+
 ## Ratified: token-level redaction for tool observations (2026-07-19)
 
 The operator ratified `DESIGN_OBSERVATION_TOKEN_REDACTION.md` as proposed,
