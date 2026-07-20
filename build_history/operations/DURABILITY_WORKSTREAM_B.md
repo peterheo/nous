@@ -4,14 +4,16 @@
 - **Trigger:** the project assessment named durability the single
   largest risk: every governance mechanism protected a database with
   zero off-disk copies.
-- **Status:** repo durability fixed and verified; database backup
-  tooling implemented, shipped, and now **end-to-end validated against
-  the live database** (§7, 2026-07-20) after fixing three defects that
-  made the shipped scripts non-functional; completion still blocked on
-  three operator acts (§4). Workstream B of `OPERATIONS_DURABILITY.md`
-  is *tooled and tooling-proven*, not yet *done* — done means the first
-  restore drill has passed **with the real off-machine key**, which by
-  design runs on the MacBook and cannot be performed on peter-sys.
+- **Status: DONE (2026-07-20).** Repo durability fixed and verified;
+  backup tooling validated against the live database (§6) after fixing
+  three defects; then the operator changed the architecture — everything
+  on peter-sys, internal second disk as the durable target, plaintext and
+  on-machine only (DECISIONS.md 2026-07-20) — and the ceremony completed:
+  timer enabled, two-disk copies verified, mount-guard verified, and the
+  first restore drill passed on peter-sys (§7). Workstream B of
+  `OPERATIONS_DURABILITY.md` is *done*. Note: §4's "remaining operator
+  steps" and §6's closing residual both assumed the superseded MacBook
+  key-split and no longer apply; §7 is the authoritative completion record.
 
 ## 1. Findings (audit of 2026-07-20)
 
@@ -149,7 +151,57 @@ first real drill is still the acceptance criterion in §5). The MacBook
 must have a `python3` with `sqlite3` for the drill script; `sqlite-vec` is
 not required (fix #3).
 
-## 6. Out of scope here
+## 7. Completed on peter-sys — architecture change, ceremony, drill (2026-07-20)
+
+The operator directed that the whole ceremony run on peter-sys (no MacBook)
+with the internal second disk as the durable target. Setting up the key
+surfaced the crux: a decryption key on peter-sys dies with the root disk it
+protects, and its only durable home would be the second disk next to the
+ciphertext — where encryption protects nothing against physical theft. Put to
+the operator, who chose **plaintext, on-machine only** (DECISIONS.md
+2026-07-20). The scripts were reworked accordingly and the throwaway/real GPG
+keys deleted.
+
+**Fourth defect found and fixed during the ceremony:** the retention step
+(`ls -1t .../*.db | tail | xargs rm`) aborts under `set -euo pipefail` when a
+series is empty (the glob matches nothing, `ls` exits non-zero). This killed
+the run *after* writing the snapshot but *before* the freshness marker and
+mirror — latent in the original too (§6's validation created the archive but
+never wrote `last-success`); as a systemd unit it became a hard failure. Fixed
+by wrapping both retention pipelines in `{ …; } || true`.
+
+**As-built and verified:**
+
+- **Second disk:** `sda` (Seagate 1TB, NTFS "New Volume") holds ~750 GB of
+  unrelated personal data (a 411 GB PCTransImage, games, videos), 183 GB free.
+  Mounted read-only first to inspect; then added to `/etc/fstab` by UUID
+  (`4002AC5E02AC5AA4`, `ntfs-3g,nofail,x-systemd.device-timeout=10`) at
+  `/mnt/backup-disk`. Backups live in a dedicated `nous-backups/` subdir; the
+  existing data was never touched and no reformat was done.
+- **Two copies, two physical disks:** primary `/var/backups/nous` on `sdb`,
+  mirror `/mnt/backup-disk/nous-backups` on `sda`, kept identical by
+  `rsync -a --delete`. `df` confirmed the mirror resolves to `/dev/sda1` and
+  the primary to `/dev/sdb4`.
+- **Mount guard:** the mirror step refuses (`exit 1`) if `/mnt/backup-disk`
+  is not a mountpoint. Verified by running the script directly while
+  unmounted: it refused with a clear message and wrote no copy onto the bare
+  `sdb` mountpoint. `RequiresMountsFor=/mnt/backup-disk` on the service makes
+  systemd auto-mount the disk for the scheduled run (defense in depth), so the
+  guard is the backstop for manual runs.
+- **Timer:** `nous-backup.timer` enabled, `03:30 UTC`, `Persistent=true`.
+- **First restore drill (acceptance criterion):** ran on peter-sys against the
+  second-disk copy — `integrity_check: ok`, row counts matching live at drill
+  time (turns 14, memories 57, events 1790, actions 87, tasks 41, plans 42);
+  `memories_vec` shown `n/a` (vec0 not loaded), its rows present in the counted
+  shadow tables.
+
+**Residuals accepted (RISKS.md sensitivity row, updated 2026-07-20):**
+whole-machine loss destroys both copies (no off-site copy); plaintext at rest
+(physical theft/disposal exposure); both copies locally writable (a root
+compromise can delete both — the superseded MacBook pull model resisted this).
+Moving to any off-machine target re-imposes encryption.
+
+## 8. Out of scope here
 
 Workstream C (model-upgrade gating) is untouched. `check.sh`
 freshness wiring is follow-up. A Phase 12 `governance_watch` row for

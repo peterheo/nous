@@ -1,11 +1,12 @@
 [Unit]
-Description=Nous database backup (WAL-safe, encrypted, verified)
+Description=Nous database backup (WAL-safe, verified, mirrored to second disk)
 Requires=docker.service
 After=docker.service
+# The mirror leg refuses to run without the second disk; make the mount a
+# hard prerequisite so a boot without it fails the unit rather than the
+# script's guard alone.
+RequiresMountsFor=/mnt/backup-disk
 
 [Service]
 Type=oneshot
-# Set the recipient to the backup key id after importing the public key
-# (see README.md). The script refuses to run without it.
-Environment=NOUS_BACKUP_GPG_RECIPIENT=nous-backup
 ExecStart=/root/nous/deploy/backup/nous-backup.sh

@@ -1,5 +1,28 @@
 # Progress
 
+## Durability — Workstream B done: backups live on peter-sys + second disk (2026-07-20)
+
+Completed Workstream B after the operator directed the whole ceremony onto
+peter-sys (no MacBook) with the internal second disk as the durable target.
+Setting up the key surfaced the crux — a decryption key on peter-sys dies with
+the root disk, and its only durable home would be the second disk next to the
+ciphertext — so the operator chose plaintext, on-machine only (DECISIONS.md
+2026-07-20), and the GPG keys were destroyed. A fourth defect surfaced during
+the ceremony: the retention step aborted on an empty backup series under
+`pipefail`, killing the run before the freshness marker and mirror (latent in
+the original, hard-failing as a systemd unit); fixed with `|| true`. As built
+and verified: WAL-safe in-container snapshot, integrity-checked, written
+plaintext to a primary dir on `sdb` and mirrored by `rsync --delete` to
+`/mnt/backup-disk/nous-backups` on `sda` (fstab UUID mount, existing 750 GB of
+disk data untouched); a mount guard that refuses to write a fake durable copy
+when the second disk is absent (verified by a direct unmounted run);
+`RequiresMountsFor` auto-mount plus a `Persistent=true` 03:30 UTC timer; and the
+first real restore drill passing on peter-sys (`integrity_check: ok`, counts
+matching live). The RISKS.md sensitivity row is updated with the accepted
+residuals (whole-machine loss, plaintext at rest, both copies locally
+writable), and its Phase 7 durability precondition is now met by proven
+restores plus the recorded local-only exception.
+
 ## Durability — backup tooling validated end-to-end; three defects fixed (2026-07-20)
 
 Ran the shipped Workstream B backup/restore path against the live 5.3 MB

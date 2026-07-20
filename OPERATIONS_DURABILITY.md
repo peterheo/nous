@@ -1,13 +1,20 @@
 # OPERATIONS_DURABILITY — DB Migration, Backups, Model Upgrades (DRAFT)
 
 **Execution status (2026-07-20):** Workstream A completed 2026-07-18
-(database migrated to peter-sys and merged). Workstream B is tooled —
-implementation and rationale in `deploy/backup/` and
-`build_history/operations/DURABILITY_WORKSTREAM_B.md` — and completes
-when the operator finishes the key ceremony, enables the timer, and
-the first restore drill passes. Repo-push discipline (41 backlogged
-commits found and pushed 2026-07-20) is recorded there as part of the
-durability posture. Workstream C remains unstarted.
+(database migrated to peter-sys and merged). **Workstream B completed
+2026-07-20** — the timer is enabled and the first restore drill passed
+on peter-sys. Its architecture changed by operator decision (DECISIONS.md
+2026-07-20): everything runs on peter-sys with no MacBook, the internal
+second disk (`sda`) is the durable target, and backups are **plaintext
+and on-machine only** (primary on `sdb`, mirror on `sda`), which
+supersedes the MacBook/Bitwarden key-split described in §3 below. See
+`deploy/backup/README.md` for the as-built procedure and
+`build_history/operations/DURABILITY_WORKSTREAM_B.md` for the ceremony
+and drill record. Repo-push discipline (41 backlogged commits found and
+pushed 2026-07-20) is recorded there as part of the durability posture.
+Workstream C remains unstarted. **§3–§5 below are the superseded
+original plan, retained as the predictive record; the DECISIONS.md
+2026-07-20 entry and the README are authoritative for what was built.**
 
 **STATUS: DRAFT.** This is an operations plan, not a spec: it proposes no
 stop-line or contract changes and needs no M17-pattern ceremony. It still

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Restore drill — a backup that has never been restored is a hypothesis.
-# Run wherever the private key lives (the MacBook, per the recommended
-# key split). Decrypts the newest snapshot to scratch, proves
+# Runs on peter-sys against the second-disk copy (the one that survives a
+# root-disk failure). Copies the newest snapshot to scratch, proves
 # integrity, and prints per-table row counts for comparison against the
 # live database. Quarterly, and before each phase gate.
 set -euo pipefail
 
-DEST="${NOUS_BACKUP_DIR:-/var/backups/nous}"
-LATEST="$(ls -1t "$DEST"/daily/*.gpg | head -1)"
+DEST="${NOUS_BACKUP_DIR:-/mnt/backup-disk/nous-backups}"
+LATEST="$(ls -1t "$DEST"/daily/*.db | head -1)"
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 
 echo "drilling: $LATEST"
-gpg --batch -o "$SCRATCH/restored.db" --decrypt "$LATEST"
+cp "$LATEST" "$SCRATCH/restored.db"
 
 python3 - "$SCRATCH/restored.db" <<'PY'
 import sqlite3
@@ -33,10 +33,10 @@ tables = [
 width = max(len(t) for t in tables)
 for table in tables:
     # Virtual tables (e.g. the vec0 embedding index) need their extension
-    # registered to query. Drills run where the private key lives — the
-    # MacBook — which has no sqlite-vec, so count what we can and mark the
-    # rest; the virtual table's real rows live in plain shadow tables that
-    # are counted above. integrity_check already validated the whole file.
+    # registered to query. A bare python3 has no sqlite-vec, so count what
+    # we can and mark the rest; the virtual table's real rows live in plain
+    # shadow tables that are counted above. integrity_check already
+    # validated the whole file.
     try:
         count = db.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
     except sqlite3.OperationalError as exc:

@@ -1,5 +1,43 @@
 # Decisions
 
+## Durability Workstream B completed on peter-sys; local-only plaintext backups (2026-07-20)
+
+The operator directed that the backup key ceremony and all durability
+operations run on peter-sys with no MacBook dependency, and chose the internal
+second disk (`sda`, the NTFS "New Volume") as the durable target. This
+supersedes the key-split design in `OPERATIONS_DURABILITY.md` §3 and
+`deploy/backup/README.md`, which had the private key generated on the MacBook
+and stored in Bitwarden.
+
+Consequence surfaced during the ceremony and put to the operator explicitly: if
+the decryption key lives on peter-sys, it dies with the root disk it protects,
+leaving the durable copy unrecoverable — and the key's only durable home would
+be the same second disk, next to the ciphertext, where encryption protects
+nothing against physical theft. Given those choices the operator selected
+**plaintext backups**: encryption bought no confidentiality here and only added
+a key to lose. Backups never leave the machine, so no egress stop line is
+crossed.
+
+Architecture as built and verified: a WAL-safe in-container `sqlite` snapshot,
+integrity-checked, written as a plaintext daily snapshot to a primary directory
+on the root disk (`/var/backups/nous`, `sdb`) and mirrored to the second disk
+(`/mnt/backup-disk/nous-backups`, `sda`); 14 daily + 8 weekly retention; a
+`Persistent=true` 03:30 UTC timer with `RequiresMountsFor` auto-mounting the
+disk; and a script-level guard that refuses to write the mirror if the second
+disk is not mounted (verified: direct run while unmounted refuses and writes no
+fake copy). The first real restore drill ran on peter-sys against the
+second-disk copy: `integrity_check: ok` and row counts matching live. The
+second disk's existing ~750 GB of unrelated personal data was left untouched
+(backups live in a dedicated subdirectory).
+
+Residuals accepted (recorded in RISKS.md): whole-machine loss (theft/fire)
+destroys both copies — there is no off-site copy; backups are plaintext at rest
+(physical-theft/disposal exposure); and both copies are locally writable, so a
+root compromise can delete both. Reopening to any off-machine or cloud target
+re-imposes the encryption requirement. The private key generated during the
+ceremony was destroyed once plaintext was chosen. No spec or stop-line change;
+`OPERATIONS_DURABILITY.md` is an operations plan without authority.
+
 ## Google Calendar attached live for reads; write ceremony not yet run (2026-07-20)
 
 The operator directed the live attach ceremony for the ratified
