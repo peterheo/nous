@@ -20,7 +20,9 @@ restore drills run on the MacBook.
 
 ```sh
 # 1. On the MacBook: generate and split the key.
-gpg --quick-generate-key "nous-backup" ed25519 cert,encrypt never
+#    Use "default" — it makes a signing primary plus an encryption subkey.
+#    (ed25519 alone is sign-only and cannot be an encryption recipient.)
+gpg --quick-generate-key "nous-backup" default default never
 gpg --export-secret-keys --armor nous-backup   # -> Bitwarden, then wipe shell history
 gpg --export --armor nous-backup > nous-backup.pub
 

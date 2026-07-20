@@ -21,7 +21,7 @@ mkdir -p "$DEST/daily" "$DEST/weekly"
 # against a live WAL writer, and this uses the exact sqlite build that
 # writes the database. A snapshot that fails integrity_check is deleted
 # and the run fails loudly.
-docker exec "$CONTAINER" python3 - <<'PY'
+docker exec -i "$CONTAINER" python3 - <<'PY'
 import os
 import sqlite3
 import sys

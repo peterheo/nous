@@ -1,5 +1,28 @@
 # Progress
 
+## Durability — backup tooling validated end-to-end; three defects fixed (2026-07-20)
+
+Ran the shipped Workstream B backup/restore path against the live 5.3 MB
+database using a disposable throwaway GPG key generated and destroyed on
+peter-sys (no production backup was encrypted to it; the off-machine key-split
+property is unaffected). The proof exposed three defects that each made the
+scripts non-functional as shipped, all now fixed: the README's key-generation
+command used sign-only `ed25519` and failed with "Wrong key usage" (→ `default
+default never`); `nous-backup.sh` ran `docker exec` without `-i`, so the
+snapshot heredoc never reached the container and the script produced no backup
+at all (→ added `-i`); and `nous-restore-drill.sh` crashed on the `memories_vec`
+vec0 virtual table, which the MacBook drill host cannot query without
+`sqlite-vec` (→ per-table `OperationalError` tolerance, shadow tables still
+counted). After the fixes the backup produced a verified-encrypted 397 KB
+archive and the drill decrypted it, reported `integrity_check: ok`, and matched
+live row counts (turns 14, memories 57, events 1646, actions 81). The
+disposable key and all scratch artifacts were removed; no `/var/backups/nous`
+and no systemd timer were installed, since those carry the production key.
+Workstream B is now tooling-proven but still not done: the key ceremony, timer
+enablement, off-machine `rsync` leg, and first real restore drill on the
+MacBook remain operator acts, and the RISKS.md sensitivity-aggregation row that
+gates Phase 7 ingestion stays open until that first drill passes.
+
 ## Phase 5 live — Google Calendar attached for reads; writes pending (2026-07-20)
 
 Attached the `gcal` bridge after diagnosing and fixing a deployment gap

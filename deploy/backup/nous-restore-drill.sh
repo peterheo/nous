@@ -32,7 +32,15 @@ tables = [
 ]
 width = max(len(t) for t in tables)
 for table in tables:
-    count = db.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+    # Virtual tables (e.g. the vec0 embedding index) need their extension
+    # registered to query. Drills run where the private key lives — the
+    # MacBook — which has no sqlite-vec, so count what we can and mark the
+    # rest; the virtual table's real rows live in plain shadow tables that
+    # are counted above. integrity_check already validated the whole file.
+    try:
+        count = db.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+    except sqlite3.OperationalError as exc:
+        count = f"n/a ({exc})"
     print(f"{table:<{width}}  {count}")
 print("integrity_check: ok")
 PY

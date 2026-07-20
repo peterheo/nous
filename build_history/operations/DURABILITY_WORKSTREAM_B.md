@@ -5,10 +5,13 @@
   largest risk: every governance mechanism protected a database with
   zero off-disk copies.
 - **Status:** repo durability fixed and verified; database backup
-  tooling implemented and shipped; completion blocked on three
-  operator acts (§4). Workstream B of `OPERATIONS_DURABILITY.md` is
-  *tooled*, not yet *done* — done means the first restore drill has
-  passed.
+  tooling implemented, shipped, and now **end-to-end validated against
+  the live database** (§7, 2026-07-20) after fixing three defects that
+  made the shipped scripts non-functional; completion still blocked on
+  three operator acts (§4). Workstream B of `OPERATIONS_DURABILITY.md`
+  is *tooled and tooling-proven*, not yet *done* — done means the first
+  restore drill has passed **with the real off-machine key**, which by
+  design runs on the MacBook and cannot be performed on peter-sys.
 
 ## 1. Findings (audit of 2026-07-20)
 
@@ -100,6 +103,51 @@ belongs in this file; later drills are a `PROGRESS.md` line.
 4. Recovery point: ≤ 24 h of conversation/memory (the accepted RPO at
    daily cadence); recovery time: however long host provisioning
    takes — the data path itself is minutes.
+
+## 6. Tooling validation (2026-07-20) — three defects found and fixed
+
+Ran the full backup→restore path against the live 5.3 MB database using a
+**disposable throwaway GPG key generated and destroyed on peter-sys** (no
+production backup was ever encrypted to it, so the key-split security
+property is unaffected). This was a tooling proof, not the production
+ceremony. It exposed three defects that each made the shipped scripts
+non-functional as written:
+
+1. **README key command was invalid.** `gpg --quick-generate-key
+   "nous-backup" ed25519 cert,encrypt` fails with "Wrong key usage":
+   ed25519 is sign-only and cannot be an encryption recipient. Fixed to
+   `default default never` (signing primary + `cv25519` encryption
+   subkey). Without this, operator step 1 could not be completed.
+2. **`nous-backup.sh` snapshot was a silent no-op.** The snapshot ran
+   `docker exec "$CONTAINER" python3 - <<'PY'` with no `-i`, so the
+   heredoc never reached the container's stdin; `python3 -` read EOF, did
+   nothing, exited 0, and the script then failed encrypting a
+   `backup.tmp` that was never created. The script as shipped **could not
+   produce a backup at all.** Fixed by adding `-i` to the `docker exec`.
+3. **`nous-restore-drill.sh` crashed on the vec0 virtual table.** Its
+   row-count loop did `SELECT count(*)` over every table including the
+   `memories_vec` sqlite-vec virtual table, which needs the extension
+   registered. Drills run on the MacBook (no `sqlite-vec`), so the drill
+   would always crash with `no such module: vec0`. Fixed to catch
+   `OperationalError` per table and print `n/a (...)`; the virtual
+   table's real rows live in plain shadow tables that are counted, and
+   `integrity_check` already validates the whole file.
+
+After the fixes: backup produced a 397 KB encrypted archive (confirmed
+not plaintext — no SQLite header in the ciphertext); the restore drill
+decrypted it, reported `integrity_check: ok`, and printed row counts that
+matched the live database (turns 14, memories 57, events 1646, actions
+81), with `memories_vec` correctly shown as `n/a`. The disposable key was
+deleted and all scratch artifacts removed; no `/var/backups/nous` and no
+systemd timer were created, since installing them carries the production
+key and is operator step 2.
+
+**Residual for the operator ceremony:** the fixes are verified only on
+peter-sys with a local key. The genuinely-untested leg is decryption with
+the *real* private key on the MacBook (GPG interop is standard, but the
+first real drill is still the acceptance criterion in §5). The MacBook
+must have a `python3` with `sqlite3` for the drill script; `sqlite-vec` is
+not required (fix #3).
 
 ## 6. Out of scope here
 
