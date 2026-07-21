@@ -27,6 +27,9 @@ services:
     network_mode: host
     environment:
       - HARNESS_TOKEN=${HARNESS_TOKEN:-}
+      # Personal wall-clock tools resolve "local" in the operator's timezone,
+      # not the python:slim image's UTC default.
+      - TZ=America/New_York
     volumes:
       - ./config.toml:/data/config.toml:ro
       - nous_data:/data

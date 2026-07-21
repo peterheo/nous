@@ -300,6 +300,36 @@ def _event_bounds(start: str, end: str) -> tuple[dict[str, str], dict[str, str]]
     return start_value, end_value
 
 
+def _same_event_time(existing: object, expected: object) -> bool:
+    if not isinstance(existing, dict) or not isinstance(expected, dict):
+        return False
+    if "date" in expected:
+        return existing.get("date") == expected["date"]
+    existing_raw = existing.get("dateTime")
+    expected_raw = expected.get("dateTime")
+    if not isinstance(existing_raw, str) or not isinstance(expected_raw, str):
+        return False
+    try:
+        return _parse_datetime(existing_raw, "existing_time") == _parse_datetime(
+            expected_raw, "expected_time"
+        )
+    except BridgeError:
+        return False
+
+
+def _same_created_event(existing: object, expected: dict[str, Any]) -> bool:
+    if not isinstance(existing, dict) or existing.get("status") == "cancelled":
+        return False
+    return bool(
+        existing.get("id") == expected["id"]
+        and existing.get("summary", "") == expected["summary"]
+        and existing.get("description", "") == expected.get("description", "")
+        and existing.get("location", "") == expected.get("location", "")
+        and _same_event_time(existing.get("start"), expected["start"])
+        and _same_event_time(existing.get("end"), expected["end"])
+    )
+
+
 def _event_id(arguments: dict[str, Any]) -> str:
     return _required_string(arguments, "event_id", 1024, pattern=_EVENT_ID_RE)
 
@@ -430,7 +460,17 @@ def tool_create_event(
         )
     except UpstreamHTTPError as error:
         if error.status == 409:
-            raise BridgeError("already_exists") from None
+            existing = _api_request(
+                config,
+                "GET",
+                f"/calendar/v3/calendars/{calendar}/events/{quote(event_id, safe='')}",
+            )
+            if not _same_created_event(existing, payload):
+                raise BridgeError("event_id_collision") from None
+            return _render(
+                {"event": _project_event(existing), "idempotent_replay": True},
+                structured=False,
+            )
         raise
     return _render({"event": _project_event(response)}, structured=False)
 
@@ -478,8 +518,13 @@ def tool_update_event(
 
 _EVENT_ID_SCHEMA = {
     "type": "string",
+    "format": "base32hex_id",
     "pattern": "^[0-9a-v]{5,1024}$",
     "maxLength": 1024,
+}
+_CREATE_EVENT_ID_SCHEMA = {
+    **_EVENT_ID_SCHEMA,
+    "x-nous-generated": "idempotency-sha256-hex-32",
 }
 _TIME_SCHEMA = {
     "type": "string",
@@ -521,11 +566,11 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any, bool]] = {
         True,
     ),
     "create_event": (
-        "Create an attendee-free event with a caller-supplied idempotent event ID.",
+        "Create an attendee-free event with an infrastructure-generated idempotent event ID.",
         {
             "type": "object",
             "properties": {
-                "event_id": _EVENT_ID_SCHEMA,
+                "event_id": _CREATE_EVENT_ID_SCHEMA,
                 "summary": {"type": "string", "minLength": 1, "maxLength": 2000},
                 "start": _TIME_SCHEMA,
                 "end": _TIME_SCHEMA,

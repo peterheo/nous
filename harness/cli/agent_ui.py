@@ -60,6 +60,7 @@ class Console:
         *,
         output: TextIO = sys.stdout,
         input_fn: Callable[[str], str] = input,
+        menu_input_fn: Callable[[], str] | None = None,
         color: bool | None = None,
         history: PromptHistory | None = None,
     ) -> None:
@@ -70,6 +71,7 @@ class Console:
         self.interactive = interactive
         self._transient = False
         self._spinner_index = 0
+        self._menu_input_fn = menu_input_fn
         self.history = history if history is not None and history.available else None
         # Prompts pass through readline only when builtin input() reads a tty;
         # only then do ANSI runs need the \001/\002 measurement guards.
@@ -126,6 +128,92 @@ class Console:
         if self.history is not None:
             self.history.reconcile(before, value, record=record)
         return value
+
+    @staticmethod
+    def _terminal_menu_key(descriptor: int) -> str:
+        import os
+        import select
+
+        first = os.read(descriptor, 1).decode(errors="ignore")
+        if first != "\x1b":
+            return first
+        # Arrow keys arrive as a three-byte escape sequence. A short readiness
+        # timeout keeps a lone Escape key from blocking the confirmation gate.
+        tail = ""
+        for _index in range(2):
+            ready, _writable, _errors = select.select([descriptor], [], [], 0.05)
+            if not ready:
+                break
+            tail += os.read(descriptor, 1).decode(errors="ignore")
+        return first + tail
+
+    def _menu(self, options: tuple[str, ...], selected: int, read_key: Callable[[], str]) -> int:
+        self.line(self.palette.dim("  ↑/↓ select · enter confirm"))
+        redraw = False
+        while True:
+            if redraw:
+                self.output.write(f"\033[{len(options)}A")
+            for index, option in enumerate(options):
+                clear = "\r\033[2K" if redraw else ""
+                if index == selected:
+                    marker = self.palette.cyan("❯")
+                    label = self.palette.bold(option)
+                else:
+                    marker = " "
+                    label = self.palette.dim(option)
+                self.output.write(f"{clear}  {marker} {label}\n")
+            self.output.flush()
+            key = read_key()
+            if key in {"\x1b[A", "k"}:
+                selected = (selected - 1) % len(options)
+                redraw = True
+            elif key in {"\x1b[B", "j"}:
+                selected = (selected + 1) % len(options)
+                redraw = True
+            elif key in {"\r", "\n"}:
+                return selected
+            elif key in {"y", "Y"}:
+                return 0
+            elif key in {"n", "N"}:
+                return min(1, len(options) - 1)
+            elif key in {"c", "C"} and len(options) >= 3:
+                return 2
+            elif len(key) == 1 and key.isdigit() and 1 <= int(key) <= len(options):
+                return int(key) - 1
+            elif key == "\x03":
+                raise KeyboardInterrupt
+            elif key in {"", "\x04"}:
+                raise EOFError
+
+    def choose(self, options: tuple[str, ...], *, selected: int = 0) -> int | None:
+        """Choose an option with arrow keys, or return None for the line-input fallback."""
+        if not options:
+            raise ValueError("options are required")
+        selected = max(0, min(selected, len(options) - 1))
+        if self._menu_input_fn is not None:
+            return self._menu(options, selected, self._menu_input_fn)
+        if not (
+            self.interactive
+            and self.input_fn is input
+            and bool(getattr(sys.stdin, "isatty", lambda: False)())
+        ):
+            return None
+        try:
+            import termios
+            import tty
+        except ImportError:
+            return None
+
+        try:
+            descriptor = sys.stdin.fileno()
+            previous = termios.tcgetattr(descriptor)
+        except (AttributeError, OSError, termios.error):
+            return None
+        try:
+            tty.setcbreak(descriptor)
+            return self._menu(options, selected, lambda: self._terminal_menu_key(descriptor))
+        finally:
+            termios.tcsetattr(descriptor, termios.TCSADRAIN, previous)
 
 
 def _truncate(value: object, width: int = 64) -> str:
@@ -523,11 +611,20 @@ class AgentUI:
     def _confirm_prompt(self, task_id: str, action: dict[str, Any]) -> bool:
         console = self.console
         console.line(f"  {console.palette.bold('Do you want to proceed?')}")
-        console.line(f"  {console.palette.cyan('1.')} Yes, run it")
-        console.line(f"  {console.palette.dim('2.')} No, keep it waiting")
-        console.line(f"  {console.palette.dim('3.')} Cancel the task")
         try:
-            answer = console.prompt(f"{console.palette.cyan('❯')} ", record=False).strip().lower()
+            choice = console.choose(
+                ("Yes, run it", "No, keep it waiting", "Cancel the task"),
+                selected=1,
+            )
+            if choice is None:
+                console.line(f"  {console.palette.cyan('1.')} Yes, run it")
+                console.line(f"  {console.palette.dim('2.')} No, keep it waiting")
+                console.line(f"  {console.palette.dim('3.')} Cancel the task")
+                answer = (
+                    console.prompt(f"{console.palette.cyan('❯')} ", record=False).strip().lower()
+                )
+            else:
+                answer = str(choice + 1)
         except EOFError:
             console.line(console.palette.dim(f"Detached; task remains waiting ({task_id})"))
             return False

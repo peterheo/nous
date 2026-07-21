@@ -20,7 +20,7 @@ status update, or description of work there.
 Return only data matching the decision schema."""
 
 _META_FINISH_RESULT = re.compile(
-    r"^(?:(?:i(?:'ve| have)?|nous)\s+)?(?:provided(?!\s+that\b)|completed|created|generated|drafted|prepared|"
+    r"^(?:(?:i(?:'ve| have)?|nous)\s+)?(?:provided(?!\s+that\b)|completed|generated|drafted|prepared|"
     r"listed|summarized|answered|gave)\b|^(?:the task|this task|the request)\s+(?:was|has been)\b",
     re.IGNORECASE,
 )

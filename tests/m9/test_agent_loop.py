@@ -846,6 +846,14 @@ def test_short_retrospective_finish_result_remains_rejected(result):
         validate_decision_document({"decision": "finish", "result": result})
 
 
+def test_short_created_confirmation_is_valid_user_facing_result():
+    result = "Created your calendar event for Tuesday, July 21 at 5:00 PM."
+
+    validated = validate_decision_document({"decision": "finish", "result": result})
+
+    assert validated == {"decision": "finish", "result": result}
+
+
 def test_meta_finish_result_length_gate_is_inclusive_at_300_characters():
     result = "Provided " + ("x" * 291)
 

@@ -195,6 +195,17 @@ def test_handshake_exposes_exact_narrow_catalog_and_writes_nothing(tmp_path):
             assert by_name["get_event"]["annotations"]["readOnlyHint"] is True
             assert by_name["create_event"]["annotations"]["readOnlyHint"] is False
             assert by_name["update_event"]["annotations"]["readOnlyHint"] is False
+            create_description = by_name["create_event"]["description"]
+            assert "infrastructure-generated" in create_description
+            assert "caller-supplied" not in create_description
+            assert (
+                by_name["create_event"]["inputSchema"]["properties"]["event_id"]["format"]
+                == "base32hex_id"
+            )
+            assert (
+                by_name["create_event"]["inputSchema"]["properties"]["event_id"]["x-nous-generated"]
+                == "idempotency-sha256-hex-32"
+            )
             schemas = json.dumps(
                 {name: tool["inputSchema"] for name, tool in by_name.items()}
             ).casefold()
@@ -400,7 +411,7 @@ def test_create_and_update_pin_calendar_send_updates_and_time_mapping(tmp_path):
     assert "attendees" not in json.dumps(fixture.requests)
 
 
-def test_401_refreshes_once_and_duplicate_insert_is_stable(tmp_path):
+def test_401_refreshes_once_and_exact_duplicate_insert_is_idempotent(tmp_path):
     fixture = GoogleFixture()
     event_path = "/calendar/v3/calendars/primary/events/0123456789abcdef"
     create_path = "/calendar/v3/calendars/primary/events?sendUpdates=none"
@@ -418,6 +429,16 @@ def test_401_refreshes_once_and_duplicate_insert_is_stable(tmp_path):
         },
     )
     fixture.queue(create_path, 409, {"error": {"message": "duplicate"}})
+    fixture.queue(
+        event_path,
+        200,
+        {
+            "id": "0123456789abcdef",
+            "summary": "Duplicate",
+            "start": {"date": "2026-08-01"},
+            "end": {"date": "2026-08-02"},
+        },
+    )
     with fixture.serve() as base:
         server = BridgeProcess(base, base, cwd=tmp_path)
         try:
@@ -433,8 +454,8 @@ def test_401_refreshes_once_and_duplicate_insert_is_stable(tmp_path):
                     "end": "2026-08-02",
                 },
             )
-            assert duplicate["isError"] is True
-            assert text == "already_exists"
+            assert duplicate["isError"] is False
+            assert json.loads(text)["idempotent_replay"] is True
         finally:
             assert server.close() == 0
 
@@ -448,7 +469,45 @@ def test_401_refreshes_once_and_duplicate_insert_is_stable(tmp_path):
         "Bearer expired-access-token",
         f"Bearer {ACCESS_TOKEN}",
         f"Bearer {ACCESS_TOKEN}",
+        f"Bearer {ACCESS_TOKEN}",
     ]
+
+
+def test_duplicate_insert_with_different_existing_event_fails_as_collision(tmp_path):
+    fixture = GoogleFixture()
+    event_path = "/calendar/v3/calendars/primary/events/0123456789abcdef"
+    create_path = "/calendar/v3/calendars/primary/events?sendUpdates=none"
+    fixture.queue("/token", 200, {"access_token": ACCESS_TOKEN, "expires_in": 3600})
+    fixture.queue(create_path, 409, {"error": {"message": "duplicate"}})
+    fixture.queue(
+        event_path,
+        200,
+        {
+            "id": "0123456789abcdef",
+            "summary": "Existing unrelated event",
+            "start": {"date": "2026-08-01"},
+            "end": {"date": "2026-08-02"},
+        },
+    )
+    with fixture.serve() as base:
+        server = BridgeProcess(base, base, cwd=tmp_path)
+        try:
+            duplicate, text = _call(
+                server,
+                "create_event",
+                {
+                    "event_id": "0123456789abcdef",
+                    "summary": "New appointment",
+                    "start": "2026-08-01",
+                    "end": "2026-08-02",
+                },
+            )
+            assert duplicate["isError"] is True
+            assert text == "event_id_collision"
+        finally:
+            assert server.close() == 0
+
+    assert [request["method"] for request in fixture.requests[1:]] == ["POST", "GET"]
 
 
 def test_all_credential_parts_and_derived_token_are_redacted_and_output_is_capped(tmp_path):

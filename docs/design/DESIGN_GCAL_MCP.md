@@ -67,7 +67,7 @@ Tools (four; every schema `additionalProperties: false`):
 |---|---|---|
 | `list_events(time_min, time_max, query?, max_results≤25)` | read | RFC 3339 bounds, window capped at 62 days; emits `structuredContent` with `results[]` so the gateway's per-item redaction applies (the Firecrawl mid-ceremony lesson) |
 | `get_event(event_id)` | read | single-event observation; doubles as the verify tool |
-| `create_event(event_id, summary, start, end, description?, location?)` | mutation | **requires a caller-supplied `event_id`** (Calendar accepts client ids in base32hex, which hex ids satisfy); a duplicate id returns a stable `already_exists` error, making insert idempotent |
+| `create_event(summary, start, end, description?, location?)` | mutation | Nous derives a base32hex provider `event_id` from the durable action idempotency key before persistence and confirmation; the raw bridge still requires that bound field. On a duplicate id, the bridge fetches the existing event and succeeds only when its requested fields match; otherwise it returns `event_id_collision`. |
 | `update_event(event_id, summary?, start?, end?, description?, location?)` | mutation | PATCH semantics; only listed fields, so attendees/visibility/conferencing are unreachable |
 
 `start`/`end` accept either `YYYY-MM-DD` (all-day) or RFC 3339 with an
@@ -105,10 +105,12 @@ config timeout and output cap. Proposed operator policy actions at
 attach, all inside §6.5's existing non-deferred machinery:
 
 - `create_event` → `verifiable`, `verify_tool = get_event`,
-  `verify_key_param = event_id`. Because the idempotency key is
-  caller-supplied and `get_event` looks it up directly, this is exactly
-  the `create_reminder` reconciliation shape; the deferred ID-based
-  verification of §6.5 stays unbuilt.
+  `verify_key_param = event_id`. The provider ID is infrastructure-owned:
+  it is derived deterministically from the durable action idempotency key,
+  added before action persistence, and therefore covered by the same
+  argument hash and confirmation as the user-visible event fields.
+  `get_event` receives that exact persisted value. Replaying the same action
+  reuses the same provider ID; a new attempt gets a new one.
 - `update_event` stays `transactional`: `get_event` shows current state
   but cannot prove whether a particular patch applied, so an ambiguous
   in-flight failure routes to the user and never auto-retries.
@@ -163,8 +165,9 @@ test's pattern: argv validation (origins, single calendar); refusal
 without `MCP_CREDENTIAL`; malformed credential JSON; mocked token
 exchange and single 401-refresh-retry; time-window and `max_results`
 caps; all-day vs. timed mapping with no timezone guessing; attendee-free
-schemas and pinned `sendUpdates=none` on every write body; duplicate
-`event_id` → stable `already_exists`; output caps and `structuredContent`
+schemas and pinned `sendUpdates=none` on every write body; deterministic
+infrastructure-owned create IDs; exact-match duplicate reconciliation with
+mismatches reported as `event_id_collision`; output caps and `structuredContent`
 shape; redaction of all three credential components *and* the derived
 access token from results and errors; no redirects; no writes outside
 `tools/call`.
@@ -176,7 +179,7 @@ with recorded purpose + `credential_ref` only, discovery returns exactly
 the four tools sanitized, in-container containment scan (zero database
 bytes, zero event rows, `credential_accessed` carries the service name
 only), then confirmed live calls inside tasks: `list_events` over a real
-window, `create_event` with a generated `event_id`, `get_event`
+window, `create_event` with an infrastructure-bound `event_id`, `get_event`
 reconciliation of that id, `update_event` of the same event. Three new
 RISKS.md rows: refresh-token expiry, invited-event injection channel,
 write-scope credential theft.

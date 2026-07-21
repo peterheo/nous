@@ -181,7 +181,8 @@ async def _execute_action(
     )
     spec = gateway.registry.get(action.tool_id)
     if (
-        spec is not None
+        result.ok
+        and spec is not None
         and spec.receipt_class == "verifiable"
         and spec.side_effect_level == "external"
         and spec.confirmation_policy == "always"
@@ -284,11 +285,26 @@ def _prepare_write(
     return tasks.content_hash(encoded), prior, requires_confirmation
 
 
-def _fingerprint_count(database: Database, task_id: str, tool_id: str, arg_hash: str) -> int:
-    return sum(
-        action.tool_id == tool_id and action.arguments_hash == arg_hash
-        for action in tasks.list_actions(database, task_id)
-    )
+def _fingerprint_count(
+    database: Database,
+    task_id: str,
+    tool_id: str,
+    arg_hash: str,
+    *,
+    ignored_arguments: tuple[str, ...] = (),
+) -> int:
+    count = 0
+    for action in tasks.list_actions(database, task_id):
+        if action.tool_id != tool_id:
+            continue
+        fingerprint = action.arguments_hash
+        if ignored_arguments:
+            model_arguments = dict(action.arguments)
+            for name in ignored_arguments:
+                model_arguments.pop(name, None)
+            fingerprint = tasks.arguments_hash(model_arguments)
+        count += fingerprint == arg_hash
+    return count
 
 
 async def _call_tool(
@@ -338,7 +354,13 @@ async def _call_tool(
         return
 
     arg_hash = tasks.arguments_hash(arguments)
-    repeats = _fingerprint_count(database, task.task_id, tool_id, arg_hash)
+    repeats = _fingerprint_count(
+        database,
+        task.task_id,
+        tool_id,
+        arg_hash,
+        ignored_arguments=spec.generated_id_params,
+    )
     if spec.receipt_class == "fire_and_forget" and repeats:
         tasks.deny_decision(
             database,
@@ -424,6 +446,17 @@ async def _call_tool(
         raise ValueError("task has no committed plan")
     attempt = tasks.action_attempt(database, task.task_id, step.step_id)
     key = f"{task.task_id}:{current_plan.version}:{step.seq}:{attempt}"
+    try:
+        arguments = registry.bind_idempotency_arguments(tool_id, arguments, key)
+    except ArgumentsInvalidError as error:
+        tasks.deny_decision(
+            database,
+            task.task_id,
+            trace_id=trace_id,
+            tool_id=tool_id,
+            reason=str(error),
+        )
+        return
     try:
         action = tasks.dispatch_action(
             database,

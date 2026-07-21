@@ -191,3 +191,10 @@ def test_compose_gives_existing_push_relay_read_only_notice_access():
     assert "nous_data:/data/nous:ro" in compose
     assert "class HarnessNoticeSource" in adapter
     assert "mode=ro" in adapter
+
+
+def test_compose_pins_personal_time_tools_to_operator_timezone():
+    root = Path(__file__).parents[2]
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "TZ=America/New_York" in compose

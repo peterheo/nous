@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,7 @@ class ToolSpec:
     mcp_tool_name: str | None = None
     mcp_verify_tool: str | None = None
     mcp_verify_key_param: str | None = None
+    generated_id_params: tuple[str, ...] = ()
 
     def disclosure(self, *, host: str | None = None, opt_in_source: str) -> dict[str, object]:
         selected_host = host or (self.hosts[0] if self.hosts else None)
@@ -62,8 +64,18 @@ class ToolSpec:
 
     def public_schema(self) -> dict[str, object]:
         schema = copy.deepcopy(self.input_schema)
+        properties = schema.get("properties", {})
+        for name in self.generated_id_params:
+            properties.pop(name, None)
+        if isinstance(schema.get("required"), list):
+            required = [name for name in schema["required"] if name not in self.generated_id_params]
+            if required:
+                schema["required"] = required
+            else:
+                schema.pop("required")
         for field in schema.get("properties", {}).values():
             field.pop("maxUtf8Bytes", None)
+            field.pop("x-nous-generated", None)
         return {
             "tool_id": self.tool_id,
             "description": self.description,
@@ -115,6 +127,19 @@ class ToolRegistry:
             if spec.confirmation_policy != "always":
                 raise ToolRegistrationError("fire_and_forget requires always confirmation")
             object.__setattr__(spec, "max_retries", 0)
+        if len(set(spec.generated_id_params)) != len(spec.generated_id_params):
+            raise ToolRegistrationError(f"duplicate generated argument for {spec.tool_id}")
+        properties = spec.input_schema.get("properties", {})
+        required = spec.input_schema.get("required", [])
+        for name in spec.generated_id_params:
+            field = properties.get(name)
+            if (
+                not isinstance(field, dict)
+                or field.get("format") != "base32hex_id"
+                or field.get("x-nous-generated") != "idempotency-sha256-hex-32"
+                or name not in required
+            ):
+                raise ToolRegistrationError(f"invalid generated argument for {spec.tool_id}")
         self._tools[spec.tool_id] = spec
         if dynamic:
             self._dynamic.add(spec.tool_id)
@@ -175,15 +200,23 @@ class ToolRegistry:
             for tool_id, spec in sorted(self._tools.items())
         ]
 
-    def validate(self, tool_id: str, arguments: object) -> dict[str, Any]:
+    def validate(
+        self, tool_id: str, arguments: object, *, allow_generated: bool = False
+    ) -> dict[str, Any]:
         spec = self.get(tool_id)
         if spec is None:
             raise ArgumentsInvalidError("unknown_tool")
         if not isinstance(arguments, dict):
             raise ArgumentsInvalidError("arguments_not_object")
+        if not allow_generated:
+            supplied = set(arguments) & set(spec.generated_id_params)
+            if supplied:
+                raise ArgumentsInvalidError(f"generated_argument:{sorted(supplied)[0]}")
         schema = spec.input_schema
         required = schema.get("required", [])
         for name in required:
+            if not allow_generated and name in spec.generated_id_params:
+                continue
             if name not in arguments:
                 raise ArgumentsInvalidError(f"missing_argument:{name}")
         properties = schema.get("properties", {})
@@ -214,4 +247,24 @@ class ToolRegistry:
                 parsed = urlsplit(value)
                 if parsed.scheme != "https" or not parsed.hostname:
                     raise ArgumentsInvalidError(f"invalid_url:{name}")
+            if field.get("format") == "base32hex_id" and isinstance(value, str):
+                if not (5 <= len(value) <= 1024) or any(
+                    character not in "0123456789abcdefghijklmnopqrstuv" for character in value
+                ):
+                    raise ArgumentsInvalidError(f"invalid_value:{name}")
         return dict(arguments)
+
+    def bind_idempotency_arguments(
+        self, tool_id: str, arguments: object, idempotency_key: str
+    ) -> dict[str, Any]:
+        """Add infrastructure-owned provider IDs before durable dispatch."""
+        spec = self.get(tool_id)
+        if spec is None:
+            raise ArgumentsInvalidError("unknown_tool")
+        values = self.validate(tool_id, arguments)
+        if spec.generated_id_params and not idempotency_key:
+            raise ArgumentsInvalidError("idempotency_key_required")
+        for name in spec.generated_id_params:
+            material = f"{tool_id}\0{name}\0{idempotency_key}".encode()
+            values[name] = hashlib.sha256(material).hexdigest()[:32]
+        return self.validate(tool_id, values, allow_generated=True)

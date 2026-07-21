@@ -1,5 +1,47 @@
 # Decisions
 
+## Calendar create IDs are infrastructure-owned (2026-07-20)
+
+The caller-supplied-ID clause in the 2026-07-19 Calendar decision is
+superseded. `mcp.gcal.create_event` now marks `event_id` as an
+infrastructure-generated field. The sanitized model-facing schema omits it,
+and the harness derives a 32-character lowercase hexadecimal/base32hex value
+from the tool ID, field name, and durable action idempotency key before the
+action is persisted. The generated value is therefore stable for recovery,
+changes for a new attempt, and is covered by the same argument hash and user
+confirmation as the requested event fields. Model-supplied values for the
+field are rejected.
+
+Google's duplicate-ID response is not by itself proof of idempotent success.
+On HTTP 409 the bridge reads the named event and returns success only when the
+ID, event fields, and start/end times match the requested create; a mismatch is
+the stable `event_id_collision` error. This preserves safe replay without
+allowing a reused ID to overwrite or masquerade as an unrelated event.
+
+This is a repository implementation and documentation decision, not a live
+deployment ceremony. Discovery will see a schema change and intentionally
+drop the current relaxed receipt policy until the operator re-acknowledges and
+reapplies it during deployment. The current architecture document remains v7:
+v7 is the in-progress current-state refresh that already superseded v6, and
+this repair is incorporated into that same snapshot rather than creating v8.
+
+## Design v7 adopted as the current rationale document (2026-07-20)
+
+`cognitive_agent_harness_design_v7.md` replaces v6 in the authority
+order's rationale slot. Its status is unchanged: rationale and background
+only, losing every conflict with ratified `BUILD_SPEC*.md` files. v6 is
+retained unchanged as the Phase 1–7 closeout snapshot; v5 remains the
+pre-implementation predictive record.
+
+The version bump is warranted because the as-built boundary materially
+changed after v6: WAL-safe backups are now mirrored across two physical disks
+and restore-proven; Firecrawl, Exa, and Google Calendar are commissioned on
+the peter-sys deployment; and the tool-observation boundary now performs the
+ratified bounded redact-and-rescan behavior. v7 also records the Calendar
+reconciliation/timezone repairs and safe-default interactive approval menu.
+It does not ratify or implement the Phase 8–12 drafts, mobile spec, or voice
+design, and it amends no stop line, gate, policy, or runtime behavior.
+
 ## Durability Workstream B completed on peter-sys; local-only plaintext backups (2026-07-20)
 
 The operator directed that the backup key ceremony and all durability

@@ -1,5 +1,20 @@
 # Progress
 
+## Post-Phase 5 repair — deterministic Calendar create IDs (2026-07-20)
+
+Fixed the live `mcp_tool_error` caused by the model reusing an existing Google
+Calendar event ID. Generated provider fields are now a narrow, allowlisted MCP
+schema capability: they are hidden from the model, deterministically bound to
+the durable action idempotency key before persistence/confirmation, and
+revalidated when the stored action executes. Calendar duplicate inserts now
+fetch the named event and reconcile only an exact requested-field match;
+different content returns `event_id_collision`. Regressions prove stable replay,
+new-attempt separation, pre-confirmation persistence/hash binding, exact
+idempotent replay, and mismatched collision refusal. Both new gateway tests
+pass individually, all 12 Calendar bridge tests pass, and focused Ruff
+lint/format checks are clean. No live image, MCP schema acknowledgement, or
+policy was changed in this implementation pass.
+
 ## Durability — Workstream B done: backups live on peter-sys + second disk (2026-07-20)
 
 Completed Workstream B after the operator directed the whole ceremony onto
@@ -442,6 +457,35 @@ bold headings, `•` bullets with hanging-indent wrapping to the terminal width,
 dim verbatim code — under a `✳ Nous` header. No dependency was added; file contents and external
 arguments remain unprinted. Focused UI tests grew to 15; the full offline suite passes with two
 live tests deselected and Ruff lint/format clean.
+
+## Post-Phase 4 repair — Arrow-key approval selection (2026-07-20)
+
+Replaced the interactive approval gate's numbered line prompt with a live ↑/↓ menu. “No, keep it
+waiting” is selected by default so Enter alone cannot grant authority; Up selects approval and Down
+selects cancellation. The terminal is restored after every selection, existing Y/N/C and numeric
+shortcuts remain accepted, and redirected or injected input retains the numbered fallback. Four
+regressions cover approval, safe-default detach, cancellation, and real pseudo-terminal cleanup; all
+41 shell/UI/history tests pass and Ruff is clean.
+
+## Post-Phase 5 repair — MCP effect observation and Calendar IDs (2026-07-20)
+
+Repaired the complete verifiable-MCP write path exposed by live Google Calendar use. Reconciliation
+passes an explicit confirmed provider ID when configured, treats a successful text-only MCP lookup
+as observed, and never replaces an already-failed write with a misleading lookup failure. The GCal
+tool now tells the model to generate the required separator-free 32-character hexadecimal event ID,
+and a locally allowlisted constant-time `base32hex_id` format rejects malformed IDs before approval.
+Live receipts confirmed the three prior retries were rejected by the bridge as
+`invalid_argument:event_id` and did not reach Google. The full offline suite passes 434 with two
+tests deselected, all 37 focused external-verification/MCP/Calendar tests pass, and Ruff is clean.
+
+## Post-Phase 5 repair — Calendar wall clock and finish confirmation (2026-07-20)
+
+Live Calendar creation revealed that the container's `local` timezone was UTC, turning “tomorrow at
+5pm” into 1pm Eastern, and that the successful action then exhausted its failure budget because the
+short user-facing answer began with “Created”. Compose now pins the single-operator deployment to
+`TZ=America/New_York`, while the finish-result boundary allows concise “Created…” confirmations but
+continues rejecting the other short retrospective meta summaries. The full suite passes 436 with two
+tests deselected; the 40 focused agent-loop and scheduling tests pass and Ruff is clean.
 
 ## Post-Phase 4 repair plan — URL-path credential gap closed (2026-07-17)
 

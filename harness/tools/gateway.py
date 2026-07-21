@@ -250,13 +250,18 @@ class ToolGateway:
         self.max_observation_redactions = max_observation_redactions
 
     def prepare(
-        self, tool_id: str, arguments: object, *, allowed_tools: set[str]
+        self,
+        tool_id: str,
+        arguments: object,
+        *,
+        allowed_tools: set[str],
+        allow_generated: bool = False,
     ) -> tuple[ToolSpec, dict[str, Any]]:
         """Authorize and normalize arguments without executing the tool."""
         spec = self.registry.get(tool_id)
         if spec is None or tool_id not in allowed_tools:
             raise ArgumentsInvalidError("tool_not_allowed")
-        validated = self.registry.validate(tool_id, arguments)
+        validated = self.registry.validate(tool_id, arguments, allow_generated=allow_generated)
         try:
             return spec, _validate_paths(self.workspace, spec, validated)
         except PathDeniedError as error:
@@ -292,7 +297,12 @@ class ToolGateway:
         idempotency_key: str | None = None,
     ) -> ToolResult:
         try:
-            spec, validated = self.prepare(tool_id, arguments, allowed_tools=allowed_tools)
+            spec, validated = self.prepare(
+                tool_id,
+                arguments,
+                allowed_tools=allowed_tools,
+                allow_generated=True,
+            )
         except ArgumentsInvalidError as error:
             reason = str(error)
             if reason not in {"tool_not_allowed", "path_denied"}:
@@ -672,9 +682,18 @@ class ToolGateway:
             verify=True,
         )
         body = output.get("body") if isinstance(output, dict) else None
-        if isinstance(output, dict) and "mcp_result" in output:
+        is_mcp = isinstance(output, dict) and "mcp_result" in output
+        if is_mcp:
             body = output["mcp_result"]
-        if isinstance(body, dict):
+        if is_mcp and output.get("_mcp_tool_error") is True:
+            status = "not_found"
+        elif is_mcp:
+            # MCP success is the protocol-level evidence that a lookup tool
+            # observed its target. Structured lookup tools may additionally
+            # report pending/missing through an explicit status field; plain
+            # text success (the common bridge shape) is still completed.
+            status = str(body.get("status", "completed")) if isinstance(body, dict) else "completed"
+        elif isinstance(body, dict):
             status = str(
                 body.get(
                     "status", "completed" if output.get("status_code", 500) < 300 else "not_found"

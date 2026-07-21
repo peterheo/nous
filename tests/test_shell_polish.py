@@ -1,9 +1,13 @@
 """Claude-Code-grade shell polish: banner, /status, /clear, tab completion,
-numbered confirmations, and two-tier tool-call rendering."""
+arrow-key confirmations, fallback numbered prompts, and tool-call rendering."""
 
 from __future__ import annotations
 
 import io
+import os
+import pty
+import sys
+import termios
 
 import httpx
 import pytest
@@ -146,7 +150,12 @@ def test_clear_command_clears_screen_and_redraws_banner():
     assert rendered.count("Nous") >= 2
 
 
-def _confirmation_fixture(answer_sequence):
+class _TTYBuffer(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _confirmation_fixture(answer_sequence, *, menu_keys=None):
     action = {
         "action_id": "action_deadbeef",
         "task_id": "task_deadbeef",
@@ -183,9 +192,15 @@ def _confirmation_fixture(answer_sequence):
         get_count += 1
         return _response(request, waiting if get_count == 1 else completed)
 
-    output = io.StringIO()
+    output = _TTYBuffer() if menu_keys is not None else io.StringIO()
     feed = iter(answer_sequence)
-    console = Console(output=output, input_fn=lambda _prompt: next(feed), color=False)
+    key_feed = iter(menu_keys or [])
+    console = Console(
+        output=output,
+        input_fn=lambda _prompt: next(feed),
+        menu_input_fn=(lambda: next(key_feed)) if menu_keys is not None else None,
+        color=False,
+    )
     client = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test")
     ui = AgentUI(
         client,
@@ -215,6 +230,47 @@ def test_confirmation_number_two_detaches_without_confirming():
         result = ui.watch("task_deadbeef")
     assert result is None
     assert ("POST", "/task/task_deadbeef/confirm") not in calls
+
+
+def test_confirmation_arrow_up_from_safe_default_approves():
+    ui, output, client, calls = _confirmation_fixture([], menu_keys=["\x1b[A", "\r"])
+    with client:
+        result = ui.watch("task_deadbeef")
+    rendered = output.getvalue()
+    assert result["task"]["status"] == "completed"
+    assert "↑/↓ select" in rendered
+    assert ("POST", "/task/task_deadbeef/confirm") in calls
+
+
+def test_confirmation_enter_keeps_safe_default_waiting():
+    ui, _output, client, calls = _confirmation_fixture([], menu_keys=["\r"])
+    with client:
+        result = ui.watch("task_deadbeef")
+    assert result is None
+    assert ("POST", "/task/task_deadbeef/confirm") not in calls
+
+
+def test_confirmation_arrow_down_selects_cancel():
+    ui, _output, client, calls = _confirmation_fixture([], menu_keys=["\x1b[B", "\r"])
+    with client:
+        result = ui.watch("task_deadbeef")
+    assert result["task"]["status"] == "completed"
+    assert ("POST", "/task/task_deadbeef/cancel") in calls
+
+
+def test_arrow_menu_reads_a_real_terminal_and_restores_its_mode(monkeypatch):
+    master_fd, slave_fd = pty.openpty()
+    terminal_input = os.fdopen(slave_fd, "r", encoding="utf-8")
+    original_mode = termios.tcgetattr(slave_fd)
+    try:
+        monkeypatch.setattr(sys, "stdin", terminal_input)
+        os.write(master_fd, b"\x1b[A\r")
+        console = Console(output=_TTYBuffer(), color=False)
+        assert console.choose(("Yes", "No", "Cancel"), selected=1) == 0
+        assert termios.tcgetattr(slave_fd) == original_mode
+    finally:
+        terminal_input.close()
+        os.close(master_fd)
 
 
 def test_completed_tool_call_renders_two_tier_receipt():

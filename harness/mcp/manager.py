@@ -175,6 +175,13 @@ class MCPManager:
                 result["enum"] = item["enum"][:100]
             if isinstance(item.get("maxLength"), int) and item["maxLength"] > 0:
                 result["maxLength"] = item["maxLength"]
+            # Preserve only locally implemented, constant-time formats. Raw
+            # server regexes remain stripped to avoid importing ReDoS or
+            # unsupported validation semantics into the gateway.
+            if item.get("format") == "base32hex_id":
+                result["format"] = "base32hex_id"
+                if item.get("x-nous-generated") == "idempotency-sha256-hex-32":
+                    result["x-nous-generated"] = "idempotency-sha256-hex-32"
             if result.get("type") == "object" and isinstance(item.get("properties"), dict):
                 result["properties"] = {
                     str(name): field(child) for name, child in item["properties"].items()
@@ -253,19 +260,35 @@ class MCPManager:
                     selected_tool=verify_tool,
                     selected_key=verify_key,
                 ):
+                    key = str(selected_key)
+                    # Some MCP tools expose their stable provider identifier
+                    # directly (for example, Google Calendar's event_id).
+                    # Reconcile the exact confirmed value when present; tools
+                    # that rely on Nous's internal idempotency key retain the
+                    # original fallback behavior.
+                    value = arguments.get(key, arguments["_idempotency_key"])
                     return McpRequest(
                         server_name,
                         str(selected_tool),
-                        {str(selected_key): arguments["_idempotency_key"]},
+                        {key: value},
                     )
 
+            input_schema = self._schema(tool.input_schema, self.settings.schema_max_bytes)
+            generated_id_params = tuple(
+                sorted(
+                    name
+                    for name, field in input_schema.get("properties", {}).items()
+                    if isinstance(field, dict)
+                    and field.get("x-nous-generated") == "idempotency-sha256-hex-32"
+                )
+            )
             specs.append(
                 ToolSpec(
                     tool_id=f"mcp.{config.name}.{tool.name}",
                     description=self._description(
                         config.name, tool.description, self.settings.description_max_chars
                     ),
-                    input_schema=self._schema(tool.input_schema, self.settings.schema_max_bytes),
+                    input_schema=input_schema,
                     handler=handler,
                     verify=verify,
                     timeout_s=(
@@ -290,6 +313,7 @@ class MCPManager:
                     mcp_tool_name=tool.name,
                     mcp_verify_tool=policy.verify_tool if policy else None,
                     mcp_verify_key_param=policy.verify_key_param if policy else None,
+                    generated_id_params=generated_id_params,
                     max_retries=0 if receipt == "transactional" else 1,
                 )
             )

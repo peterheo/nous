@@ -86,10 +86,11 @@ nous
 
 `nous shell` remains an explicit alias. The shell accepts natural-language tasks one after another
 and renders a conversational result alongside concise plan progress, relevant-memory use, readable
-tool activity, questions, and approval gates. Transient work states animate in place instead of
-filling the transcript. One task session is created lazily and reused for the life of the shell,
-giving referential follow-ups bounded access to prior terminal tasks. Slash commands provide durable
-task control:
+tool activity, questions, and approval gates. Approval gates use ↑/↓ to select an action and Enter
+to confirm it, with the safe “keep waiting” choice selected by default. Transient work states animate
+in place instead of filling the transcript. One task session is created lazily and reused for the
+life of the shell, giving referential follow-ups bounded access to prior terminal tasks. Slash
+commands provide durable task control:
 
 ```text
 /new
@@ -127,10 +128,11 @@ Tasks have snapshotted step, tool-call, failure, revision, and deadline budgets.
 durably and resume after restart. Planning and decision calls retrieve semantic memories relevant to
 the task goal, independently of whether the task is attached to a chat session. The local agent tools
 can list directories, inspect file metadata, read and search text files, calculate bounded arithmetic,
-and report local or UTC time. `write_file` can create files under `[workspace].root`; overwriting an
-existing file pauses for confirmation bound to that exact action and arguments. Absolute paths,
-parent traversal, symlinks, file deletion, command execution, and writes outside the workspace remain
-denied.
+and report local or UTC time. The Compose deployment pins local wall-clock time to
+`America/New_York`; change its `TZ` environment value if the operator moves timezones. `write_file`
+can create files under `[workspace].root`; overwriting an existing file pauses for confirmation bound
+to that exact action and arguments. Absolute paths, parent traversal, symlinks, file deletion,
+command execution, and writes outside the workspace remain denied.
 
 ## External tools, egress, and credentials
 
@@ -334,9 +336,13 @@ python -m harness.cli.mcp policy gcal update_event \
   --data-category "event title, times, description, location"
 ```
 
-All four tools remain confirmation-always. `create_event` requires a
-caller-supplied lowercase base32hex event ID (a random hex ID satisfies the
-constraint), allowing `get_event` reconciliation. `update_event` remains
+All four tools remain confirmation-always. For `create_event`, Nous derives a
+lowercase base32hex provider ID from the durable action idempotency key before
+the action is persisted and shown for confirmation. The ID is therefore stable
+for recovery and covered by the confirmed argument hash; `get_event` reconciles
+that exact value. If Google reports a duplicate insert, the bridge accepts it as
+an idempotent replay only after fetching the event and matching the requested
+fields; a mismatch is an `event_id_collision`. `update_event` remains
 transactional because a lookup cannot prove which patch produced the current
 state. Access tokens are refreshed at call time, cached only in bridge memory,
 and refreshed once after a 401; credential fields and derived access tokens are
@@ -345,7 +351,8 @@ redacted from successful results and errors.
 Discovered tools appear as `mcp.<server>.<tool>` and default to external, always-confirmed,
 transactional actions. Server annotations never relax policy. An operator may relax a specific
 tool only after reviewing its definition; verifiable overrides must name a same-server lookup tool
-and idempotency-key parameter:
+and lookup-key parameter. If the confirmed write arguments contain a field with that name, Nous
+reuses its exact value; otherwise it supplies the action's internal idempotency key:
 
 ```bash
 python -m harness.cli.mcp policy docs search --confirmation not_required
