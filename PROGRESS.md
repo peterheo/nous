@@ -1,5 +1,17 @@
 # Progress
 
+## Post-Phase 4 repair — step-budget loop breaker (2026-07-21)
+
+Fixed a live `budget exhausted: max_steps` failure where a two-operation calendar request completed the
+first write, failed to find the second event, then spun on nine consecutive `decision_refused:
+step_not_active` decisions after a plan revision — draining the step budget without ever tripping the
+faster consecutive-failure budget. The `complete_step` refusal for a missing or non-active step now
+increments `failures`/`consecutive_failures` (symmetric with the `call_tool` deny path), so repeated
+misdirection fails fast on `max_consecutive_failures` (~3 steps) with a partial result naming the
+completed steps, instead of silently exhausting `max_steps`. Progress still resets the counter, so
+healthy tasks are unaffected. A new test-first regression proves fast-fail via `max_consecutive_failures`
+rather than `max_steps`; the full offline suite passes 440 with two deselected and Ruff is clean.
+
 ## Post-Phase 5 repair — deterministic Calendar create IDs (2026-07-20)
 
 Fixed the live `mcp_tool_error` caused by the model reusing an existing Google

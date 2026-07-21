@@ -647,6 +647,63 @@ async def test_unknown_tool_replan_names_allowed_tools_and_repairs(runtime):
 
 
 @pytest.mark.asyncio
+async def test_repeated_step_not_active_refusal_fails_fast(runtime):
+    # A model that keeps proposing complete_step for a step that is not the
+    # active one makes no progress. It must trip max_consecutive_failures
+    # quickly rather than silently draining max_steps.
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Record claim",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Claimed", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [{"decision": "complete_step", "step_id": "step_does_not_exist"}] * 12,
+    )
+    task = tasks.create(
+        database,
+        goal="Record a claim",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_spin",
+        enqueue=False,
+    )
+    for _ in range(14):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_spin",
+        )
+        if tasks.get(database, task.task_id).status in tasks.TERMINAL_STATUSES:
+            break
+
+    final = tasks.get(database, task.task_id)
+    assert final.status == "failed"
+    budget_events = [e for e in events.list_events(database) if e.type == "budget_exhausted"]
+    assert budget_events, "expected a budget_exhausted event"
+    assert budget_events[-1].payload == {"budget": "max_consecutive_failures"}
+    # It fails fast, well before draining the step budget.
+    assert int(final.spent["steps"]) < int(final.budgets["max_steps"])
+    assert int(final.spent["consecutive_failures"]) >= int(
+        final.budgets["max_consecutive_failures"]
+    )
+    refusals = [e for e in events.list_events(database) if e.type == "decision_refused"]
+    assert any(e.payload.get("reason") == "step_not_active" for e in refusals)
+
+
+@pytest.mark.asyncio
 async def test_invalid_decision_repairs_once(runtime):
     database, _workspace, registry, gateway = runtime
     fake = FakeLLM()

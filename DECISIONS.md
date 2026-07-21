@@ -1,5 +1,14 @@
 # Decisions
 
+## No-progress complete_step refusals count as failures (2026-07-21)
+
+A `complete_step` decision aimed at no active step or the wrong step now increments the task's
+`failures`/`consecutive_failures`, matching the existing `call_tool` deny path. This is a resilience
+repair, not a policy change: it amends no spec, budget value, or stop line. It only removes an
+accounting asymmetry so that a model stuck proposing misdirected completions trips
+`max_consecutive_failures` quickly instead of silently draining `max_steps`. The `decision_refused`
+event and payload are unchanged; progress continues to reset the consecutive counter.
+
 ## Calendar create IDs are infrastructure-owned (2026-07-20)
 
 The caller-supplied-ID clause in the 2026-07-19 Calendar decision is

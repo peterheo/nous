@@ -772,10 +772,20 @@ async def run_iteration(
     elif kind == "complete_step":
         if step is None or (decision.get("step_id") and decision["step_id"] != step.step_id):
             reason = "all_steps_complete_use_finish" if all_steps_complete else "step_not_active"
-            tasks.record_event(
+            # A complete_step aimed at no active step (or the wrong one) makes no
+            # progress. Count it toward the failure budget — symmetric with the
+            # call_tool deny path (deny_decision) — so repeated misdirection
+            # trips max_consecutive_failures fast instead of silently draining
+            # max_steps. Progress resets consecutive_failures as usual.
+            current = tasks.get(database, task_id)
+            spent = dict(current.spent)
+            spent["failures"] = int(spent.get("failures", 0)) + 1
+            spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+            tasks.update_runtime(
                 database,
                 task_id,
                 trace_id=trace_id,
+                spent=spent,
                 event_type="decision_refused",
                 payload={"reason": reason},
             )
