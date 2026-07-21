@@ -18,34 +18,54 @@ was ratified, built, and posture-verified (M26–M29, 2026-07-19);
 `BUILD_SPEC_PHASE7.md` governs it with zero stop-line amendments and
 `PHASE7_GATES.md` records its green posture. `DESIGN_PHASE7_INGESTION.md`
 remains the superseded draft;
-`OPERATIONS_DURABILITY.md` remains a draft with no authority.
+`OPERATIONS_DURABILITY.md` remains non-normative: Workstreams A and B
+have been executed and verified, while Workstream C is unstarted.
 `DESIGN_OBSERVATION_TOKEN_REDACTION.md` was ratified 2026-07-19
 (DECISIONS.md entry naming its §4 amendments; §8 questions answered as
 proposed): tool observations get in-place token redaction with a re-scan
 backstop and a >10-redaction density cutoff. Implementation and the required
 live sqlite.org/wal.html re-verification completed 2026-07-19.
 
+## Repository layout
+Authored documentation lives under `docs/` (reorganized 2026-07-20):
+- `docs/specs/` — normative build specs; `docs/specs/drafts/` holds unratified
+  Phase 8–12 and mobile drafts.
+- `docs/design/` — rationale docs (`cognitive_agent_harness_design_v*`) and
+  `DESIGN_*` notes.
+- `docs/gates/` — generated phase-posture reports (`PHASE*_GATES.md`).
+- `docs/operations/` — operations plans (`OPERATIONS_DURABILITY.md`).
+- `docs/project/` — living project records (`RISKS.md`, `DECISIONS.md`,
+  `PROGRESS.md`).
+- `docs/phase3/` — legacy Phase 3 records.
+
+Root keeps `CLAUDE.md` and `README.md`; `build_history/` is unchanged. Note:
+`DECISIONS.md`, `PROGRESS.md`, and `cognitive_agent_harness_design_v7.md` are
+still in the project root pending commit of in-flight edits, then move into
+`docs/project/` and `docs/design/` respectively.
+
 ## Authority order
-1. `BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
-2. `BUILD_SPEC_PHASE3.md` — normative for Phase 3 work only; its entry
+1. `docs/specs/BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
+2. `docs/specs/BUILD_SPEC_PHASE3.md` — normative for Phase 3 work only; its entry
    gate governs whether any Phase 3 code may be written.
-3. `BUILD_SPEC_PHASE4.md` — normative for Phase 4 work only; double-gated:
+3. `docs/specs/BUILD_SPEC_PHASE4.md` — normative for Phase 4 work only; double-gated:
    its §0 entry gate governs Part I, and each Part II item additionally
    requires its §7 metric trigger recorded before any code.
-4. `BUILD_SPEC_PHASE5.md` — normative for MCP scope only; where it and
+4. `docs/specs/BUILD_SPEC_PHASE5.md` — normative for MCP scope only; where it and
    prior text differ on MCP scope, it wins, but only through the stop-line
    amendments named in its §0.2. Its §0 entry gate governs M18+.
-5. `BUILD_SPEC_PHASE6.md` — normative for scheduled-origination scope only;
+5. `docs/specs/BUILD_SPEC_PHASE6.md` — normative for scheduled-origination scope only;
    where it and prior text differ on that scope, it wins, but only through
    the single stop-line amendment named in its §0.2. Its §0 entry gate
    governs M23+.
-6. `BUILD_SPEC_PHASE7.md` — normative for passive-ingestion and external
+6. `docs/specs/BUILD_SPEC_PHASE7.md` — normative for passive-ingestion and external
    memory-provenance scope only; it amends no prior stop line. Its §0 entry
    gate governs M27+.
-7. `cognitive_agent_harness_design_v6.md` — rationale and background only.
-   Supersedes v5 as the current rationale document;
-   `cognitive_agent_harness_design_v5.md` is retained unchanged as the
-   predictive record the build was measured against.
+7. `cognitive_agent_harness_design_v7.md` (project root, pending move to
+   `docs/design/`) — rationale and background only. Supersedes v6
+   (`docs/design/cognitive_agent_harness_design_v6.md`), retained unchanged as
+   the Phase 1–7 closeout snapshot; v5
+   (`docs/design/cognitive_agent_harness_design_v5.md`) remains the predictive
+   record.
 8. This file — working conventions.
 
 ## Workflow
@@ -73,11 +93,14 @@ live sqlite.org/wal.html re-verification completed 2026-07-19.
   built, notable choices, and how it was verified. Live verifications get
   their own file under `verification/`. `PROGRESS.md` stays one paragraph;
   the detail lives here.
-- At each phase gate, review every row in `RISKS.md` alongside the Phase 4 §7 sophistication ledger.
+- At each phase gate, review every row in `docs/project/RISKS.md` alongside the Phase 4 §7 sophistication ledger.
 - Commit per milestone with message `M<n>: <summary>`.
 
 ## Commands
 - Test: `pytest -q` (offline; never requires a running model)
+- Test-suite audit and consolidation proposal: `TEST_SUITE_MAINTENANCE.md`
+  (`pytest -q` remains the full offline command until a recorded workflow
+  change)
 - Live smoke (optional, needs servers): `pytest -q -m live`
 - Lint: `ruff check .` and `ruff format .`
 - Run: `uvicorn harness.api.app:app --port 8321`

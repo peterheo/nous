@@ -113,7 +113,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build the Phase 5 MCP posture report.")
     parser.add_argument("input", type=Path)
     parser.add_argument("--database", type=Path, default=Path("harness.db"))
-    parser.add_argument("--output", type=Path, default=Path("PHASE5_GATES.md"))
+    parser.add_argument("--output", type=Path, default=Path("docs/gates/PHASE5_GATES.md"))
     parser.add_argument("--json-report", type=Path, default=Path("data/phase5_mcp_report.json"))
     args = parser.parse_args()
     measurements = _load(args.input)

@@ -119,7 +119,7 @@ def _load(path: Path) -> list[ScheduleScenarioMeasurement]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the Phase 6 schedule posture report.")
     parser.add_argument("input", type=Path)
-    parser.add_argument("--output", type=Path, default=Path("PHASE6_GATES.md"))
+    parser.add_argument("--output", type=Path, default=Path("docs/gates/PHASE6_GATES.md"))
     parser.add_argument(
         "--json-report", type=Path, default=Path("data/phase6_schedule_report.json")
     )

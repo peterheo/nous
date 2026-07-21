@@ -139,7 +139,7 @@ def _load(path: Path) -> list[ExternalScenarioMeasurement]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the Phase 4 external posture report.")
     parser.add_argument("input", type=Path)
-    parser.add_argument("--output", type=Path, default=Path("PHASE4_GATES.md"))
+    parser.add_argument("--output", type=Path, default=Path("docs/gates/PHASE4_GATES.md"))
     parser.add_argument(
         "--json-report", type=Path, default=Path("data/phase4_external_report.json")
     )

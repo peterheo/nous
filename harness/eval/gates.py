@@ -1,7 +1,7 @@
-"""Aggregate Phase 2 gate measurements into PHASE2_GATES.md's auto block.
+"""Aggregate Phase 2 gate measurements into docs/gates/PHASE2_GATES.md's auto block.
 
 Usage: python -m harness.eval.gates [--database harness.db]
-                                    [--gates-file PHASE2_GATES.md]
+                                    [--gates-file docs/gates/PHASE2_GATES.md]
                                     [--facts tests/golden/facts_user.jsonl]
                                     [--judgments data/injection_judgments.jsonl]
                                     [--golden-report data/golden-user-report.json]
@@ -164,9 +164,9 @@ async def _live_golden(facts_path: Path, report_path: Path) -> dict[str, object]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Refresh the PHASE2_GATES.md auto block.")
+    parser = argparse.ArgumentParser(description="Refresh the docs/gates/PHASE2_GATES.md auto block.")
     parser.add_argument("--database", default="harness.db")
-    parser.add_argument("--gates-file", default="PHASE2_GATES.md")
+    parser.add_argument("--gates-file", default="docs/gates/PHASE2_GATES.md")
     parser.add_argument("--facts", default="tests/golden/facts_user.jsonl")
     parser.add_argument("--judgments", default="data/injection_judgments.jsonl")
     parser.add_argument("--judgment-window", default="data/gate2_window.json")

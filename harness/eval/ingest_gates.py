@@ -136,7 +136,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build the Phase 7 ingestion posture report.")
     parser.add_argument("input", type=Path)
     parser.add_argument("--database", type=Path, default=Path("harness.db"))
-    parser.add_argument("--output", type=Path, default=Path("PHASE7_GATES.md"))
+    parser.add_argument("--output", type=Path, default=Path("docs/gates/PHASE7_GATES.md"))
     parser.add_argument("--json-report", type=Path, default=Path("data/phase7_ingest_report.json"))
     args = parser.parse_args()
     report = build_report(Database(args.database), _load(args.input))
