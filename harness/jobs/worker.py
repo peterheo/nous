@@ -5,7 +5,13 @@ from __future__ import annotations
 import asyncio
 import time
 
-from harness.config import ContextSettings, IngestSettings, MemorySettings, ScheduleSettings
+from harness.config import (
+    ArtifactMemorySettings,
+    ContextSettings,
+    IngestSettings,
+    MemorySettings,
+    ScheduleSettings,
+)
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
@@ -58,6 +64,7 @@ class Worker:
         agent_gateway: ToolGateway | None = None,
         context_settings: ContextSettings | None = None,
         agent_memory_settings: MemorySettings | None = None,
+        artifact_memory_settings: ArtifactMemorySettings | None = None,
         ingest_settings: IngestSettings | None = None,
         embedding_query_prefix: str = "",
         workspace=None,
@@ -80,6 +87,7 @@ class Worker:
         self.agent_gateway = agent_gateway
         self.context_settings = context_settings
         self.agent_memory_settings = agent_memory_settings
+        self.artifact_memory_settings = artifact_memory_settings
         self.ingest_settings = ingest_settings
         self.embedding_query_prefix = embedding_query_prefix
         self.workspace = workspace
@@ -162,14 +170,30 @@ class Worker:
                 recent_turn_budget=self.recent_turn_budget,
                 consolidation_trigger_sessions=self.consolidation_trigger_sessions,
             )
-        job = jobs.claim_next(self.database, kinds={"extract", "embed", "summarize", "consolidate"})
+        job = jobs.claim_next(
+            self.database,
+            kinds={"distill_action", "extract", "embed", "summarize", "consolidate"},
+        )
         if job is None:
             return False
         trace_id = str(job.payload.get("trace_id") or new_id("trace"))
         session_id_value = job.payload.get("session_id")
         session_id = str(session_id_value) if session_id_value is not None else None
         try:
-            if job.kind == "extract":
+            if job.kind == "distill_action":
+                if self.agent_registry is None or self.artifact_memory_settings is None:
+                    raise ValueError("artifact memory worker is not configured")
+                from harness.memory.artifacts import distill_action
+
+                distill_action(
+                    self.database,
+                    self.agent_registry,
+                    settings=self.artifact_memory_settings,
+                    action_id=str(job.payload["action_id"]),
+                    source_event_id=str(job.payload["source_event_id"]),
+                    trace_id=trace_id,
+                )
+            elif job.kind == "extract":
                 await extract_job(
                     self.database,
                     self.llm,

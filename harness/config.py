@@ -137,6 +137,14 @@ class IngestSettings(_Config):
     default_sensitivity: str = Field(default="personal", pattern="^(public|personal|sensitive)$")
 
 
+class ArtifactMemorySettings(_Config):
+    enabled: bool = False
+    calendar_enabled: bool = True
+    calendar_retention_days: int = Field(default=30, ge=0, le=3650)
+    calendar_tool_prefixes: tuple[str, ...] = ("mcp.gcal.",)
+    answer_distillation_enabled: bool = False
+
+
 class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
@@ -153,6 +161,7 @@ class Settings(_Config):
     mcp: MCPSettings = MCPSettings()
     schedules: ScheduleSettings = ScheduleSettings()
     ingest: IngestSettings = IngestSettings()
+    artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:
         """Return the maximum budget values an operator-ratified template may use."""

@@ -1044,6 +1044,7 @@ def complete_action(
     ok: bool,
     trace_id: str,
     side_effect: bool = False,
+    distill_action: bool = False,
 ) -> Action:
     now = utc_now()
     with transaction(database) as connection:
@@ -1081,7 +1082,7 @@ def complete_action(
                 "UPDATE tasks SET pending_action_id = NULL, updated_at = ? WHERE task_id = ?",
                 (now, row["task_id"]),
             )
-        events.append(
+        completion_event = events.append(
             connection,
             trace_id=trace_id,
             session_id=task_row["session_id"],
@@ -1089,6 +1090,19 @@ def complete_action(
             event_type="action_completed" if not cancelled else "action_denied",
             payload={"action_id": action_id, "status": action_status, "tool_id": row["tool_id"]},
         )
+        if distill_action and ok and not cancelled:
+            jobs.enqueue_in_transaction(
+                connection,
+                kind="distill_action",
+                payload={
+                    "action_id": action_id,
+                    "source_event_id": completion_event.event_id,
+                    "session_id": task_row["session_id"],
+                    "task_id": row["task_id"],
+                    "trace_id": trace_id,
+                },
+                priority=2,
+            )
         if not cancelled:
             events.append(
                 connection,

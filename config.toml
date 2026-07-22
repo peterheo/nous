@@ -101,3 +101,10 @@ enabled = false
 max_items_per_run = 50
 max_new_memories_per_run = 20
 default_sensitivity = "personal"
+
+[artifact_memory]
+enabled = true
+calendar_enabled = true
+calendar_retention_days = 30
+calendar_tool_prefixes = ["mcp.gcal."]
+answer_distillation_enabled = false

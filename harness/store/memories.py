@@ -15,6 +15,7 @@ from harness.store import core, events, jobs
 from harness.store.db import Database, transaction
 
 InjectionHook = Callable[[sqlite3.Connection], None]
+MemoryWriteHook = Callable[[sqlite3.Connection, "Memory"], None]
 
 _TRUST = {
     "assistant_claim": 1,
@@ -42,6 +43,7 @@ class Memory:
     confidence: str
     valid_from: str
     valid_until: str | None
+    expires_at: str | None
     supersedes: str | None
     pinned_by_user: bool
     sensitivity: str
@@ -77,6 +79,7 @@ def _from_row(row: sqlite3.Row) -> Memory:
         confidence=row["confidence"],
         valid_from=row["valid_from"],
         valid_until=row["valid_until"],
+        expires_at=row["expires_at"],
         supersedes=row["supersedes"],
         pinned_by_user=bool(row["pinned_by_user"]),
         sensitivity=row["sensitivity"],
@@ -101,38 +104,47 @@ def get(database: Database, memory_id: str) -> Memory:
 
 
 def list_current(database: Database) -> list[Memory]:
+    now = utc_now()
     with closing(database.connect()) as connection:
         rows = connection.execute(
             "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
-            "ORDER BY created_at, memory_id"
+            "AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, memory_id",
+            (now,),
         ).fetchall()
     return [_from_row(row) for row in rows]
 
 
 def list_core_eligible(database: Database) -> list[Memory]:
     """Return current non-external memories eligible for automatic consolidation."""
+    now = utc_now()
     with closing(database.connect()) as connection:
         rows = connection.execute(
             "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
-            "AND ingest_item_id IS NULL ORDER BY created_at, memory_id"
+            "AND (expires_at IS NULL OR expires_at > ?) AND ingest_item_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM memory_artifacts a WHERE a.memory_id = memories.memory_id) "
+            "ORDER BY created_at, memory_id",
+            (now,),
         ).fetchall()
     return [_from_row(row) for row in rows]
 
 
 def search_current(database: Database, query: str | None = None) -> list[Memory]:
     """List current memories, optionally using a literal substring search."""
+    now = utc_now()
     with closing(database.connect()) as connection:
         if query:
             pattern = f"%{query}%"
             rows = connection.execute(
                 "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
+                "AND (expires_at IS NULL OR expires_at > ?) "
                 "AND (value LIKE ? OR subject_key LIKE ?) ORDER BY created_at DESC, memory_id",
-                (pattern, pattern),
+                (now, pattern, pattern),
             ).fetchall()
         else:
             rows = connection.execute(
                 "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
-                "ORDER BY created_at DESC, memory_id"
+                "AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, memory_id",
+                (now,),
             ).fetchall()
     return [_from_row(row) for row in rows]
 
@@ -152,13 +164,15 @@ def scan_text_fields(database: Database) -> list[tuple[str, str, str, str]]:
 
 
 def search_fts(database: Database, query: str) -> list[str]:
+    now = utc_now()
     with closing(database.connect()) as connection:
         rows = connection.execute(
             "SELECT m.memory_id FROM memories_fts f "
             "JOIN memories m ON m.rowid = f.rowid "
             "WHERE memories_fts MATCH ? AND m.valid_until IS NULL AND m.tombstoned = 0 "
+            "AND (m.expires_at IS NULL OR m.expires_at > ?) "
             "ORDER BY rank, m.memory_id",
-            (query,),
+            (query, now),
         ).fetchall()
     return [row["memory_id"] for row in rows]
 
@@ -219,8 +233,9 @@ def write_embedding(
         raise ValueError(f"embedding has dimension {len(embedding)}, expected {dimension}")
     with transaction(database) as connection:
         current = connection.execute(
-            "SELECT 1 FROM memories WHERE memory_id = ? AND valid_until IS NULL AND tombstoned = 0",
-            (memory_id,),
+            "SELECT 1 FROM memories WHERE memory_id = ? AND valid_until IS NULL AND tombstoned = 0 "
+            "AND (expires_at IS NULL OR expires_at > ?)",
+            (memory_id, utc_now()),
         ).fetchone()
         if current is None:
             return False
@@ -288,13 +303,15 @@ def _insert(
     pinned_by_user: bool,
     sensitivity: str,
     now: str,
+    expires_at: str | None = None,
+    retention_policy: str = "default",
 ) -> Memory:
     connection.execute(
         "INSERT INTO memories "
         "(memory_id, type, subject_key, value, source_type, source_event_id, source_span, "
-        "ingest_item_id, injection_allowed, confidence, valid_from, supersedes, "
-        "pinned_by_user, sensitivity, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "ingest_item_id, injection_allowed, confidence, valid_from, expires_at, supersedes, "
+        "pinned_by_user, sensitivity, retention_policy, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             memory_id,
             memory_type,
@@ -307,9 +324,11 @@ def _insert(
             int(injection_allowed),
             confidence,
             now,
+            expires_at,
             supersedes,
             int(pinned_by_user),
             sensitivity,
+            retention_policy,
             now,
         ),
     )
@@ -335,6 +354,9 @@ def write_candidate(
     allow_pinned_supersession: bool = False,
     expected_current_id: str | None = None,
     after_old_update: InjectionHook | None = None,
+    expires_at: str | None = None,
+    retention_policy: str = "default",
+    after_write: MemoryWriteHook | None = None,
 ) -> WriteResult:
     """Write, supersede, conflict, or suppress one candidate in one transaction."""
     memory_id = new_id("mem")
@@ -379,6 +401,18 @@ def write_candidate(
             and old.source_span == source_span
             and old.source_type == source_type
         ):
+            if old.expires_at != expires_at or old.retention_policy != retention_policy:
+                connection.execute(
+                    "UPDATE memories SET expires_at = ?, retention_policy = ? WHERE memory_id = ?",
+                    (expires_at, retention_policy, old.memory_id),
+                )
+                old = _from_row(
+                    connection.execute(
+                        "SELECT * FROM memories WHERE memory_id = ?", (old.memory_id,)
+                    ).fetchone()
+                )
+            if after_write is not None:
+                after_write(connection, old)
             return WriteResult(status="duplicate", memory=old)
         if old is not None and (
             (old.pinned_by_user and not allow_pinned_supersession)
@@ -424,7 +458,11 @@ def write_candidate(
             pinned_by_user=pinned_by_user,
             sensitivity=sensitivity,
             now=now,
+            expires_at=expires_at,
+            retention_policy=retention_policy,
         )
+        if after_write is not None:
+            after_write(connection, memory)
         event_type = "memory_superseded" if old else "memory_written"
         events.append(
             connection,
@@ -694,6 +732,11 @@ def tombstone_in_transaction(
         (memory_id,),
     )
     connection.execute(
+        "UPDATE memory_artifacts SET disabled_at = COALESCE(disabled_at, ?), updated_at = ? "
+        "WHERE memory_id = ?",
+        (now, now, memory_id),
+    )
+    connection.execute(
         "INSERT OR REPLACE INTO tombstones(subject_key, source_span_hash, deleted_at) "
         "VALUES (?, ?, ?)",
         (subject_key, source_span_hash(source_span), now),
@@ -757,6 +800,11 @@ def delete(
             "UPDATE memories SET value = '', source_span = NULL, tombstoned = 1 "
             "WHERE memory_id = ?",
             (memory_id,),
+        )
+        connection.execute(
+            "UPDATE memory_artifacts SET disabled_at = COALESCE(disabled_at, ?), updated_at = ? "
+            "WHERE memory_id = ?",
+            (utc_now(), utc_now(), memory_id),
         )
         if after_record_update is not None:
             after_record_update(connection)

@@ -44,6 +44,8 @@ def main() -> None:
     pin.add_argument("--off", action="store_true")
     delete = commands.add_parser("delete")
     delete.add_argument("memory_id")
+    provenance = commands.add_parser("provenance")
+    provenance.add_argument("memory_id")
     commands.add_parser("core")
     commands.add_parser("core-pending")
     core_edit = commands.add_parser("core-edit")
@@ -72,6 +74,8 @@ def main() -> None:
             )
         elif args.command == "delete":
             response = client.delete(f"/memory/{args.memory_id}")
+        elif args.command == "provenance":
+            response = client.get(f"/memory/{args.memory_id}/provenance")
         elif args.command == "core":
             response = client.get("/core-memory")
         elif args.command == "core-pending":

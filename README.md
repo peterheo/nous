@@ -73,6 +73,7 @@ Memory and core-digest management:
 python -m harness.cli.memory --help
 python -m harness.cli.memory list
 python -m harness.cli.memory search timezone
+python -m harness.cli.memory provenance mem_1234abcd
 python -m harness.cli.memory core-pending
 ```
 
@@ -84,6 +85,16 @@ fact. One-off task mechanics are not treated as durable profile facts, and gener
 goals or raw tool/calendar observations do not enter this path. Obvious medical, mental-health,
 financial, intimate, and authentication facts are stored as sensitive; they are eligible for recall
 only when the current request explicitly names a sensitive topic.
+
+Successful allowlisted Google Calendar `create_event`, `get_event`, and `update_event` actions also
+produce deterministic cross-session artifact memory when `[artifact_memory].enabled = true`. The
+worker projects only the provider event identity, title, exact bounds, location, and status from the
+durable receipt; it never asks a model to interpret Calendar text. Human-readable recall is labeled
+`[tool:gcal]`, while the provider ID and timestamps are supplied in a separate data-only reference
+block. Updates supersede the prior observation, events expire after their end plus the configured
+retention window, and deleting the memory disables recreation from later observations. Arbitrary
+assistant answers and unknown tool output remain in operational history and are not promoted into
+trusted memory. Inspect the complete action/event links with the `provenance` command above.
 
 Bounded agent tasks are disabled by the code default. This repository's deployment `config.toml`
 currently enables them for the live Phase 3→4 measurement window; otherwise set
@@ -578,7 +589,7 @@ The generated database and report are local evaluation artifacts and should not 
 - `POST /task`; `GET /task/{id}`; `GET /tasks?status=`
 - `POST /task/{id}/confirm`, `/reply`, `/cancel`
 - `GET /health`
-- `GET`, `POST`, `PATCH`, `DELETE /memory`
+- `GET`, `POST`, `PATCH`, `DELETE /memory`; `GET /memory/{id}/provenance`
 - `GET`, `PUT /core-memory`
 - `GET /core-memory/pending`
 - `POST /core-memory/approve`

@@ -219,6 +219,7 @@ async def _execute_action(
         ok=result.ok,
         trace_id=trace_id,
         side_effect=(spec is not None and spec.side_effect_level != "none"),
+        distill_action=(spec is not None and spec.memory_distillation is not None),
     )
     if result.ok and llm is not None and ingest_settings is not None and ingest_settings.enabled:
         from harness.ingest import pipeline as ingest_pipeline
@@ -585,6 +586,7 @@ async def run_iteration(
                 ok=ok,
                 trace_id=trace_id,
                 side_effect=ok,
+                distill_action=(spec.memory_distillation is not None),
             )
             return
         if action.requires_confirmation and action.confirmed_at and task.status == "running":

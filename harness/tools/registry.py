@@ -45,6 +45,7 @@ class ToolSpec:
     mcp_verify_tool: str | None = None
     mcp_verify_key_param: str | None = None
     generated_id_params: tuple[str, ...] = ()
+    memory_distillation: str | None = None
 
     def disclosure(self, *, host: str | None = None, opt_in_source: str) -> dict[str, object]:
         selected_host = host or (self.hosts[0] if self.hosts else None)
@@ -129,6 +130,8 @@ class ToolRegistry:
             object.__setattr__(spec, "max_retries", 0)
         if len(set(spec.generated_id_params)) != len(spec.generated_id_params):
             raise ToolRegistrationError(f"duplicate generated argument for {spec.tool_id}")
+        if spec.memory_distillation not in {None, "calendar_event"}:
+            raise ToolRegistrationError(f"invalid memory distillation for {spec.tool_id}")
         properties = spec.input_schema.get("properties", {})
         required = spec.input_schema.get("required", [])
         for name in spec.generated_id_params:

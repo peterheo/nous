@@ -315,6 +315,11 @@ class MCPManager:
                     mcp_verify_key_param=policy.verify_key_param if policy else None,
                     generated_id_params=generated_id_params,
                     max_retries=0 if receipt == "transactional" else 1,
+                    memory_distillation=(
+                        "calendar_event"
+                        if tool.name in {"create_event", "get_event", "update_event"}
+                        else None
+                    ),
                 )
             )
         return specs, snapshots

@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from harness.config import MemorySettings, estimate_tokens
 from harness.llm.client import LLMProvider
+from harness.store import artifacts as artifact_store
 from harness.store import ingest as ingest_store
 from harness.store import memories
 from harness.store.db import Database
@@ -198,6 +200,10 @@ def trust_tier(memory: memories.Memory) -> str:
 
 
 def provenance_label(database: Database | None, memory: memories.Memory) -> str:
+    if database is not None and memory.source_type == "tool_observation":
+        artifact = artifact_store.get_for_memory(database, memory.memory_id)
+        if artifact is not None and artifact.artifact_type == "calendar_event":
+            return "[tool:gcal]"
     if not memory.source_type.startswith("external_"):
         return "[human]" if memory.source_type == "user_statement" else f"[{memory.source_type}]"
     source = (
@@ -215,7 +221,30 @@ def provenance_label(database: Database | None, memory: memories.Memory) -> str:
 
 def context_content(database: Database, memory: memories.Memory) -> str:
     prefix = f"{provenance_label(database, memory)} " if memory.ingest_item_id else ""
-    return f"{prefix}{memory.subject_key}: {memory.value}"
+    if memory.source_type == "tool_observation":
+        prefix = f"{provenance_label(database, memory)} "
+    artifact = artifact_store.get_for_memory(database, memory.memory_id)
+    subject = "calendar.event" if artifact is not None else memory.subject_key
+    content = f"{prefix}{subject}: {memory.value}"
+    if artifact is not None:
+        reference = json.dumps(
+            artifact_store.reference_metadata(artifact),
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        content += "\n[ARTIFACT REFERENCE trust=tool_observation data_only=true] " + reference
+    return content
+
+
+def _is_expired(value: str | None) -> bool:
+    if value is None:
+        return False
+    try:
+        expires = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return expires <= datetime.now(expires.tzinfo)
 
 
 def fuse_rankings(rankings: list[list[memories.Memory]], *, rrf_k: int) -> list[ScoredMemory]:
@@ -262,6 +291,7 @@ def select_injected(
         if (
             memory.tombstoned
             or memory.valid_until is not None
+            or _is_expired(memory.expires_at)
             or not memory.injection_allowed
             or memory.sensitivity not in sensitivity
             or memory.subject_key in subjects

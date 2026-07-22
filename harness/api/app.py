@@ -24,6 +24,7 @@ from harness.mcp.manager import MCPManager, ServerConfig
 from harness.memory import retrieval, secrets
 from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import decide
+from harness.store import artifacts as artifact_store
 from harness.store import core, events, memories, sessions, summaries, tasks
 from harness.store import ingest as ingest_store
 from harness.store import mcp as mcp_store
@@ -162,6 +163,7 @@ class MemoryResponse(BaseModel):
     confidence: str
     valid_from: str
     valid_until: str | None
+    expires_at: str | None
     supersedes: str | None
     pinned_by_user: bool
     sensitivity: str
@@ -375,6 +377,7 @@ def create_app(
         agent_gateway=gateway,
         context_settings=settings.context,
         agent_memory_settings=settings.memory,
+        artifact_memory_settings=settings.artifact_memory,
         ingest_settings=settings.ingest,
         embedding_query_prefix=settings.embeddings.query_prefix,
         workspace=settings.workspace.root,
@@ -848,6 +851,23 @@ def create_app(
         if result.status == "conflict" or result.memory is None:
             raise HTTPException(status_code=409, detail=result.status)
         return _memory_response(result.memory)
+
+    @app.get("/memory/{memory_id}/provenance")
+    async def memory_provenance(memory_id: str) -> dict[str, Any]:
+        try:
+            memory = memories.get(database, memory_id)
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+        artifact = artifact_store.get_for_memory(database, memory_id)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="artifact provenance not found")
+        return {
+            "memory": asdict(memory),
+            "artifact": asdict(artifact),
+            "sources": [
+                asdict(source) for source in artifact_store.list_sources(database, memory_id)
+            ],
+        }
 
     @app.patch("/memory/{memory_id}", response_model=MemoryResponse)
     async def patch_memory(memory_id: str, request: MemoryPatch) -> MemoryResponse:
