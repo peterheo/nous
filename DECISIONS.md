@@ -1,5 +1,32 @@
 # Decisions
 
+## Test-run scope by change type, and a version-update definition (2026-07-21)
+
+Workflow change, ratified by Peter. Day-to-day work — an ordinary feature change,
+bug fix, or refactor — now runs only the tests relevant to the change (the affected
+module, its contract family, and any regression test guarding the path being
+edited), rather than the whole offline suite on every iteration. The full offline
+`pytest -q` (with `ruff check .` and `ruff format --check .`) is required only at
+release ceremonies: milestone acceptance, phase-gate regeneration, and version
+updates. This is a run-frequency change only: it does not redefine what `pytest -q`
+collects (still the full offline suite), does not weaken the rule that a milestone
+is "done" only when its full acceptance suite passes, and does not move any
+acceptance scenario out of the full suite. `CLAUDE.md` (Workflow, Commands),
+`README.md`, and `TEST_SUITE_MAINTENANCE.md` were updated in the same change.
+
+A **version update** is defined for the first time here: a bump to `version` in
+`pyproject.toml`, committed and tagged `vX.Y.Z`, marking a release boundary. It is
+the trigger for the full-suite run above plus green regeneration of every
+phase-gate posture report before the tag lands. Semantic versioning while pre-1.0:
+PATCH (`0.1.x`) for bug fixes, refactors, and doc/test-only changes with no change
+to external behavior or a durable contract; MINOR (`0.x.0`) when a new
+backward-compatible capability reaches "done" (a completed phase and its posture
+gate, a new local or MCP tool, or enabling a dormant feature such as `[ingest]`);
+MAJOR (`x.0.0`) for a breaking change to a durable contract (a non-backward-compatible
+SQLite schema migration, any change to the three inviolable transaction contracts,
+an incompatible HTTP API change, or a stop-line amendment changing external-action
+posture). This amends no build spec or stop line.
+
 ## No-progress complete_step refusals count as failures (2026-07-21)
 
 A `complete_step` decision aimed at no active step or the wrong step now increments the task's

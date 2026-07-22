@@ -513,13 +513,27 @@ python -m harness.cli.ingest source-disable ingsrc_1234abcd
 
 ## Test
 
-The default suite is fully offline and uses the deterministic fake LLM:
+The suite is fully offline and uses the deterministic fake LLM. Scope the run
+to the change you are making:
 
-```bash
-pytest -q
-ruff check .
-ruff format --check .
-```
+- **Day-to-day** (feature change, bug fix, refactor): run only the tests
+  covering the affected behavior, plus lint on the touched files.
+
+  ```bash
+  pytest -q path/to/test_file.py      # or: pytest -q -k <expr>
+  ruff check .
+  ```
+
+- **Version updates** (a `pyproject.toml` version bump, and the milestone /
+  phase-gate ceremonies that accompany one): run the full offline suite.
+
+  ```bash
+  pytest -q
+  ruff check .
+  ruff format --check .
+  ```
+
+  See `CLAUDE.md` → *Versioning* for what constitutes a version update.
 
 Run the optional live smoke against the configured llama.cpp servers:
 

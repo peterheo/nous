@@ -84,7 +84,20 @@ still in the project root pending commit of in-flight edits, then move into
   the renewed durable-ingestion risks stay accepted. The feature remains
   dormant: `[ingest].enabled = false`, with zero shipped source rows.
 - Before writing code for a milestone, write its acceptance tests first.
-- After each milestone: run `pytest -q` and `ruff check .`, update
+- Test scope by change type (recorded 2026-07-21, see `DECISIONS.md`):
+  - For an ordinary feature change, bug fix, or refactor, run only the tests
+    that exercise the affected behavior (the relevant module, contract family,
+    and its regression tests), plus `ruff check .` on the touched files. You do
+    not need the whole offline suite for iteration.
+  - Run the full offline `pytest -q` (with `ruff check .` and
+    `ruff format --check .`) only at release ceremonies: milestone acceptance,
+    phase-gate regeneration, and version updates. These ceremonies are
+    non-negotiable — a milestone is still "done" only when its full acceptance
+    suite passes, and a phase gate still regenerates against the full suite.
+  - "Relevant tests" must include any test a real production failure created
+    for the code you touched; never skip a regression test that guards the path
+    you are editing.
+- After each milestone: run the full `pytest -q` and `ruff check .`, update
   `PROGRESS.md` (one paragraph), record any spec deviation in `DECISIONS.md`.
 - Every phase/milestone implementation MUST leave a record under
   `build_history/phase<n>/` (`planning/`, `implementation/`,
@@ -97,15 +110,44 @@ still in the project root pending commit of in-flight edits, then move into
 - Commit per milestone with message `M<n>: <summary>`.
 
 ## Commands
-- Test: `pytest -q` (offline; never requires a running model)
+- Test (relevant subset, day-to-day): `pytest -q path/to/test_file.py` or
+  `pytest -q -k <expr>` — run the tests covering the change you made.
+- Test (full offline suite): `pytest -q` (offline; never requires a running
+  model). Required only at release ceremonies — milestone acceptance,
+  phase-gate regeneration, and version updates (see `## Versioning`).
 - Test-suite audit and consolidation proposal: `TEST_SUITE_MAINTENANCE.md`
-  (`pytest -q` remains the full offline command until a recorded workflow
-  change)
+  (`pytest -q` remains the full offline command; the 2026-07-21 workflow change
+  narrowed *when* the full run is required, not what `pytest -q` collects)
 - Live smoke (optional, needs servers): `pytest -q -m live`
 - Lint: `ruff check .` and `ruff format .`
 - Run: `uvicorn harness.api.app:app --port 8321`
 - Chat REPL: `python -m harness.cli.chat`
 - Memory CLI: `python -m harness.cli.memory --help`
+
+## Versioning
+A **version update** is a bump to `version` in `pyproject.toml`, committed and
+tagged `vX.Y.Z`. It marks a release boundary and is the trigger for a full
+`pytest -q` + `ruff check .` + `ruff format --check .` run and green
+regeneration of every phase-gate posture report before the tag lands. Nous
+follows semantic versioning while it is pre-1.0:
+- **PATCH** (`0.1.x`): bug fixes, refactors, doc/test-only changes, and
+  internal cleanups with no change to external behavior or any durable
+  contract. Most day-to-day commits are patch-level and do not bump the
+  version on their own.
+- **MINOR** (`0.x.0`): a new backward-compatible capability reaches "done" —
+  completing a phase and its posture gate, shipping a new local or MCP tool,
+  or enabling a previously dormant feature (e.g. flipping `[ingest].enabled`
+  on with shipped source rows). No breaking change to the SQLite schema, the
+  HTTP API, or the three inviolable transaction contracts.
+- **MAJOR** (`x.0.0`): a breaking change to a durable contract — a
+  non-backward-compatible SQLite schema migration, any change to the three
+  inviolable transaction contracts (turn commit, supersession, deletion), an
+  incompatible HTTP API change, or a stop-line amendment that changes
+  external-action posture.
+
+Accumulate patch/minor-worthy work on a branch and cut the version bump when a
+coherent release boundary is reached (typically a milestone acceptance or phase
+gate); that bump is when the full offline suite must be green.
 
 ## Hard rules
 - Dependency allowlist: fastapi uvicorn httpx pydantic sqlite-vec pytest
