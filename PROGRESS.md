@@ -1,5 +1,28 @@
 # Progress
 
+## Phase 8 entry preparation — evidence captured, gate remains closed (2026-07-22)
+
+Completed every non-ratifying entry preparation available today. The stable
+Phase 7 exact-tool ingestion baseline is committed at `8587c39`; its owning
+Python 3.12 suite passes 464 with two live tests deselected, and repository-wide
+Ruff lint/format checks are clean. Production holds 15 external memories from
+seven items (8 Calendar, 7 document), versus the draft minimum of 100; the
+first durable external row is `2026-07-22T18:20:21.477097Z`, so a retained
+28-day threshold cannot mature before 2026-08-19. Two time-bounded Calendar
+rows and their two superseding reschedule pairs are recorded by exact memory ID
+in `build_history/phase8/planning/PHASE8_ENTRY_EVIDENCE.md` for operator
+qualification as the required real contradiction. Operational rechecks are
+green: second-disk restore `integrity_check: ok`; Firecrawl loopback binding,
+unit, firewall rules, application private-address rejection, and independent
+direct network denial all hold; 51/51 terminal gated executions were confirmed
+with zero violations; mounted credential components had zero database/WAL/SHM
+hits; and reminder health, missed-delivery, push, and webhook checks were clean.
+The Phase 8 draft remains unratified: M30 is additionally blocked on the
+duration/corpus thresholds, Google OAuth Publishing Status verification, fresh
+Phase 2–7 posture reports, entry-time risk/ledger review, and explicit operator
+confirmation or replacement of every numeric placeholder. No Phase 8 source or
+governance authority was added.
+
 ## Phase 7 hardening — deterministic MCP document ingestion (2026-07-22)
 
 Closed the live shape mismatch between the Phase 7 native `items` contract and

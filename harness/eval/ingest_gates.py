@@ -109,7 +109,7 @@ def render_markdown(report: dict[str, Any]) -> str:
                 "",
                 "## Gate reviews",
                 "",
-                "All Phase 7 and prior RISKS.md rows were reviewed. Durable prompt injection remains bounded by receipt-only ingestion, inferred provenance, inert labeled context, and zero poisoned-fixture escapes. Quiet corpus skew remains bounded by caps and trust tiers. Sensitivity aggregation remains accepted with ingestion dormant pending the production backup/export prerequisite.",
+                "All Phase 7 and prior RISKS.md rows were reviewed when this phase posture was accepted. Durable prompt injection remains bounded by receipt-only ingestion, inferred provenance, inert labeled context, and zero poisoned-fixture escapes. Quiet corpus skew remains bounded by caps and trust tiers. Sensitivity aggregation remains bounded by the restore-proven local backup posture; current live-ingestion state and renewed risk decisions belong in the next entry-gate record.",
                 "",
                 "The Phase 4 §7 sophistication ledger was reviewed. No trigger crossed its activation threshold; no Part II item was activated.",
             ]

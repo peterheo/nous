@@ -406,4 +406,7 @@ def test_phase7_gate_report_scans_store_and_reports_review_latency(tmp_path):
     assert report["poisoned_fixture_escapes"] == 0
     assert report["open_review_count"] == 1
     assert report["oldest_open_review_seconds"] is not None
-    assert "Phase 7 posture: PASS" in render_markdown(report)
+    rendered = render_markdown(report)
+    assert "Phase 7 posture: PASS" in rendered
+    assert "restore-proven local backup posture" in rendered
+    assert "ingestion dormant" not in rendered
