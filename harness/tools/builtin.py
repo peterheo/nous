@@ -10,7 +10,9 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from harness.temporal import clock_snapshot
 from harness.tools.registry import ToolRegistry, ToolSpec
 
 _BINARY_OPERATORS = {
@@ -109,13 +111,7 @@ def file_info(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
 def get_current_time(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
     """Return either host-local time or UTC without network access."""
     zone = arguments.get("zone", "local")
-    now = datetime.now(UTC) if zone == "UTC" else datetime.now().astimezone()
-    return {
-        "iso8601": now.isoformat(),
-        "weekday": _WEEKDAYS[now.weekday()],
-        "zone": zone,
-        "utc_offset": now.strftime("%z"),
-    }
+    return {**clock_snapshot(zone=zone), "zone": zone}
 
 
 def add_duration(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
@@ -144,6 +140,12 @@ def next_occurrence(_workspace: Path, arguments: dict[str, Any]) -> dict[str, ob
     """Resolve the next wall-clock instant after an aware timestamp, optionally on a weekday."""
     value = arguments["timestamp"]
     timestamp = _aware_timestamp(value)
+    timezone_name = arguments.get("timezone")
+    if timezone_name is not None:
+        try:
+            timestamp = timestamp.astimezone(ZoneInfo(timezone_name))
+        except ZoneInfoNotFoundError as error:
+            raise ValueError("invalid_timezone") from error
     match = _TIME_OF_DAY.match(arguments["time"])
     if match is None:
         raise ValueError("invalid_time")
@@ -163,6 +165,7 @@ def next_occurrence(_workspace: Path, arguments: dict[str, Any]) -> dict[str, ob
     return {
         "timestamp": value,
         "time": arguments["time"],
+        "timezone": timezone_name or str(candidate.tzinfo),
         "weekday": _WEEKDAYS[candidate.weekday()],
         "iso8601": candidate.isoformat(),
     }
@@ -278,7 +281,8 @@ def build_registry(
             tool_id="get_current_time",
             description=(
                 "Get the current host-local time or UTC time; the timezone-aware timestamp is "
-                "returned at receipt path output.iso8601 and its weekday name at output.weekday."
+                "returned at receipt path output.iso8601, its IANA timezone at output.timezone, "
+                "its date at output.date, and its weekday name at output.weekday."
             ),
             input_schema={
                 "type": "object",
@@ -332,6 +336,14 @@ def build_registry(
                         "description": "Target 24-hour wall-clock time, HH:MM or HH:MM:SS.",
                     },
                     "weekday": {"type": "string", "enum": list(_WEEKDAYS)},
+                    "timezone": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "description": (
+                            "IANA timezone, normally output.timezone from get_current_time. Pass "
+                            "it so dates crossing daylight-saving transitions retain wall time."
+                        ),
+                    },
                 },
             },
             handler=next_occurrence,

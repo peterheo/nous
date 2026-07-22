@@ -340,7 +340,7 @@ Pipeline (synchronous):
    references files/paths.
 3. If retrieval: `memory.retrieval.search(queries, budget)` (see 6.3).
 4. `context.assemble()` in EXACTLY this block order:
-   `[system+tool schemas] [core memory] [session summary] [recent turns]
+   `[system+runtime clock+tool schemas] [core memory] [session summary] [recent turns]
    [retrieved memories] [current request]`. Apply budgets from config; on
    overflow, drop blocks in the priority order of design doc §6.2. MUST NOT
    truncate the current request.
@@ -357,6 +357,12 @@ Pipeline (synchronous):
    invisible to the model in real sessions while all offline tests
    passed. A live test MUST render a fully populated assembled context
    through the serving template and assert every block survives.
+
+   (Amendment 2026-07-21 — temporal grounding.) The single leading system
+   message MUST include an authoritative runtime-clock block with the operator-local
+   RFC 3339 instant, date, weekday, IANA timezone, UTC offset, and UTC instant. The
+   model MUST use it as the meaning of relative dates and the current year and MUST
+   NOT infer those values from training data.
 5. Call LLM. If `candidate_tools` is non-empty, request structured output
    with schema `{"action": "respond"|"call_tool", "tool_id"?, "arguments"?,
    "response"?}`; otherwise plain chat.

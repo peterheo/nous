@@ -331,7 +331,7 @@ def list_all(database: Database, *, status: str | None = None) -> list[Task]:
 
 
 def prior_session_context(database: Database, task_id: str, *, limit: int = 3) -> list[Json]:
-    """Return bounded terminal task context preceding a task in the same session."""
+    """Return bounded terminal task and successful-action context from the same session."""
     if limit <= 0:
         return []
     task = get(database, task_id)
@@ -351,7 +351,40 @@ def prior_session_context(database: Database, task_id: str, *, limit: int = 3) -
                 limit,
             ),
         ).fetchall()
-    return [dict(row) for row in reversed(rows)]
+        values: list[Json] = []
+        for row in reversed(rows):
+            value = dict(row)
+            action_rows = connection.execute(
+                "SELECT action_id, tool_id, arguments, receipt, updated_at FROM actions "
+                "WHERE task_id = ? AND status = 'completed' AND receipt IS NOT NULL "
+                "ORDER BY updated_at DESC, rowid DESC LIMIT 3",
+                (row["task_id"],),
+            ).fetchall()
+            action_context: list[Json] = []
+            for action_row in reversed(action_rows):
+                receipt = json.loads(action_row["receipt"])
+                item: Json = {
+                    "action_id": action_row["action_id"],
+                    "tool_id": action_row["tool_id"],
+                    "arguments": json.loads(action_row["arguments"]),
+                    "receipt": receipt,
+                    "updated_at": action_row["updated_at"],
+                }
+                # MCP/search receipts can be large. Stable identifiers and exact call arguments
+                # are the important follow-up references, so retain those and discard bulky
+                # output before this context can consume an agent prompt.
+                if len(canonical_json(item)) > 6_000:
+                    item["receipt"] = {
+                        "error": receipt.get("error"),
+                        "ok": receipt.get("ok"),
+                        "output_omitted": True,
+                        "tool_id": receipt.get("tool_id"),
+                    }
+                action_context.append(item)
+            if action_context:
+                value["actions"] = action_context
+            values.append(value)
+    return values
 
 
 def _transition_once(

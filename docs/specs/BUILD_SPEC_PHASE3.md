@@ -269,7 +269,7 @@ Return only data matching the decision schema.
 ```
 
 Agent context order (fixed, reusing `context.assemble` conventions):
-`[§18.3 contract + informational capability catalog + active-step tool schemas]
+`[§18.3 contract + authoritative runtime clock + informational capability catalog + active-step tool schemas]
 [core memory] [task goal + plan + current step + budget remaining] [retrieved semantic memories, fused-rank order,
 untrusted] [recent observations, newest last, untrusted] [current
 instruction]`. Observations and retrieved memories carry the untrusted
@@ -290,6 +290,15 @@ bounded to 1,000 goal characters and 2,000 result characters per task, after cur
 before retrieved semantic memories. Retrieval may add the two most recent same-session goals as
 queries. This provides bounded conversational reference resolution; it does not create plan,
 procedure, or cross-session learning.
+
+Post-build amendment (2026-07-21): every planning and decision call includes an authoritative
+operator-local runtime-clock block containing the RFC 3339 instant, date, weekday, IANA timezone,
+UTC offset, and UTC instant. Relative date/year arguments MUST derive from this block or a
+deterministic time-tool receipt. Future-relative Calendar calls with an absent user-supplied year
+MUST reject years older than the current local year or later than the next year. The three bounded
+same-session prior tasks may also carry their three most recent successful action records. These
+records are explicitly untrusted tool data, capped before prompt assembly, and exist so a follow-up
+can reuse stable provider IDs and exact timestamps rather than reconstructing or guessing them.
 
 Before every planning or decision call, the immutable task goal is the query
 for the Phase 2 hybrid retrieval pipeline. The deterministic stage (embed,

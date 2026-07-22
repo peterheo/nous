@@ -23,6 +23,7 @@ from harness.ids import new_id
 from harness.llm.client import LLMProvider, StructuredOutputError
 from harness.store import core, events, tasks
 from harness.store.db import Database
+from harness.temporal import relative_calendar_year_error
 from harness.tools.gateway import ToolGateway, ToolResult
 from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
 
@@ -341,6 +342,23 @@ async def _call_tool(
             reason=str(error),
         )
         return
+    if spec.mcp_tool_name in {"create_event", "list_events", "update_event"}:
+        temporal_error = relative_calendar_year_error(
+            arguments,
+            goals=[
+                *(str(value.get("goal", "")) for value in (prior_tasks or [])[-2:]),
+                task.goal,
+            ],
+        )
+        if temporal_error is not None:
+            tasks.deny_decision(
+                database,
+                task.task_id,
+                trace_id=trace_id,
+                tool_id=tool_id,
+                reason=temporal_error,
+            )
+            return
     if spec.side_effect_level != "none" and not _write_preconditions(
         database, task, step, gateway.workspace
     ):

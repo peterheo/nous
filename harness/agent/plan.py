@@ -57,6 +57,7 @@ _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "latest.ok as proof that the returned content itself is adequate."
 )
 _RECEIPT_FIELDS = frozenset({"error", "ok", "output", "tool_id", "truncated"})
+_EVIDENCE_PATH = re.compile(r"^latest\.(?:error|ok|tool_id|truncated|output(?:\.[A-Za-z0-9_-]+)*)$")
 
 
 def _goal_authorizes_write_file(goal: str) -> bool:
@@ -126,7 +127,12 @@ def validate_plan(
                 evidence = criterion["evidence"]
                 action_id, separator, path = evidence.partition(".")
                 root = path.split(".", 1)[0]
-                if action_id == "latest" and (not separator or root not in _RECEIPT_FIELDS):
+                if (
+                    action_id != "latest"
+                    or not separator
+                    or root not in _RECEIPT_FIELDS
+                    or _EVIDENCE_PATH.fullmatch(evidence) is None
+                ):
                     raise PlanRejected(
                         "P2_EVIDENCE_PATH",
                         {

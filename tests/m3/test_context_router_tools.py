@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -19,6 +19,7 @@ from harness.context.assemble import ContextItem, assemble
 from harness.llm.fake import FakeLLM
 from harness.router.rules import decide
 from harness.store import db, events
+from harness.temporal import clock_snapshot, grounding_block, relative_calendar_year_error
 from harness.tools.builtin import (
     add_duration,
     build_registry,
@@ -211,7 +212,9 @@ def test_tool_clause_matches_the_offer(database, tmp_path):
 
     assert no_tools.status_code == 200
     plain_prompt = fake.chat_calls[0][0]["content"]
-    assert plain_prompt == f"{SYSTEM_PROMPT}\n{NO_TOOLS_CLAUSE}"
+    assert plain_prompt.startswith(
+        f"{SYSTEM_PROMPT}\n{NO_TOOLS_CLAUSE}\n\n[CURRENT TIME trust=runtime_clock"
+    )
 
     assert offered.status_code == 200
     control_prompt = fake.structured_calls[0][1][0]["content"]
@@ -445,6 +448,67 @@ def test_time_tools_report_the_weekday(tmp_path):
     assert shifted["weekday"] == "Wednesday"
 
 
+def test_runtime_clock_grounding_pins_local_date_weekday_year_and_zone(monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    now = datetime(2026, 7, 22, 1, 30, tzinfo=UTC)
+
+    snapshot = clock_snapshot(now=now)
+    block = grounding_block(now=now)
+
+    assert snapshot == {
+        "date": "2026-07-21",
+        "iso8601": "2026-07-21T21:30:00-04:00",
+        "timezone": "America/New_York",
+        "utc_iso8601": "2026-07-22T01:30:00Z",
+        "utc_offset": "-0400",
+        "weekday": "Tuesday",
+    }
+    assert '"date":"2026-07-21"' in block
+    assert "sole meaning of now, today, tomorrow, relative weekdays, and the current year" in block
+    assert "never guess a year" in block
+
+
+def test_relative_calendar_year_guard_rejects_the_live_stale_year(monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    now = datetime(2026, 7, 21, 16, 0, tzinfo=UTC)
+    wrong_range = {
+        "time_min": "2025-07-28T00:00:00Z",
+        "time_max": "2025-07-29T00:00:00Z",
+    }
+
+    assert (
+        relative_calendar_year_error(
+            wrong_range,
+            goals=[
+                "Schedule my psychiatrist appointment next Tuesday at 4:45 PM",
+                "You spelled his name wrong",
+            ],
+            now=now,
+        )
+        == "relative_calendar_year_mismatch"
+    )
+    assert (
+        relative_calendar_year_error(
+            {
+                "time_min": "2026-07-28T00:00:00-04:00",
+                "time_max": "2026-07-29T00:00:00-04:00",
+            },
+            goals=["Schedule it next Tuesday"],
+            now=now,
+        )
+        is None
+    )
+    # An explicit historical year is user authority, not a stale model guess.
+    assert (
+        relative_calendar_year_error(
+            wrong_range,
+            goals=["Show me my appointments from July 2025"],
+            now=now,
+        )
+        is None
+    )
+
+
 def test_next_occurrence_resolves_weekday_and_wall_clock_time(tmp_path):
     # The live failure base: Friday 2026-07-17 17:40 local, target "next Friday at 2pm".
     base = "2026-07-17T17:40:13.989524-04:00"
@@ -463,6 +527,21 @@ def test_next_occurrence_resolves_weekday_and_wall_clock_time(tmp_path):
 
     with_seconds = next_occurrence(tmp_path, {"timestamp": base, "time": "18:00:30"})
     assert with_seconds["iso8601"] == "2026-07-17T18:00:30-04:00"
+
+
+def test_next_occurrence_retains_wall_time_across_daylight_saving_change(tmp_path):
+    result = next_occurrence(
+        tmp_path,
+        {
+            "timestamp": "2026-10-30T12:00:00-04:00",
+            "time": "09:00",
+            "weekday": "Monday",
+            "timezone": "America/New_York",
+        },
+    )
+
+    assert result["iso8601"] == "2026-11-02T09:00:00-05:00"
+    assert result["timezone"] == "America/New_York"
 
 
 @pytest.mark.parametrize(

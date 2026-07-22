@@ -88,7 +88,11 @@ async def test_reminder_plan_repairs_asserted_step_before_side_effect(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_plan_repairs_tool_field_outside_receipt_output(tmp_path):
+@pytest.mark.parametrize(
+    "invalid_evidence",
+    ["latest.time", "latest.output.date and latest.output.weekday"],
+)
+async def test_plan_repairs_invalid_receipt_evidence_path(tmp_path, invalid_evidence):
     database = db.Database(tmp_path / "harness.db")
     db.initialize(database)
     registry = build_registry()
@@ -121,7 +125,7 @@ async def test_plan_repairs_tool_field_outside_receipt_output(tmp_path):
     fake = FakeLLM()
     fake.add_structured_sequence(
         PLAN_SCHEMA_NAME,
-        [time_plan("latest.time"), time_plan("latest.output.iso8601")],
+        [time_plan(invalid_evidence), time_plan("latest.output.iso8601")],
     )
 
     committed = await produce(
@@ -139,4 +143,4 @@ async def test_plan_repairs_tool_field_outside_receipt_output(tmp_path):
     assert "P2_EVIDENCE_PATH" in repair_instruction
     assert "latest.output.<field>" in repair_instruction
     rejected = [event for event in events.list_events(database) if event.type == "plan_rejected"]
-    assert rejected[-1].payload["invalid_evidence"] == "latest.time"
+    assert rejected[-1].payload["invalid_evidence"] == invalid_evidence

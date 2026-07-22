@@ -128,8 +128,14 @@ Tasks have snapshotted step, tool-call, failure, revision, and deadline budgets.
 durably and resume after restart. Planning and decision calls retrieve semantic memories relevant to
 the task goal, independently of whether the task is attached to a chat session. The local agent tools
 can list directories, inspect file metadata, read and search text files, calculate bounded arithmetic,
-and report local or UTC time. The Compose deployment pins local wall-clock time to
-`America/New_York`; change its `TZ` environment value if the operator moves timezones. `write_file`
+and report local or UTC time. Every chat, planning call, and agent decision also receives an
+authoritative runtime-clock block containing the local date, weekday, year, UTC instant, and IANA
+timezone. Relative calendar years outside the current/next-year window are denied unless the user
+gave an absolute year, and same-session follow-ups receive bounded prior action references so they
+can reuse calendar event IDs and exact timestamps instead of searching a guessed date range. The
+weekday resolver accepts that IANA timezone and preserves wall-clock time across daylight-saving
+changes. The Compose deployment pins local wall-clock time to `America/New_York`; change its `TZ`
+environment value if the operator moves timezones. `write_file`
 can create files under `[workspace].root`; overwriting an existing file pauses for confirmation bound
 to that exact action and arguments. Absolute paths, parent traversal, symlinks, file deletion,
 command execution, and writes outside the workspace remain denied.

@@ -28,6 +28,7 @@ from harness.store import ingest as ingest_store
 from harness.store import mcp as mcp_store
 from harness.store import schedules as schedule_store
 from harness.store.db import Database, initialize, initialize_vector, transaction
+from harness.temporal import grounding_block
 from harness.tools.builtin import build_registry
 from harness.tools.external import register_external_tools
 from harness.tools.gateway import ToolGateway
@@ -1020,7 +1021,7 @@ def create_app(
         tool_clause = TOOLS_OFFERED_CLAUSE if route.candidate_tools else NO_TOOLS_CLAUSE
         messages = assemble(
             settings=settings.context,
-            system_prompt=f"{SYSTEM_PROMPT}\n{tool_clause}",
+            system_prompt=f"{SYSTEM_PROMPT}\n{tool_clause}\n\n{grounding_block()}",
             tool_schemas=registry.schemas(route.candidate_tools),
             core_memory=(
                 ContextItem("core_memory", f"core_{core_value.version}", core_value.content)

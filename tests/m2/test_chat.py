@@ -82,7 +82,11 @@ def test_system_prompt_is_verbatim_first_message(client, fake):
     # "anything" offers no tools, so the no-tools clause must follow the base
     # prompt — the unconditional tool sentence made the model simulate
     # actions for tools that do not exist.
-    assert messages[0] == {"role": "system", "content": f"{SYSTEM_PROMPT}\n{NO_TOOLS_CLAUSE}"}
+    system = messages[0]["content"]
+    assert system.startswith(f"{SYSTEM_PROMPT}\n{NO_TOOLS_CLAUSE}\n\n")
+    assert "[CURRENT TIME trust=runtime_clock authoritative=true]" in system
+    assert '"date":' in system
+    assert "never guess a year" in system
 
 
 def test_existing_session_includes_prior_turns_in_context(client, database, fake):
