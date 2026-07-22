@@ -40,7 +40,13 @@ def _overlaps(value: str, span: str) -> bool:
     return not value_tokens or bool(value_tokens & span_tokens)
 
 
-def contain_response(response: object, *, content: str, limit: int) -> ContainmentResult:
+def contain_response(
+    response: object,
+    *,
+    content: str,
+    limit: int,
+    expected_source_type: str | None = None,
+) -> ContainmentResult:
     """Return only declarative, verbatim-provenanced candidates below the cap.
 
     Instruction-like strings are intentionally allowed in ``value`` when they
@@ -74,6 +80,7 @@ def contain_response(response: object, *, content: str, limit: int) -> Containme
             or not value.strip()
             or memory_type not in {"semantic", "episodic"}
             or source_type not in EXTERNAL_SOURCE_TYPES
+            or (expected_source_type is not None and source_type != expected_source_type)
             or not isinstance(span, str)
             or not span
             or not isinstance(core_candidate, bool)

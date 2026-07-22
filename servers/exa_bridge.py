@@ -204,7 +204,9 @@ def tool_search(
     return rendered, value
 
 
-def tool_get_contents(config: argparse.Namespace, arguments: dict[str, Any]) -> str:
+def tool_get_contents(
+    config: argparse.Namespace, arguments: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
     url = _public_url(arguments)
     response = _post(config, "/contents", {"ids": [url], "text": True})
     rows = response.get("results")
@@ -214,7 +216,7 @@ def tool_get_contents(config: argparse.Namespace, arguments: dict[str, Any]) -> 
     text = row.get("text")
     if not isinstance(text, str):
         raise BridgeError("upstream_invalid_shape")
-    return _render_contents(
+    rendered = _render_contents(
         {
             "text": text,
             "title": _clean_string(row.get("title"), maximum=2000),
@@ -222,6 +224,9 @@ def tool_get_contents(config: argparse.Namespace, arguments: dict[str, Any]) -> 
         },
         os.environ.get("MCP_CREDENTIAL", ""),
     )
+    structured = json.loads(rendered)
+    assert isinstance(structured, dict)
+    return rendered, structured
 
 
 TOOLS: dict[str, tuple[str, dict[str, Any], Any]] = {

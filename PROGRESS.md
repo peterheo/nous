@@ -1,5 +1,36 @@
 # Progress
 
+## Phase 7 hardening — deterministic MCP document ingestion (2026-07-22)
+
+Closed the live shape mismatch between the Phase 7 native `items` contract and
+the attached Exa/Firecrawl full-content tools. Migration 0008 makes every MCP
+ingestion source name an exact discovered-tool allowlist; tools elsewhere on
+the same server no longer match. Bounded deterministic adapters now project
+only `mcp.exa.get_contents` and `mcp.firecrawl.scrape` receipts into documented
+external items with stable public URLs and a fixed `external_document` type.
+Document bridges mirror bounded results into MCP `structuredContent`; adapters
+project one 12,000-character excerpt, and extraction is schema-limited to three
+concise candidates with lowercase dotted keys and exact contiguous source
+spans. This prevents opaque-JSON redaction damage, long-document timeouts, and
+truncated candidate JSON observed during the live rollout.
+Search snippets, Calendar/status results, unknown tools, malformed or truncated
+receipts, missing URLs, and model attempts to change the adapter's source type
+fail closed. Native `items` sources and all existing Phase 7 containment,
+provenance, deduplication, trust, review, and tombstone contracts remain intact.
+This is Phase 7 hardening and does not satisfy or begin the Phase 8 entry gate.
+The final SQLite WAL smoke wrote one item and three inferred document memories;
+an identical receipt replay deduplicated with no additional write. The complete
+affected suite passes 55 tests in the owning Python 3.12 runtime, and the full
+offline suite passes 464 with two live tests deselected. Repository-wide Ruff
+lint and formatting checks are clean.
+
+Follow-up operator ratification adds exact Exa/Firecrawl search adapters and a
+Google Calendar `list_events` adapter. Search rows require public URLs and map
+to `external_document`; Calendar rows require stable event IDs and map to
+`external_calendar`. Calendar writes and `get_event` remain excluded from
+ingestion. Existing MCP source scopes and purposes can now be replaced together
+through an audited atomic API/CLI operation.
+
 ## Post-Phase 4 repair — step-budget loop breaker (2026-07-21)
 
 Fixed a live `budget exhausted: max_steps` failure where a two-operation calendar request completed the

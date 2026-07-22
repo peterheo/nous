@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -18,6 +19,7 @@ StageHook = Callable[[str, sqlite3.Connection], None]
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _CONTENT_HASH = re.compile(r"^[0-9a-f]{64}$")
 _SENSITIVITIES = frozenset({"public", "personal", "sensitive"})
+_TOOL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
 class IngestSourceNotFound(LookupError):  # noqa: N818
@@ -35,6 +37,7 @@ class IngestSource:
     transport: str
     transport_ref: str
     purpose: str
+    tool_allowlist: tuple[str, ...]
     schedule_id: str | None
     sensitivity_default: str
     created_at: str
@@ -86,7 +89,9 @@ class ReviewResolution:
 
 
 def _source(row: sqlite3.Row) -> IngestSource:
-    return IngestSource(**dict(row))
+    value = dict(row)
+    value["tool_allowlist"] = tuple(json.loads(value["tool_allowlist"]))
+    return IngestSource(**value)
 
 
 def _item(row: sqlite3.Row) -> IngestItem:
@@ -97,6 +102,17 @@ def _review(row: sqlite3.Row) -> MemoryReview:
     return MemoryReview(**dict(row))
 
 
+def _normalize_tools(transport: str, tool_allowlist: tuple[str, ...]) -> tuple[str, ...]:
+    normalized = tuple(dict.fromkeys(value.strip() for value in tool_allowlist))
+    if transport == "mcp" and not normalized:
+        raise ValueError("MCP ingest source requires a tool allowlist")
+    if transport == "web_fetch" and normalized:
+        raise ValueError("web_fetch source cannot declare an MCP tool allowlist")
+    if any(not _TOOL_NAME.fullmatch(value) for value in normalized):
+        raise ValueError("invalid ingest tool")
+    return normalized
+
+
 def create_source(
     database: Database,
     *,
@@ -104,6 +120,7 @@ def create_source(
     transport: str,
     transport_ref: str,
     purpose: str,
+    tool_allowlist: tuple[str, ...] = (),
     schedule_id: str | None,
     sensitivity_default: str,
     trace_id: str,
@@ -118,6 +135,7 @@ def create_source(
         raise ValueError("invalid ingest transport")
     if not normalized_ref or not normalized_purpose:
         raise ValueError("transport reference and purpose must not be empty")
+    normalized_tools = _normalize_tools(transport, tool_allowlist)
     if sensitivity_default not in _SENSITIVITIES:
         raise ValueError("invalid sensitivity default")
     source_id = new_id("ingsrc")
@@ -131,13 +149,15 @@ def create_source(
                 raise ValueError("schedule not found")
         connection.execute(
             "INSERT INTO ingest_sources(source_id, name, transport, transport_ref, purpose, "
-            "schedule_id, sensitivity_default, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "tool_allowlist, schedule_id, sensitivity_default, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 source_id,
                 normalized_name,
                 transport,
                 normalized_ref,
                 normalized_purpose,
+                json.dumps(normalized_tools, separators=(",", ":")),
                 schedule_id,
                 sensitivity_default,
                 now,
@@ -153,6 +173,7 @@ def create_source(
                 "name": normalized_name,
                 "source_id": source_id,
                 "transport": transport,
+                "tools": list(normalized_tools),
             },
         )
         row = connection.execute(
@@ -205,6 +226,55 @@ def disable_source(
             trace_id=trace_id,
             event_type="ingest_source_disabled",
             payload={"name": row["name"], "source_id": row["source_id"]},
+        )
+        updated = connection.execute(
+            "SELECT * FROM ingest_sources WHERE source_id = ?", (row["source_id"],)
+        ).fetchone()
+    return _source(updated)
+
+
+def set_source_tools(
+    database: Database,
+    identifier: str,
+    tool_allowlist: tuple[str, ...],
+    *,
+    purpose: str | None = None,
+    trace_id: str,
+    after_change: InjectionHook | None = None,
+) -> IngestSource:
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT * FROM ingest_sources WHERE source_id = ? OR name = ?",
+            (identifier, identifier),
+        ).fetchone()
+        if row is None:
+            raise IngestSourceNotFound(identifier)
+        normalized_tools = _normalize_tools(row["transport"], tool_allowlist)
+        normalized_purpose = row["purpose"] if purpose is None else purpose.strip()
+        if not normalized_purpose:
+            raise ValueError("purpose must not be empty")
+        old_tools = tuple(json.loads(row["tool_allowlist"]))
+        connection.execute(
+            "UPDATE ingest_sources SET tool_allowlist = ?, purpose = ? WHERE source_id = ?",
+            (
+                json.dumps(normalized_tools, separators=(",", ":")),
+                normalized_purpose,
+                row["source_id"],
+            ),
+        )
+        if after_change is not None:
+            after_change(connection)
+        events.append(
+            connection,
+            trace_id=trace_id,
+            event_type="ingest_source_tools_updated",
+            payload={
+                "new_tools": list(normalized_tools),
+                "new_purpose": normalized_purpose,
+                "old_tools": list(old_tools),
+                "old_purpose": row["purpose"],
+                "source_id": row["source_id"],
+            },
         )
         updated = connection.execute(
             "SELECT * FROM ingest_sources WHERE source_id = ?", (row["source_id"],)

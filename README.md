@@ -472,6 +472,7 @@ python -m harness.cli.ingest source-add calendar \
   --transport mcp \
   --ref calendar-server \
   --purpose "Read my chosen calendar metadata" \
+  --tool list_events \
   --schedule schedule_1234abcd
 
 python -m harness.cli.ingest source-add arxiv \
@@ -483,11 +484,51 @@ python -m harness.cli.ingest source-add arxiv \
 python -m harness.cli.ingest source-list
 ```
 
-The completed source action must return a JSON object containing `items`, where
-each item has string fields `external_ref`, `content`, and `seen_at`. The
-pipeline consumes only that durable action receipt; it cannot be called with
-free-standing content, and there is no watcher, daemon, webhook, or push
-ingestion path.
+An MCP source must explicitly name each admitted tool with a repeatable
+`--tool`; other tools on the same server cannot enter ingestion. A completed
+source action may return a JSON object containing `items`, where each item has
+string fields `external_ref`, `content`, and `seen_at`. Deterministic adapters
+also project `mcp.exa.get_contents` and `mcp.firecrawl.scrape` into a bounded
+12,000-character document excerpt; `mcp.exa.search` and
+`mcp.firecrawl.search` into per-result public document metadata; and
+`mcp.gcal.list_events` into per-event `external_calendar` items. Calendar
+`get_event`/write results remain on the verified artifact-memory path. Status
+tools, unknown tools, malformed receipts, search rows without public URLs, and
+Calendar rows without stable event IDs produce no ingestion item. The pipeline
+consumes only the durable action receipt; it cannot be called with free-standing
+content, and there is no watcher, daemon, webhook, or push ingestion path.
+
+For the attached document tools, register narrowly:
+
+```bash
+python -m harness.cli.ingest source-add exa-documents \
+  --transport mcp \
+  --ref exa \
+  --purpose "Read public search metadata and documents I explicitly ask Exa to access" \
+  --tool search \
+  --tool get_contents \
+  --sensitivity public
+
+python -m harness.cli.ingest source-add firecrawl-documents \
+  --transport mcp \
+  --ref firecrawl \
+  --purpose "Read public search metadata and pages I explicitly ask Firecrawl to access" \
+  --tool search \
+  --tool scrape \
+  --sensitivity public
+
+python -m harness.cli.ingest source-add calendar-events \
+  --transport mcp \
+  --ref gcal \
+  --purpose "Read events I explicitly ask Google Calendar to list" \
+  --tool list_events \
+  --sensitivity personal
+
+python -m harness.cli.ingest source-tools exa-documents \
+  --tool search \
+  --tool get_contents \
+  --purpose "Read public search metadata and documents I explicitly ask Exa to access"
+```
 
 Every external memory is fixed at inferred confidence, linked to its source
 item, ranked below confirmed observations and above system inference, and

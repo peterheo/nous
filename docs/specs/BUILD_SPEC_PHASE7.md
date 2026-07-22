@@ -114,10 +114,13 @@ default_sensitivity = "personal"
 ## 4. Database Schema (migration 0006)
 
 `ingest_sources(source_id, name UNIQUE, transport CHECK IN
-('mcp','web_fetch'), transport_ref, purpose, schedule_id NULL REFERENCES
+('mcp','web_fetch'), transport_ref, purpose, tool_allowlist, schedule_id NULL REFERENCES
 schedules, sensitivity_default, created_at, disabled_at NULL)` —
 operator-surface writes only, mutation+audit atomic (the contract-11
-pattern).
+pattern). Migration 0008 adds the MCP tool allowlist: MCP sources MUST
+name at least one already-discovered tool, matching is exact, and tools on
+the same server outside that list are not source actions. Web-fetch sources
+retain their exact-URL binding and carry an empty MCP tool list.
 
 `ingest_items(item_id, source_id, content_hash, external_ref, seen_at,
 extracted_at NULL)` — `UNIQUE(source_id, content_hash)` is the dedup
@@ -168,6 +171,19 @@ Enforced in `ingest/containment.py`, deterministically, before any write:
 6. **Deletion reaches upstream.** Tombstoning an external memory also
    tombstones its `(source_id, content_hash)` so re-ingestion cannot
    resurrect it — the §5.2 tombstone rule extended to the item layer.
+7. **Receipt projection is deterministic and tool-scoped.** Native `items`
+   remain accepted from explicitly allowlisted source tools. Known full-content
+   tools may instead use a bounded code adapter keyed by exact canonical tool
+   ID. Full-content adapters `mcp.exa.get_contents` and
+   `mcp.firecrawl.scrape` require a public source URL and fix the eligible
+   memory type to `external_document`. Search adapters `mcp.exa.search` and
+   `mcp.firecrawl.search` project only rows with public URLs and use the same
+   provenance type. `mcp.gcal.list_events` requires a stable event ID and fixes
+   provenance to `external_calendar`; Calendar writes and `get_event` remain on
+   the verified artifact-memory path. Status tools, unknown shapes, malformed
+   or truncated receipts, and records without stable references fail closed.
+   Projection adds no model call and never rewrites the authoritative action
+   receipt.
 
 ## 6. Retrieval Contracts
 

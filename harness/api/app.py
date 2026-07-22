@@ -238,8 +238,14 @@ class IngestSourceCreate(BaseModel):
     transport: str
     transport_ref: str
     purpose: str
+    tools: list[str] = Field(default_factory=list)
     schedule_id: str | None = None
     sensitivity_default: str = "personal"
+
+
+class IngestSourceToolsPut(BaseModel):
+    tools: list[str]
+    purpose: str | None = None
 
 
 class IngestReviewResolve(BaseModel):
@@ -679,9 +685,21 @@ def create_app(
 
     def validate_ingest_transport(request: IngestSourceCreate) -> None:
         if request.transport == "mcp":
-            if mcp_store.get_server(database, request.transport_ref) is None:
+            server = mcp_store.get_server(database, request.transport_ref)
+            if server is None:
                 raise ValueError("MCP source server is not attached")
+            if not request.tools:
+                raise ValueError("MCP ingest source requires a tool allowlist")
+            missing = [
+                tool
+                for tool in request.tools
+                if mcp_store.get_snapshot(database, server.server_id, tool) is None
+            ]
+            if missing:
+                raise ValueError(f"MCP ingest tools are not discovered: {sorted(set(missing))}")
             return
+        if request.tools:
+            raise ValueError("web_fetch source cannot declare MCP tools")
         if request.transport != "web_fetch":
             raise ValueError("invalid ingest transport")
         target = urlsplit(request.transport_ref)
@@ -693,6 +711,22 @@ def create_app(
             or target.hostname not in settings.egress.allowed_hosts
         ):
             raise ValueError("web_fetch source target is not allowlisted")
+
+    def validate_ingest_tools(source: ingest_store.IngestSource, tools: list[str]) -> None:
+        if source.transport != "mcp":
+            raise ValueError("only MCP sources have tool allowlists")
+        server = mcp_store.get_server(database, source.transport_ref)
+        if server is None:
+            raise ValueError("MCP source server is not attached")
+        if not tools:
+            raise ValueError("MCP ingest source requires a tool allowlist")
+        missing = [
+            tool
+            for tool in tools
+            if mcp_store.get_snapshot(database, server.server_id, tool) is None
+        ]
+        if missing:
+            raise ValueError(f"MCP ingest tools are not discovered: {sorted(set(missing))}")
 
     @app.get("/ingest/source", dependencies=[Depends(require_ingest_operator)])
     async def list_ingest_sources() -> list[dict[str, Any]]:
@@ -709,11 +743,36 @@ def create_app(
                 transport=request.transport,
                 transport_ref=request.transport_ref,
                 purpose=request.purpose,
+                tool_allowlist=tuple(request.tools),
                 schedule_id=request.schedule_id,
                 sensitivity_default=request.sensitivity_default,
                 trace_id=new_id("trace"),
             )
         except (ValueError, sqlite3.IntegrityError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return asdict(value)
+
+    @app.put(
+        "/ingest/source/{source_id}/tools",
+        dependencies=[Depends(require_ingest_operator)],
+    )
+    async def update_ingest_source_tools(
+        source_id: str, request: IngestSourceToolsPut
+    ) -> dict[str, Any]:
+        reject_ingest_secret(request)
+        source = ingest_store.get_source(database, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="ingest source not found")
+        try:
+            validate_ingest_tools(source, request.tools)
+            value = ingest_store.set_source_tools(
+                database,
+                source.source_id,
+                tuple(request.tools),
+                purpose=request.purpose,
+                trace_id=new_id("trace"),
+            )
+        except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         return asdict(value)
 

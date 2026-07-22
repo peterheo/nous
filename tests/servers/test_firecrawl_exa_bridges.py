@@ -197,7 +197,7 @@ def test_firecrawl_calls_only_scrape_and_search_with_capped_observations(tmp_pat
             assert scraped["title"] == "Rendered title"
             assert scraped["url"] == "https://page.test"
             assert scraped["truncated"] is True
-            assert "structuredContent" not in result
+            assert result["structuredContent"] == scraped
 
             result, text = _call(server, "search", {"query": "bounded MCP", "limit": 3})
             assert result["isError"] is False
@@ -283,7 +283,7 @@ def test_exa_calls_search_and_contents_with_key_header_and_cap(tmp_path):
             contents = json.loads(text)
             assert contents["results"][0]["title"] == "Content title"
             assert contents["truncated"] is True
-            assert "structuredContent" not in result
+            assert result["structuredContent"] == contents
         finally:
             assert server.close() == 0
 
@@ -477,7 +477,12 @@ async def test_actual_nous_mcp_client_spawns_discovers_and_calls_bridge(tmp_path
                     ]
                 }
             else:
-                assert result.structured_content is None
+                assert result.structured_content == {
+                    "markdown": "Rendered",
+                    "title": "Page",
+                    "truncated": False,
+                    "url": "https://page.test",
+                }
         finally:
             await client.disconnect()
 

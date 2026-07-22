@@ -1432,3 +1432,39 @@ An unknown `session_id` returns 404 (the specification does not assign a status)
 check, when the configured host is not 127.0.0.1, applies to every route including `/health`,
 and compares with `hmac.compare_digest`. Empty messages are accepted and committed; the
 specification does not forbid them and the CLI treats an empty line as quit.
+## Phase 7 MCP ingestion is exact-tool scoped and deterministic (2026-07-22)
+
+The operator directed conversion of the already-attached MCP document results
+into Phase 7's ingestible source format. The accepted design is a deterministic
+adapter registry keyed by exact canonical tool ID, preceded by an
+operator-recorded per-source MCP tool allowlist. Generic `results` renaming and
+model-driven receipt normalization were declined: both would silently widen a
+source when a server added a tool or returned a low-quality search snippet.
+
+Initial adapters are limited to `mcp.exa.get_contents` and
+`mcp.firecrawl.scrape`, require stable public source URLs, and deterministically
+fix candidate provenance to `external_document`. Search tools, Google Calendar
+(which has its own verified artifact-memory path), Nous status output, unknown
+tools, malformed/truncated receipts, and records without stable references
+produce no item. Native structured `items` remain supported when their exact
+tool is allowlisted. This adds no model call, dependency, autonomous fetch,
+stop-line amendment, or Phase 8 authority; it is a narrowing Phase 7
+compatibility repair under the existing durable-ingestion risk acceptance.
+
+Live rollout narrowed the representation further. Full-content bridges also
+emit MCP `structuredContent`, so gateway redaction operates on fields rather
+than corrupting opaque serialized JSON. Each adapter projects at most one
+12,000-character excerpt. Extraction admits at most three candidates with
+bounded text, schema-enforced lowercase dotted subject keys, and one exact
+contiguous source span. These bounds match the resident model's 120-second
+budget and the pre-existing containment contract; no containment check was
+relaxed.
+
+The operator subsequently ratified search and listed-Calendar results. Exact
+adapters are extended to `mcp.exa.search`, `mcp.firecrawl.search`, and
+`mcp.gcal.list_events`. Search rows require public URLs and are treated as
+document metadata, not fetched page truth; listed events require
+bridge-validated stable event IDs and use `external_calendar`. `get_event`,
+`create_event`, and `update_event` are not added: their existing verified
+artifact-memory path remains authoritative. Expanding an existing source now
+updates its exact tool scope and stated purpose atomically with an audit event.

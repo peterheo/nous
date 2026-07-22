@@ -165,7 +165,9 @@ def _limit(arguments: dict[str, Any]) -> int:
     return value
 
 
-def tool_scrape(config: argparse.Namespace, arguments: dict[str, Any]) -> str:
+def tool_scrape(
+    config: argparse.Namespace, arguments: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
     url = _public_url(arguments)
     response = _post(config, "/v1/scrape", {"url": url, "formats": ["markdown"]})
     data = response.get("data")
@@ -177,12 +179,15 @@ def tool_scrape(config: argparse.Namespace, arguments: dict[str, Any]) -> str:
     markdown = data.get("markdown")
     if not isinstance(markdown, str):
         raise BridgeError("upstream_invalid_shape")
-    return _render_scrape(
+    rendered = _render_scrape(
         title=title,
         url=source_url,
         markdown=markdown,
         credential=os.environ.get("MCP_CREDENTIAL", ""),
     )
+    structured = json.loads(rendered)
+    assert isinstance(structured, dict)
+    return rendered, structured
 
 
 def tool_search(

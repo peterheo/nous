@@ -22,12 +22,17 @@ def _parser() -> argparse.ArgumentParser:
     source_add.add_argument("--transport", choices=("mcp", "web_fetch"), required=True)
     source_add.add_argument("--ref", required=True)
     source_add.add_argument("--purpose", required=True)
+    source_add.add_argument("--tool", action="append", default=[])
     source_add.add_argument("--schedule")
     source_add.add_argument(
         "--sensitivity", choices=("public", "personal", "sensitive"), default="personal"
     )
     source_disable = commands.add_parser("source-disable")
     source_disable.add_argument("source")
+    source_tools = commands.add_parser("source-tools")
+    source_tools.add_argument("source")
+    source_tools.add_argument("--tool", action="append", default=[], required=True)
+    source_tools.add_argument("--purpose")
     commands.add_parser("review-list")
     review_resolve = commands.add_parser("review-resolve")
     review_resolve.add_argument("review")
@@ -51,12 +56,18 @@ def execute(argv: list[str], *, client: Any) -> Any:
                 "transport": args.transport,
                 "transport_ref": args.ref,
                 "purpose": args.purpose,
+                "tools": args.tool,
                 "schedule_id": args.schedule,
                 "sensitivity_default": args.sensitivity,
             },
         )
     elif args.command == "source-disable":
         response = client.post(f"/ingest/source/{args.source}/disable")
+    elif args.command == "source-tools":
+        response = client.put(
+            f"/ingest/source/{args.source}/tools",
+            json={"tools": args.tool, "purpose": args.purpose},
+        )
     elif args.command == "review-resolve":
         response = client.post(
             f"/ingest/review/{args.review}/resolve",

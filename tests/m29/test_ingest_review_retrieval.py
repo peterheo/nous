@@ -42,6 +42,7 @@ def _source(database, *, name="calendar", schedule_id=None, sensitivity="persona
         transport="mcp",
         transport_ref=f"{name}-server",
         purpose=f"Read chosen {name} data",
+        tool_allowlist=("list_events",),
         schedule_id=schedule_id,
         sensitivity_default=sensitivity,
         trace_id="trace_source",

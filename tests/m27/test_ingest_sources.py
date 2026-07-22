@@ -39,6 +39,7 @@ def _source(database, *, name: str = "calendar"):
         transport="mcp",
         transport_ref="calendar-server",
         purpose="Read the operator's chosen calendar metadata",
+        tool_allowlist=("list_events",),
         schedule_id=None,
         sensitivity_default="personal",
         trace_id="trace_source",
@@ -79,7 +80,12 @@ def test_migration_and_configuration_land_dormant(tmp_path):
         memory_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(memories)").fetchall()
         }
+        source_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(ingest_sources)").fetchall()
+        }
         assert "ingest_item_id" in memory_columns
+        assert "tool_allowlist" in source_columns
 
 
 def test_source_mutation_and_audit_are_atomic_under_crash_injection(tmp_path):
@@ -96,6 +102,7 @@ def test_source_mutation_and_audit_are_atomic_under_crash_injection(tmp_path):
             transport="mcp",
             transport_ref="calendar-server",
             purpose="calendar metadata",
+            tool_allowlist=("list_events",),
             schedule_id=None,
             sensitivity_default="personal",
             trace_id="trace_test",
@@ -104,6 +111,49 @@ def test_source_mutation_and_audit_are_atomic_under_crash_injection(tmp_path):
 
     assert ingest_store.list_sources(database) == []
     assert not any(event.type == "ingest_source_created" for event in events.list_events(database))
+
+
+def test_source_tool_allowlist_update_is_validated_audited_and_atomic(tmp_path):
+    database = db.Database(tmp_path / "harness.db")
+    db.initialize(database)
+    source = _source(database)
+
+    updated = ingest_store.set_source_tools(
+        database,
+        source.source_id,
+        ("list_events", "get_event", "list_events"),
+        purpose="Read explicitly requested calendar events",
+        trace_id="trace_tools",
+    )
+    assert updated.tool_allowlist == ("list_events", "get_event")
+    assert updated.purpose == "Read explicitly requested calendar events"
+    event = events.list_events(database)[-1]
+    assert event.type == "ingest_source_tools_updated"
+    assert event.payload == {
+        "new_tools": ["list_events", "get_event"],
+        "new_purpose": "Read explicitly requested calendar events",
+        "old_tools": ["list_events"],
+        "old_purpose": "Read the operator's chosen calendar metadata",
+        "source_id": source.source_id,
+    }
+
+    def crash(_connection):
+        raise RuntimeError("crash seam")
+
+    with pytest.raises(RuntimeError, match="crash seam"):
+        ingest_store.set_source_tools(
+            database,
+            source.source_id,
+            ("search",),
+            trace_id="trace_crash",
+            after_change=crash,
+        )
+    assert ingest_store.get_source(database, source.source_id).tool_allowlist == (
+        "list_events",
+        "get_event",
+    )
+    with pytest.raises(ValueError, match="tool allowlist"):
+        ingest_store.set_source_tools(database, source.source_id, (), trace_id="trace_empty")
 
 
 def test_content_hash_is_deduplicated_per_source(tmp_path):
@@ -216,7 +266,7 @@ def test_external_memory_never_supersedes_a_human_fact(tmp_path):
 
 def test_operator_api_and_cli_bind_only_ratified_transports(tmp_path):
     client, database = _client(tmp_path)
-    mcp_store.add_server(
+    server = mcp_store.add_server(
         database,
         name="calendar-server",
         transport="stdio",
@@ -224,8 +274,43 @@ def test_operator_api_and_cli_bind_only_ratified_transports(tmp_path):
         purpose="read calendar metadata",
         trace_id="trace_mcp",
     )
+    mcp_store.upsert_snapshot(
+        database,
+        server.server_id,
+        "list_events",
+        "a" * 64,
+        trace_id="trace_mcp",
+    )
+    mcp_store.upsert_snapshot(
+        database,
+        server.server_id,
+        "get_event",
+        "b" * 64,
+        trace_id="trace_mcp",
+    )
 
     with client:
+        missing_tool_scope = client.post(
+            "/ingest/source",
+            json={
+                "name": "unscoped",
+                "transport": "mcp",
+                "transport_ref": "calendar-server",
+                "purpose": "read metadata",
+            },
+        )
+        assert missing_tool_scope.status_code == 422
+        undiscovered_tool = client.post(
+            "/ingest/source",
+            json={
+                "name": "wrong-tool",
+                "transport": "mcp",
+                "transport_ref": "calendar-server",
+                "purpose": "read metadata",
+                "tools": ["missing_tool"],
+            },
+        )
+        assert undiscovered_tool.status_code == 422
         unknown = client.post(
             "/ingest/source",
             json={
@@ -258,10 +343,33 @@ def test_operator_api_and_cli_bind_only_ratified_transports(tmp_path):
                 "calendar-server",
                 "--purpose",
                 "read chosen calendar metadata",
+                "--tool",
+                "list_events",
             ],
             client=client,
         )
         assert source["disabled_at"] is None
+        assert source["tool_allowlist"] == ["list_events"]
+        updated = execute(
+            [
+                "source-tools",
+                source["source_id"],
+                "--tool",
+                "list_events",
+                "--tool",
+                "get_event",
+                "--purpose",
+                "read explicitly requested calendar event metadata",
+            ],
+            client=client,
+        )
+        assert updated["tool_allowlist"] == ["list_events", "get_event"]
+        assert updated["purpose"] == "read explicitly requested calendar event metadata"
+        undiscovered_update = client.put(
+            f"/ingest/source/{source['source_id']}/tools",
+            json={"tools": ["missing_tool"]},
+        )
+        assert undiscovered_update.status_code == 422
         assert execute(["source-list"], client=client)[0]["name"] == "calendar"
 
         feed = client.post(
@@ -275,6 +383,7 @@ def test_operator_api_and_cli_bind_only_ratified_transports(tmp_path):
             },
         )
         assert feed.status_code == 200
+        assert feed.json()["tool_allowlist"] == []
         disabled = execute(["source-disable", source["source_id"]], client=client)
         assert disabled["disabled_at"] is not None
 
@@ -289,15 +398,30 @@ def test_management_routes_reject_internal_context_and_disabled_master_switch(tm
         "transport": "mcp",
         "transport_ref": "calendar-server",
         "purpose": "read metadata",
+        "tools": ["list_events"],
     }
     with client:
         assert client.get("/ingest/source", headers=header).status_code == 403
         assert client.post("/ingest/source", headers=header, json=request).status_code == 403
         assert client.post("/ingest/source/calendar/disable", headers=header).status_code == 403
+        assert (
+            client.put(
+                "/ingest/source/calendar/tools",
+                headers=header,
+                json={"tools": ["list_events"]},
+            ).status_code
+            == 403
+        )
     assert ingest_store.list_sources(database) == []
 
     disabled_client, disabled_database = _client(tmp_path / "disabled", enabled=False)
     with disabled_client:
         assert disabled_client.get("/ingest/source").status_code == 409
         assert disabled_client.post("/ingest/source", json=request).status_code == 409
+        assert (
+            disabled_client.put(
+                "/ingest/source/calendar/tools", json={"tools": ["list_events"]}
+            ).status_code
+            == 409
+        )
     assert ingest_store.list_sources(disabled_database) == []
