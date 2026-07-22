@@ -92,6 +92,9 @@ The following work was completed without beginning Phase 8:
   not executed.
 - A value-safe scan of all mounted credential components found zero occurrences
   in the SQLite database, WAL, or SHM files.
+- At `2026-07-22T19:50:47Z`, the operator verified in Google Cloud Console that
+  the OAuth consent application's Publishing Status is **In production**. This
+  closes the previously missed pre-attach Testing-expiry check.
 - Reminder checks reported adapter health OK, zero unresolved suspected misses,
   zero pending/stuck/failed pushes, and zero Vikunja webhook delivery failures.
 - The production schedule and task-template stores were empty. The four MCP
@@ -104,20 +107,17 @@ The following work was completed without beginning Phase 8:
 1. Preserve uninterrupted production enablement evidence until the confirmed
    duration threshold matures and the external corpus reaches the confirmed
    minimum.
-2. Verify and record the Google OAuth consent application's Publishing Status;
-   the pre-attach check remains explicitly open in `RISKS.md` and cannot be
-   derived from the refresh credential or Calendar API.
-3. Refresh the Phase 2–7 posture reports at the actual entry ceremony. The
+2. Refresh the Phase 2–7 posture reports at the actual entry ceremony. The
    committed reports are historical PASS records, but Phase 7's current report
    predates live ingestion and must not be cited as a fresh entry measurement.
-4. Review every `RISKS.md` row again at the actual gate and re-run the Phase 4
+3. Review every `RISKS.md` row again at the actual gate and re-run the Phase 4
    Part II trigger measurements. This preparation closed the confirmation
    monitoring threshold and refreshed the operational checks; it is not the
    entry-time operator review.
-5. At M30, confirm or replace the draft placeholders: 28-day duration,
+4. At M30, confirm or replace the draft placeholders: 28-day duration,
    100-memory minimum, 30-day volatile horizon, 180-day seasonal horizon,
    90-day staleness half-life, and 20-item digest cap.
-6. Only after all blockers are green: add the three Phase 8 risks, write the
+5. Only after all blockers are green: add the three Phase 8 risks, write the
    `DECISIONS.md` ratification, amend `CLAUDE.md`, rename the draft to
    `BUILD_SPEC_PHASE8.md`, merge the documentation-only M30 record, and then
    begin M31 test-first.

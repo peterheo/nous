@@ -17,11 +17,13 @@ unit, firewall rules, application private-address rejection, and independent
 direct network denial all hold; 51/51 terminal gated executions were confirmed
 with zero violations; mounted credential components had zero database/WAL/SHM
 hits; and reminder health, missed-delivery, push, and webhook checks were clean.
-The Phase 8 draft remains unratified: M30 is additionally blocked on the
-duration/corpus thresholds, Google OAuth Publishing Status verification, fresh
-Phase 2–7 posture reports, entry-time risk/ledger review, and explicit operator
-confirmation or replacement of every numeric placeholder. No Phase 8 source or
-governance authority was added.
+The operator subsequently verified in Google Cloud Console that the OAuth
+consent application's Publishing Status is **In production**, closing that
+previously missed pre-attach check. The Phase 8 draft remains unratified: M30
+is still blocked on the duration/corpus thresholds, fresh Phase 2–7 posture
+reports, entry-time risk/ledger review, and explicit operator confirmation or
+replacement of every numeric placeholder. No Phase 8 source or governance
+authority was added.
 
 ## Phase 7 hardening — deterministic MCP document ingestion (2026-07-22)
 
