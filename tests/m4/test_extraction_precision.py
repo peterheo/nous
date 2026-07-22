@@ -55,6 +55,8 @@ def _candidate(subject: str, value: str, span: str) -> dict[str, str]:
         "type": "semantic",
         "confidence": "explicit",
         "source_span": span,
+        "evidence_kind": "statement",
+        "sensitivity": "personal",
     }
 
 

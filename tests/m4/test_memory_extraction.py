@@ -39,6 +39,8 @@ def _candidate(subject: str, value: str, source_span: str | None = None) -> dict
         "type": "semantic",
         "confidence": "explicit",
         "source_span": source_span if source_span is not None else value,
+        "evidence_kind": "statement",
+        "sensitivity": "personal",
     }
 
 

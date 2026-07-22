@@ -431,7 +431,9 @@ conditional and the no-tools variant demands a plain refusal.)
 1. For each query: FTS5 MATCH (top `k_lexical`) and vec KNN over query
    embedding (top `k_vector`).
 2. Reciprocal-rank fusion: `score(m) = Σ 1/(rrf_k + rank_i(m))`.
-3. Hard filters: `tombstoned=0`, `valid_until IS NULL`, sensitivity policy.
+3. Hard filters: `tombstoned=0`, `valid_until IS NULL`, sensitivity policy. `sensitive` memories
+   are eligible only when the current user query explicitly names a deterministically recognized
+   sensitive topic; ordinary retrieval remains limited to `public|personal`.
 4. Per-subject dedup: keep only the highest-scoring row per `subject_key`.
 5. Order by fused score; tie-break by source-trust rank
    (user_statement > tool_observation > system_inference > assistant_claim),
@@ -452,25 +454,39 @@ uses binary admission. See `DECISIONS.md` and `PHASE2_GATES.md`.)
 
 ### 6.4 Extraction Job (P2)
 
-Input: one committed turn pair. Call `llm.chat_structured` with the schema:
+Input: one persisted trusted user interaction: a committed chat message, a user-created natural-
+language task goal, or a reply to a task question. Generated scheduled-task goals, confirmations
+without user text, and tool/calendar observations do not enter this path. Jobs carry stable source
+IDs rather than copied user text and resolve the authoritative source at execution time. Call
+`llm.chat_structured` with the schema:
 `{"memories": [{"subject_key": str, "value": str, "type": "semantic",
-"confidence": "explicit"|"inferred", "source_span": str}]}` and the design
+"confidence": "explicit"|"inferred", "source_span": str,
+"evidence_kind": "statement"|"request"|"presupposition",
+"sensitivity": "personal"|"sensitive"}]}` and the design
 doc §18.2 contract as the prompt, followed by the fixed deterministic-
-guidance addendum defined in `extraction.py` (amendment 2026-07-11).
+guidance addendum defined in `extraction.py` (amendments 2026-07-11 and 2026-07-21).
+
+Assistant replies and task questions may be supplied as explicitly non-authoritative context. Only
+the persisted user input can provide a `source_span`. Declarative assertions and durable decisions
+may be explicit. A fact merely presupposed by a request or question MUST use
+`evidence_kind='presupposition'`, `confidence='inferred'`, and `source_type='system_inference'`.
 
 Post-processing (deterministic, in order; steps 0/1a/1b are the
 2026-07-11 extraction-precision amendment, see DECISIONS.md):
-0. Skip the turn entirely (no model call) when the router's smalltalk
-   heuristic marks the user turn as transient (< 4 words, no noun-like
+0. Skip the interaction entirely (no model call) when the router's smalltalk
+   heuristic marks the user input as transient (< 4 words, no noun-like
    token).
 1. Reject any candidate whose `source_span` is not a verbatim substring of
-   the turn content.
-1a. Reject any candidate whose containing user sentence is interrogative
-   (a question is not a statement of fact).
+   the authoritative user input.
+1a. Reject any non-presupposition candidate whose containing user sentence is interrogative.
+   Interrogative presuppositions remain admissible only at inferred trust; questions that merely ask
+   Nous to recall or supply a value provide no evidence for that value.
 1b. Reject any candidate whose `value` shares no contentful token
    (case-insensitive, ≥ 3 chars, minus a small stopset) with its
    `source_span` — the value must restate the user's words, not the
-   assistant's reply.
+   non-authoritative context.
+1c. Deterministically upgrade obviously medical, mental-health, financial, intimate,
+   authentication, or similarly private candidates to `sensitive`; the model cannot downgrade them.
 2. `memory.secrets.check(value)` — reject on match (patterns: AWS keys,
    private key headers, bearer/JWT shapes, password=, plus Shannon entropy
    > 4.5 on tokens ≥ 20 chars). Append `secret_rejected` event (pattern name

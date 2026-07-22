@@ -9,7 +9,7 @@ from harness.config import ContextSettings, IngestSettings, MemorySettings, Sche
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
-from harness.memory.extraction import extract_turn
+from harness.memory.extraction import extract_job
 from harness.store import jobs, memories
 from harness.store.db import Database
 from harness.tools.gateway import ToolGateway
@@ -170,20 +170,11 @@ class Worker:
         session_id = str(session_id_value) if session_id_value is not None else None
         try:
             if job.kind == "extract":
-                if session_id is None:
-                    raise ValueError("extract job has no session_id")
-                await extract_turn(
+                await extract_job(
                     self.database,
                     self.llm,
-                    user_turn_id=str(job.payload["user_turn_id"]),
-                    assistant_turn_id=str(job.payload["assistant_turn_id"]),
+                    payload=job.payload,
                     trace_id=trace_id,
-                    session_id=session_id,
-                    source_event_id=(
-                        str(job.payload["source_event_id"])
-                        if job.payload.get("source_event_id") is not None
-                        else None
-                    ),
                 )
             elif job.kind == "embed":
                 memory_id = str(job.payload["memory_id"])

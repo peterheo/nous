@@ -76,6 +76,15 @@ python -m harness.cli.memory search timezone
 python -m harness.cli.memory core-pending
 ```
 
+Durable-memory extraction runs asynchronously after every persisted user-authored interaction:
+chat messages, natural-language task goals, and replies to task questions. Direct statements retain
+explicit user trust. Facts that are only presupposed by a request or question (for example, “book
+my therapy session with Dr. Lee”) are stored at inferred trust and cannot override an explicit user
+fact. One-off task mechanics are not treated as durable profile facts, and generated scheduled-task
+goals or raw tool/calendar observations do not enter this path. Obvious medical, mental-health,
+financial, intimate, and authentication facts are stored as sensitive; they are eligible for recall
+only when the current request explicitly names a sensitive topic.
+
 Bounded agent tasks are disabled by the code default. This repository's deployment `config.toml`
 currently enables them for the live Phase 3→4 measurement window; otherwise set
 `agent.enabled = true`, restart the service, and open the interactive agent shell:

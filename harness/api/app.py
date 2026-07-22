@@ -22,6 +22,7 @@ from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
 from harness.mcp.manager import MCPManager, ServerConfig
 from harness.memory import retrieval, secrets
+from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import decide
 from harness.store import core, events, memories, sessions, summaries, tasks
 from harness.store import ingest as ingest_store
@@ -962,6 +963,11 @@ def create_app(
                         ),
                         token_budget=settings.context.retrieval,
                         query_prefix=settings.embeddings.query_prefix,
+                        allowed_sensitivity=(
+                            {"public", "personal", "sensitive"}
+                            if contains_sensitive_topic(*route.retrieval_queries)
+                            else None
+                        ),
                     ),
                     timeout=2.0,
                 )

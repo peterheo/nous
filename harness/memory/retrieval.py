@@ -297,6 +297,7 @@ async def search(
     settings: MemorySettings,
     token_budget: int,
     query_prefix: str = "",
+    allowed_sensitivity: set[str] | None = None,
 ) -> list[ScoredMemory]:
     """Run FTS and vector rankings for every query, then fuse and budget them."""
     rankings: list[list[memories.Memory]] = []
@@ -325,6 +326,7 @@ async def search(
         fused,
         token_budget=token_budget,
         max_injected=settings.max_injected,
+        allowed_sensitivity=allowed_sensitivity,
     )
     if settings.relevance_judge_enabled:
         return await judge_relevance(llm, database=database, queries=queries, candidates=selected)

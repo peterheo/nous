@@ -82,6 +82,15 @@ def list_events(database: Database) -> list[Event]:
     return [_from_row(row) for row in rows]
 
 
+def get(database: Database, event_id: str) -> Event:
+    """Return one event by its stable provenance ID."""
+    with closing(database.connect()) as connection:
+        row = connection.execute("SELECT * FROM events WHERE event_id = ?", (event_id,)).fetchone()
+    if row is None:
+        raise LookupError(event_id)
+    return _from_row(row)
+
+
 def latest_for_task(database: Database, task_id: str, event_type: str) -> Event | None:
     """Return the newest event of one type for a task, if present."""
     with closing(database.connect()) as connection:

@@ -88,6 +88,8 @@ def test_multi_session_continuity(database, subject, source, fact, probe):
                     "type": "semantic",
                     "confidence": "explicit",
                     "source_span": source,
+                    "evidence_kind": "statement",
+                    "sensitivity": "personal",
                 }
             ]
         },
@@ -326,6 +328,8 @@ async def test_extraction_retry_after_crash_does_not_duplicate_memory(database, 
                     "type": "semantic",
                     "confidence": "explicit",
                     "source_span": "My timezone is America/New_York",
+                    "evidence_kind": "statement",
+                    "sensitivity": "personal",
                 }
             ]
         },

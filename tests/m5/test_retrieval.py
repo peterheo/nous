@@ -252,6 +252,8 @@ def test_fact_from_session_a_is_injected_for_paraphrased_probe_in_session_b(data
                     "type": "semantic",
                     "confidence": "explicit",
                     "source_span": "I live in Lisbon",
+                    "evidence_kind": "statement",
+                    "sensitivity": "personal",
                 }
             ]
         },
@@ -301,6 +303,8 @@ def _seeded_judge_app(database, memory_settings):
                     "type": "semantic",
                     "confidence": "explicit",
                     "source_span": "I live in Lisbon",
+                    "evidence_kind": "statement",
+                    "sensitivity": "personal",
                 }
             ]
         },

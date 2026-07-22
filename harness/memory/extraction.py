@@ -8,8 +8,9 @@ from typing import Any
 
 from harness.llm.client import LLMProvider, Message
 from harness.memory import secrets
+from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import is_transient_smalltalk
-from harness.store import events, memories, sessions
+from harness.store import events, memories, sessions, tasks
 from harness.store.db import Database, transaction
 
 EXTRACTION_SCHEMA_NAME = "memory_extraction"
@@ -32,19 +33,33 @@ EXTRACTION_SCHEMA: dict[str, Any] = {
                     "type": {"type": "string", "enum": ["semantic"]},
                     "confidence": {"type": "string", "enum": ["explicit", "inferred"]},
                     "source_span": {"type": "string"},
+                    "evidence_kind": {
+                        "type": "string",
+                        "enum": ["statement", "request", "presupposition"],
+                    },
+                    "sensitivity": {"type": "string", "enum": ["personal", "sensitive"]},
                 },
-                "required": ["subject_key", "value", "type", "confidence", "source_span"],
+                "required": [
+                    "subject_key",
+                    "value",
+                    "type",
+                    "confidence",
+                    "source_span",
+                    "evidence_kind",
+                    "sensitivity",
+                ],
             },
         }
     },
     "required": ["memories"],
 }
 
-EXTRACTION_PROMPT = """Extract durable memories from the committed turn. For each candidate,
-provide: subject_key, value, source span (verbatim), and type.
+EXTRACTION_PROMPT = """Extract durable memories from the trusted user interaction. For each
+candidate, provide: subject_key, value, source span (verbatim), type,
+confidence, evidence kind, and sensitivity.
 Store only explicit preferences, stable facts, decisions, commitments,
 and corrections. Do not store guesses, transient statements, secrets,
-or claims that originate from the assistant rather than the user.
+or claims that originate from non-user context rather than the user.
 Return only data matching the extraction schema."""
 
 # Appended after the verbatim §18.2 contract; deterministic-filter guidance
@@ -52,10 +67,24 @@ Return only data matching the extraction schema."""
 EXTRACTION_GUIDANCE = """Additional strict rules:
 - Greetings, thanks, acknowledgements, chit-chat, and requests to continue
   are not durable memories; for such turns return {"memories": []}.
-- Never derive a memory from a question the user asks. Questions are not
-  statements of fact, even when the assistant answers them.
+- A request or question may reveal a durable fact through the user's own
+  wording. Extract such a fact only when it is directly presupposed by that
+  wording, label it evidence_kind="presupposition" and confidence="inferred".
+  Example: "schedule my therapy session with Dr. Lee" may support an inferred
+  therapy-provider relationship. It does not prove recurring appointments.
+- Use evidence_kind="statement" for a declarative assertion and
+  evidence_kind="request" only for a durable decision or commitment directly
+  made by the request. Do not store the transient mechanics of an ordinary
+  one-off task.
+- A question that merely asks Nous to recall or supply a value provides no
+  evidence for that value. Never fill missing facts from the answer or context.
+- Preserve whose fact it is. A request concerning a relative, friend, client,
+  or other person is not a fact about the user.
 - The value must restate information present in the user's own words in
   the source span, not information introduced by the assistant.
+- Mark medical, mental-health, financial, intimate, authentication, and
+  similarly private facts as sensitivity="sensitive"; otherwise use
+  sensitivity="personal".
 - subject_key is a stable dotted lowercase path naming the specific
   subject, like profile.home_city, preference.tea, or project.codename.
   Never use a generic key like "user" or "info"; restating the same
@@ -161,19 +190,41 @@ class ExtractionResult:
 def _candidate(data: object) -> dict[str, str] | None:
     if not isinstance(data, dict):
         return None
-    required = ("subject_key", "value", "type", "confidence", "source_span")
+    required = (
+        "subject_key",
+        "value",
+        "type",
+        "confidence",
+        "source_span",
+        "evidence_kind",
+        "sensitivity",
+    )
     if not all(isinstance(data.get(name), str) and data[name] for name in required):
         return None
     if data["type"] != "semantic" or data["confidence"] not in {"explicit", "inferred"}:
         return None
+    if data["evidence_kind"] not in {"statement", "request", "presupposition"}:
+        return None
+    if data["sensitivity"] not in {"personal", "sensitive"}:
+        return None
+    if data["evidence_kind"] == "presupposition" and data["confidence"] != "inferred":
+        return None
     return {name: data[name] for name in required}
+
+
+def _candidate_sensitivity(candidate: dict[str, str]) -> str:
+    """Deterministically prevent obviously sensitive facts being downgraded."""
+    text = " ".join((candidate["subject_key"], candidate["value"], candidate["source_span"]))
+    if candidate["sensitivity"] == "sensitive" or contains_sensitive_topic(text):
+        return "sensitive"
+    return "personal"
 
 
 def _secret_event(
     database: Database,
     *,
     trace_id: str,
-    session_id: str,
+    session_id: str | None,
     pattern: str,
 ) -> None:
     with transaction(database) as connection:
@@ -186,34 +237,36 @@ def _secret_event(
         )
 
 
-async def extract_turn(
+async def extract_user_interaction(
     database: Database,
     llm: LLMProvider,
     *,
-    user_turn_id: str,
-    assistant_turn_id: str,
+    user_content: str,
+    source_kind: str,
     trace_id: str,
-    session_id: str,
+    session_id: str | None,
     source_event_id: str | None,
+    context_content: str | None = None,
 ) -> ExtractionResult:
-    """Extract durable user-sourced facts from one committed turn pair."""
-    user_turn, assistant_turn = sessions.get_turn_pair(
-        database,
-        session_id=session_id,
-        user_turn_id=user_turn_id,
-        assistant_turn_id=assistant_turn_id,
-    )
+    """Extract durable facts from one persisted, trusted user interaction."""
     # §6.4 step 0: the router's smalltalk heuristic (< 4 words, no noun-like
     # token) marks turns that cannot contain a durable fact; skip the model
     # call entirely rather than trust it to return an empty list.
-    if is_transient_smalltalk(user_turn.content):
+    if is_transient_smalltalk(user_content):
         return ExtractionResult(skipped_transient_turn=1)
+    context = (
+        "\n\n[NON-AUTHORITATIVE CONTEXT — DO NOT SOURCE MEMORIES HERE]\n"
+        f"{context_content}\n[END NON-AUTHORITATIVE CONTEXT]"
+        if context_content
+        else ""
+    )
     messages: list[Message] = [
         {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{EXTRACTION_GUIDANCE}"},
         {
             "role": "user",
             "content": (
-                f"[USER TURN]\n{user_turn.content}\n\n[ASSISTANT TURN]\n{assistant_turn.content}"
+                f"[TRUSTED USER INTERACTION: {source_kind}]\n{user_content}"
+                f"\n[END TRUSTED USER INTERACTION]{context}"
             ),
         },
     ]
@@ -243,14 +296,19 @@ async def extract_turn(
         if candidate is None:
             counts["rejected_invalid"] += 1
             continue
-        # Extracted semantic records are user_statement sourced, so only the
-        # user half of the pair is authoritative provenance.
-        if candidate["source_span"] not in user_turn.content:
+        # Only the trusted user input is authoritative provenance. Assistant
+        # replies and task questions are context, never source material.
+        if candidate["source_span"] not in user_content:
             counts["rejected_non_verbatim"] += 1
             continue
-        # §6.4 step 1a: a question is not a statement of fact — reject spans
-        # whose containing user sentence is interrogative.
-        if _span_sentence_is_question(user_turn.content, candidate["source_span"]):
+        # Direct assertions cannot be sourced from interrogative syntax. A
+        # question/request may still carry a low-trust presupposition in the
+        # user's own words; that case is explicitly marked and cannot receive
+        # user-statement trust.
+        if (
+            _span_sentence_is_question(user_content, candidate["source_span"])
+            and candidate["evidence_kind"] != "presupposition"
+        ):
             counts["rejected_interrogative"] += 1
             continue
         # §6.4 step 1b: the value must restate the span, not the assistant's
@@ -285,6 +343,7 @@ async def extract_turn(
             source_event_id=source_event_id,
             trace_id=trace_id,
             session_id=session_id,
+            sensitivity=_candidate_sensitivity(candidate),
         )
         if result.status == "written":
             counts["written"] += 1
@@ -295,3 +354,101 @@ async def extract_turn(
         elif result.status == "tombstoned":
             counts["rejected_tombstone"] += 1
     return ExtractionResult(**counts)
+
+
+async def extract_turn(
+    database: Database,
+    llm: LLMProvider,
+    *,
+    user_turn_id: str,
+    assistant_turn_id: str,
+    trace_id: str,
+    session_id: str,
+    source_event_id: str | None,
+) -> ExtractionResult:
+    """Compatibility wrapper for extraction from one committed chat pair."""
+    user_turn, assistant_turn = sessions.get_turn_pair(
+        database,
+        session_id=session_id,
+        user_turn_id=user_turn_id,
+        assistant_turn_id=assistant_turn_id,
+    )
+    return await extract_user_interaction(
+        database,
+        llm,
+        user_content=user_turn.content,
+        context_content=assistant_turn.content,
+        source_kind="chat_turn",
+        trace_id=trace_id,
+        session_id=session_id,
+        source_event_id=source_event_id,
+    )
+
+
+async def extract_job(
+    database: Database,
+    llm: LLMProvider,
+    *,
+    payload: dict[str, Any],
+    trace_id: str,
+) -> ExtractionResult:
+    """Resolve an extraction job's persisted source and extract from it."""
+    source_kind = str(payload.get("source_kind") or "chat_turn")
+    session_value = payload.get("session_id")
+    session_id = str(session_value) if session_value is not None else None
+    event_value = payload.get("source_event_id")
+    source_event_id = str(event_value) if event_value is not None else None
+
+    if source_kind == "chat_turn":
+        if session_id is None:
+            raise ValueError("chat extraction job has no session_id")
+        return await extract_turn(
+            database,
+            llm,
+            user_turn_id=str(payload["user_turn_id"]),
+            assistant_turn_id=str(payload["assistant_turn_id"]),
+            trace_id=trace_id,
+            session_id=session_id,
+            source_event_id=source_event_id,
+        )
+
+    task_id = str(payload["task_id"])
+    if source_event_id is None:
+        raise ValueError("task extraction job has no source_event_id")
+    source_event = events.get(database, source_event_id)
+    if source_event.task_id != task_id:
+        raise ValueError("task extraction provenance does not match task")
+
+    if source_kind == "task_goal":
+        if source_event.type != "task_created":
+            raise ValueError("task-goal extraction has invalid provenance event")
+        task = tasks.get(database, task_id)
+        return await extract_user_interaction(
+            database,
+            llm,
+            user_content=task.goal,
+            source_kind=source_kind,
+            trace_id=trace_id,
+            session_id=task.session_id,
+            source_event_id=source_event_id,
+        )
+
+    if source_kind == "task_reply":
+        if source_event.type != "user_replied":
+            raise ValueError("task-reply extraction has invalid provenance event")
+        answer = source_event.payload.get("answer")
+        question = source_event.payload.get("question")
+        if not isinstance(answer, str) or not answer:
+            raise ValueError("task-reply extraction has no user answer")
+        return await extract_user_interaction(
+            database,
+            llm,
+            user_content=answer,
+            context_content=question if isinstance(question, str) else None,
+            source_kind=source_kind,
+            trace_id=trace_id,
+            session_id=session_id,
+            source_event_id=source_event_id,
+        )
+
+    raise ValueError(f"unknown extraction source kind: {source_kind}")

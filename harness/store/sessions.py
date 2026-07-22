@@ -272,6 +272,7 @@ def _commit_turn_once(
             kind="extract",
             payload={
                 "assistant_turn_id": assistant_turn_id,
+                "source_kind": "chat_turn",
                 "session_id": session_id,
                 "source_event_id": event.event_id,
                 "trace_id": trace_id,

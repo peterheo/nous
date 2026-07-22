@@ -8,6 +8,7 @@ from harness.config import ContextSettings, MemorySettings
 from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider
 from harness.memory import retrieval
+from harness.memory.sensitivity import contains_sensitive_topic
 from harness.store import tasks
 from harness.store.db import Database
 
@@ -58,6 +59,11 @@ async def retrieve_for_task(
                 settings=memory_settings.model_copy(update={"relevance_judge_enabled": False}),
                 token_budget=context_settings.retrieval,
                 query_prefix=query_prefix,
+                allowed_sensitivity=(
+                    {"public", "personal", "sensitive"}
+                    if contains_sensitive_topic(task.goal)
+                    else None
+                ),
             ),
             timeout=DETERMINISTIC_RETRIEVAL_DEADLINE_S,
         )

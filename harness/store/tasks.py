@@ -291,7 +291,7 @@ def create(
                 now,
             ),
         )
-        events.append(
+        event = events.append(
             connection,
             trace_id=trace_id,
             session_id=session_id,
@@ -305,6 +305,17 @@ def create(
                 kind="agent_step",
                 payload={"task_id": task_id, "trace_id": trace_id},
                 priority=1,
+            )
+            jobs.enqueue_in_transaction(
+                connection,
+                kind="extract",
+                payload={
+                    "source_kind": "task_goal",
+                    "source_event_id": event.event_id,
+                    "session_id": session_id,
+                    "task_id": task_id,
+                    "trace_id": trace_id,
+                },
             )
     return get(database, task_id)
 
@@ -1358,12 +1369,24 @@ def reply(database: Database, task_id: str, answer: str, *, trace_id: str) -> Ta
             payload={"task_id": task_id, "trace_id": trace_id},
             priority=1,
         )
-        events.append(
+        event = events.append(
             connection,
             trace_id=trace_id,
+            session_id=waiting.session_id,
             task_id=task_id,
             event_type="user_replied",
             payload={"answer": answer.strip(), "question": question},
+        )
+        jobs.enqueue_in_transaction(
+            connection,
+            kind="extract",
+            payload={
+                "source_kind": "task_reply",
+                "source_event_id": event.event_id,
+                "session_id": waiting.session_id,
+                "task_id": task_id,
+                "trace_id": trace_id,
+            },
         )
 
     return transition(

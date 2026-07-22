@@ -59,6 +59,8 @@ def test_worker_embed_job_prefixes_documents_and_chat_prefixes_queries(database)
                     "type": "semantic",
                     "confidence": "explicit",
                     "source_span": "I live in Lisbon",
+                    "evidence_kind": "statement",
+                    "sensitivity": "personal",
                 }
             ]
         },
