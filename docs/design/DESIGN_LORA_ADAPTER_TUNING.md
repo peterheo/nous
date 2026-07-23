@@ -124,11 +124,15 @@ phase-gate regeneration per `CLAUDE.md` §Versioning.
 ## 7. Stop-line questions (must be answered in the amendment)
 
 1. **Does an adapter count as "storing user content" that the deletion
-   contract must reach?** Proposed answer: the dataset is **synthetic and
-   format-only by hard rule**, so no user knowledge enters the weights and
-   the question never binds. If any example is ever derived from real turns,
-   it must first pass a redaction pass at least as strict as the live
-   detector (`harness/memory/secrets.py`), and the deletion question reopens.
+   contract must reach?** **Amended 2026-07-23** by
+   `DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md` — the original "synthetic and
+   format-only, never binds" answer is superseded. Live-session harvesting is
+   now permitted only through that amendment's §3 redaction-and-abstraction
+   pipeline (sensitive-tier turns excluded whole, secrets drop the example,
+   entities abstracted); the deletion question is answered by its §2 layered
+   mechanism (no verbatim fact enters, detachable to scale 0,
+   rebuild-and-exclude), with the abstracted-residual-between-rebuilds risk
+   explicitly accepted at ratification.
 2. **Where does the training dataset come from, and who reviews it?**
    Proposed answer: hand-curated / synthetic schema, tone, and temporal
    examples, committed to the sibling `training/` tool under review — never

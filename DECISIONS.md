@@ -1510,3 +1510,36 @@ It ships (as a MINOR version) only when the §5 acceptance gate is green: the
 full structured-output contract suite passing at adapter scale 1.0, an A/B at
 scale 0.0 proving the adapter is the delta, and the temporal-grounding
 regression holding under the adapter.
+## LoRA training data may be harvested from live sessions, under a mandatory redaction pipeline (2026-07-23)
+
+Peter ratified `docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`, overturning
+the synthetic/format-only hard rule set earlier the same day. Live Nous sessions
+may now seed training data, but **only** through the amendment's §3
+redaction-and-abstraction pipeline. This is the M17 pattern: the §6 text is
+carried into `DESIGN_LORA_ADAPTER_TUNING.md` §7 Q1, `BUILD_SPEC_PHASE4.md` §548,
+and the `CLAUDE.md` hard rule; the amendment doc remains rationale.
+
+The §5 stop-line questions are answered as proposed:
+- **Does deletion reach the adapter?** No verbatim fact enters the weights (the
+  §3 pipeline drops sensitive-tier turns whole, drops any example with a detected
+  secret, and abstracts names/places/employers/IDs into synthetic placeholders
+  before training). Deletion is honored by two backstops: the adapter is
+  detachable to scale 0.0 (instant off), and deleted memories/sessions join a
+  persistent harvest-exclusion set feeding a rebuildable adapter.
+- **Accepted residual (recorded explicitly):** between rebuilds, an *abstracted*
+  representation derived from a since-deleted turn may persist in the weights.
+  Ratification accepts this, judged tolerable only because the representation is
+  abstracted (not verbatim-recoverable) and the adapter is detachable and
+  rebuildable. Had the residual been unacceptable, the fallback was the
+  synthetic-via-real-assembly path, which carries no such residual.
+- **What may be harvested:** opt-in sessions only; sensitive-tier turns excluded
+  whole; secrets drop the example; entities abstracted; targets are corrected
+  ideals, never labeled by the failing production model.
+- **Egress:** none opened — local read only; no new off-machine path. The three
+  inviolable transaction contracts are untouched.
+
+Version posture: this is a **stop-line amendment** changing the external-data
+posture, so shipping the harvester is **MAJOR-tier** (full offline suite green +
+every phase-gate posture report regenerated at the version bump). Ratification
+itself builds nothing and bumps no version; the harvester stays unbuilt until
+the parent doc's §5 acceptance gate passes.

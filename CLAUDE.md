@@ -156,7 +156,12 @@ gate); that bump is when the full offline suite must be green.
   DECISIONS.md entry. The Unsloth LoRA training stack
   (unsloth/peft/trl/torch, DECISIONS 2026-07-23) is permitted only inside the
   sibling `training/` tool with its own environment; it is never added to
-  `pyproject.toml` and never importable from `harness/`.
+  `pyproject.toml` and never importable from `harness/`. Live-session
+  harvesting for that adapter is permitted only through the mandatory
+  redaction-and-abstraction pipeline of
+  `docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md` §3 (amended 2026-07-23,
+  reopening and answering the deletion question); sensitive-tier turns are
+  excluded whole and verbatim user content never enters the weights.
 - All SQLite access goes through `harness/store/`. No raw SQL elsewhere.
 - The three transaction contracts in BUILD_SPEC §5.1 (turn commit,
   supersession, deletion) are inviolable — never split them.

@@ -554,7 +554,11 @@ done — it is a standing governance procedure.
   `docs/design/DESIGN_LORA_ADAPTER_TUNING.md`, is permitted — tuned only for
   schema fidelity, tone, and temporal discipline, never on user knowledge and
   never merged into the base. It remains unbuilt until its own §5 acceptance
-  gate passes.
+  gate passes. Training data may be harvested from opt-in live sessions only
+  through the mandatory redaction-and-abstraction pipeline of
+  `docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md` §3 (amended 2026-07-23);
+  sensitive-tier turns are excluded whole and verbatim user content never
+  enters the weights.
 
 If any of these seems necessary to pass a test, the test is being
 misread — re-read the milestone before writing code.
