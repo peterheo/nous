@@ -7,8 +7,14 @@ harness never imports this.
 
 ## Status
 
-- **`redact.py` — built and tested** (`tests/test_redact.py`, 11 cases). This is
-  the §3 pipeline core: the two hard gates plus the entity-abstraction floor.
+- **`redact.py` — built and tested** (`tests/test_redact.py`, 11 cases). The §3
+  pipeline core: two hard gates plus the entity-abstraction floor.
+- **`reader.py` — built and tested** (`tests/test_reader.py`, 3 cases). Opt-in
+  session reader; consent by construction (only named session IDs are read).
+- **`capture.py` — built and tested** (`tests/test_capture.py`, 5 cases).
+  Real-assembly capture for the **extraction** call site: redact-then-assemble
+  through the harness's own `build_extraction_messages`, so inputs are
+  byte-identical to inference. Other call sites are staged.
 - **Everything else — staged, not built** (see below). The harvester as a whole
   is **ratified but unbuilt**; it ships (MAJOR-tier) only when the parent doc's
   §5 acceptance gate passes.
@@ -33,21 +39,33 @@ One **best-effort floor**:
 
 ## Staged (build next, in order)
 
-1. **Session reader** — read opt-in sessions via `harness.store.sessions`
-   (`list_turns` / `load_with_turns`); consent scope is step 1 of §3 and is not
-   yet enforced here.
-2. **Real-assembly capture** — run seed/harvested turns through
-   `harness.agent.context.assemble_agent_context` and the extraction/relevance/
-   control builders so training inputs match the inference distribution.
-   Synthetic and harvested examples share one validated writer.
-3. **Corrected-target labeling** — deterministic where derivable, else a stronger
+1. **Capture for the remaining call sites** — `control`, `relevance`, `plan`,
+   `decision`. Unlike extraction, these embed user data INTO the system/context
+   (core memory, retrieved memories), so their capture must redact those
+   embedded parts too, not just the turn. Each needs its own pure builder
+   exposed from `harness/` (as `build_extraction_messages` now is).
+2. **Corrected-target labeling** — deterministic where derivable, else a stronger
    labeler or hand-gold. The failing production model never labels its own
    failures.
-4. **Exclusion set + rebuild controls** — deleted memories/sessions append to a
+3. **Exclusion set + rebuild controls** — deleted memories/sessions append to a
    persistent harvest-exclusion set; the adapter is rebuilt from the
    post-deletion corpus and is detachable to scale 0.0 at any time.
-5. **Schema + secrets + dedup gate** on the final JSONL (reuse the gate the
-   `shape_v*` generators already apply).
+4. **Schema + secrets + dedup gate** on the final JSONL (reuse the gate the
+   `shape_v*` generators already apply); one validated writer shared with the
+   synthetic path.
+
+## Hardening
+
+- **Sensitive gate — done.** `redact.py`'s gate is now the **union** of the
+  local category floor and the harness's own
+  `harness.memory.sensitivity.contains_sensitive_topic` (authoritative
+  catch-all, reason `"harness"`). The harvester can no longer keep a turn the
+  harness treats as sensitive.
+- **Entity abstraction — still a floor.** The remaining, larger safety item: the
+  deterministic abstractor (`abstract_entities`) misses identifiers in free
+  text. A model-based NER pass is the intended enhancement before real harvests
+  are trusted; the accepted-residual argument (amendment §2) leans on
+  detachability + rebuild-and-exclude, not on this floor.
 
 ## Tests
 

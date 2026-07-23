@@ -30,6 +30,7 @@ import re
 from dataclasses import dataclass
 
 from harness.memory import secrets
+from harness.memory.sensitivity import contains_sensitive_topic
 
 # --- Gate 1: sensitive-tier detection (conservative; over-dropping is safe) ---
 # Mirrors the sensitivity="sensitive" classes named in the extraction guidance:
@@ -101,10 +102,19 @@ class HarvestOutcome:
 
 
 def sensitive_tier(text: str) -> str | None:
-    """Return the matched sensitive category, or None. Errs toward matching."""
+    """Return the matched sensitive category, or None. Errs toward matching.
+
+    Union of two detectors, so the harvester can never KEEP a turn the harness
+    itself treats as sensitive: the local category floor first (for a specific
+    reason label), then the harness's own ``contains_sensitive_topic`` as the
+    authoritative catch-all (reason ``"harness"`` — e.g. a bare ``Dr.`` title the
+    floor misses). Over-dropping is the safe direction.
+    """
     for category, pattern in _SENSITIVE_PATTERNS.items():
         if pattern.search(text):
             return category
+    if contains_sensitive_topic(text):
+        return "harness"
     return None
 
 

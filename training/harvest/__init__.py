@@ -5,6 +5,17 @@ Governed by docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md (ratified
 training/GPU stack (unsloth/peft/trl/torch). The harness never imports it.
 """
 
+from training.harvest.capture import CaptureResult, capture_extraction
+from training.harvest.reader import HarvestedTurn, read_opt_in_sessions, user_turns
 from training.harvest.redact import HarvestOutcome, process, sensitive_tier
 
-__all__ = ["HarvestOutcome", "process", "sensitive_tier"]
+__all__ = [
+    "CaptureResult",
+    "HarvestOutcome",
+    "HarvestedTurn",
+    "capture_extraction",
+    "process",
+    "read_opt_in_sessions",
+    "sensitive_tier",
+    "user_turns",
+]

@@ -37,6 +37,16 @@ def test_sensitive_precedence_over_abstraction():
     assert out.content == ""
 
 
+def test_sensitive_harness_catchall():
+    # A bare "Dr." title the local keyword floor misses but the harness detector
+    # (contains_sensitive_topic) catches — proves the gate can't diverge below
+    # the harness's own notion of sensitive.
+    out = process("Let's meet with Dr. Lee tomorrow.")
+    assert not out.kept
+    assert out.reason == "sensitive:harness"
+    assert out.content == ""
+
+
 # --- Gate 2: detected secrets drop the example whole ---
 def test_secret_dropped():
     out = process("Use deploy key AKIA1234567890ABCDEF for the push.")
