@@ -237,6 +237,35 @@ def _secret_event(
         )
 
 
+def build_extraction_messages(
+    user_content: str, *, source_kind: str, context_content: str | None = None
+) -> list[Message]:
+    """Assemble the exact messages the extractor sends to ``chat_structured``.
+
+    Exposed as a pure function so the LoRA harvest tool can capture
+    byte-identical extraction inputs (see
+    ``docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`` §3). This is the sole
+    source of the extraction message shape; ``extract_user_interaction`` is its
+    only runtime caller.
+    """
+    context = (
+        "\n\n[NON-AUTHORITATIVE CONTEXT — DO NOT SOURCE MEMORIES HERE]\n"
+        f"{context_content}\n[END NON-AUTHORITATIVE CONTEXT]"
+        if context_content
+        else ""
+    )
+    return [
+        {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{EXTRACTION_GUIDANCE}"},
+        {
+            "role": "user",
+            "content": (
+                f"[TRUSTED USER INTERACTION: {source_kind}]\n{user_content}"
+                f"\n[END TRUSTED USER INTERACTION]{context}"
+            ),
+        },
+    ]
+
+
 async def extract_user_interaction(
     database: Database,
     llm: LLMProvider,
@@ -254,22 +283,9 @@ async def extract_user_interaction(
     # call entirely rather than trust it to return an empty list.
     if is_transient_smalltalk(user_content):
         return ExtractionResult(skipped_transient_turn=1)
-    context = (
-        "\n\n[NON-AUTHORITATIVE CONTEXT — DO NOT SOURCE MEMORIES HERE]\n"
-        f"{context_content}\n[END NON-AUTHORITATIVE CONTEXT]"
-        if context_content
-        else ""
+    messages = build_extraction_messages(
+        user_content, source_kind=source_kind, context_content=context_content
     )
-    messages: list[Message] = [
-        {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{EXTRACTION_GUIDANCE}"},
-        {
-            "role": "user",
-            "content": (
-                f"[TRUSTED USER INTERACTION: {source_kind}]\n{user_content}"
-                f"\n[END TRUSTED USER INTERACTION]{context}"
-            ),
-        },
-    ]
     response = await llm.chat_structured(
         messages,
         schema_name=EXTRACTION_SCHEMA_NAME,
