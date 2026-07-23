@@ -42,23 +42,21 @@ One **best-effort floor**:
 
 ## Staged (build next, in order)
 
-1. **Capture for `control`, `plan`, `decision`.** Unlike extraction and
-   relevance (whose user data is discrete inputs redacted before assembly), these
-   embed user data THROUGHOUT the assembled context (core memory, session
-   summary, recent turns, retrieved memories via `assemble` /
-   `assemble_agent_context`). Their capture must redact every user-derived input
-   before assembly (or redact the whole assembled example while preserving the
-   harness-template system prompt and grounding block), which is a larger,
-   distinct pattern than the two done so far.
-2. **Corrected-target labeling** — deterministic where derivable, else a stronger
-   labeler or hand-gold. The failing production model never labels its own
-   failures.
-3. **Exclusion set + rebuild controls** — deleted memories/sessions append to a
-   persistent harvest-exclusion set; the adapter is rebuilt from the
-   post-deletion corpus and is detachable to scale 0.0 at any time.
-4. **Schema + secrets + dedup gate** on the final JSONL (reuse the gate the
-   `shape_v*` generators already apply); one validated writer shared with the
-   synthetic path.
+Documented in full in **`BUILD_PLAN.md`** (input taxonomies, fail-closed rules,
+acceptance tests, and governance checkpoints per part):
+
+- **Part A** — `control` capture through the real `assemble()` (already pure;
+  no harness refactor needed).
+- **Part B** — `plan`/`decision` capture through `assemble_agent_context()`
+  (also pure).
+- **Part C** — corrected-target labeling (deterministic / hand-gold / stronger
+  labeler; targets computed *after* abstraction; failure-mining loop).
+- **Part D** — exclusion set + operator-run rebuild, sourced read-only from the
+  store's existing `memory_deleted` events (zero harness change).
+- **Part E** — one validated writer for synthetic + harvested paths (exclusion →
+  schema → secrets re-scan → dedup → provenance tag → val split).
+- **Part F** — NER hardening of the abstraction floor (may only add
+  abstractions; degrade to floor, never below).
 
 ## Hardening
 
