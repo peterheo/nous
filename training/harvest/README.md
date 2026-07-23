@@ -11,10 +11,13 @@ harness never imports this.
   pipeline core: two hard gates plus the entity-abstraction floor.
 - **`reader.py` — built and tested** (`tests/test_reader.py`, 3 cases). Opt-in
   session reader; consent by construction (only named session IDs are read).
-- **`capture.py` — built and tested** (`tests/test_capture.py`, 5 cases).
-  Real-assembly capture for the **extraction** call site: redact-then-assemble
-  through the harness's own `build_extraction_messages`, so inputs are
-  byte-identical to inference. Other call sites are staged.
+- **`capture.py` — built and tested** (`tests/test_capture.py`, 8 cases).
+  Real-assembly capture for the **extraction** and **relevance** call sites:
+  redact-then-assemble through the harness's own `build_extraction_messages` /
+  `build_relevance_messages`, so inputs are byte-identical to inference.
+  Relevance redacts each query and each candidate's `subject_key`/`value` (ids
+  and labels preserved), fail-closed if any part is sensitive/secret. `control`,
+  `plan`, `decision` are staged.
 - **Everything else — staged, not built** (see below). The harvester as a whole
   is **ratified but unbuilt**; it ships (MAJOR-tier) only when the parent doc's
   §5 acceptance gate passes.
@@ -39,11 +42,14 @@ One **best-effort floor**:
 
 ## Staged (build next, in order)
 
-1. **Capture for the remaining call sites** — `control`, `relevance`, `plan`,
-   `decision`. Unlike extraction, these embed user data INTO the system/context
-   (core memory, retrieved memories), so their capture must redact those
-   embedded parts too, not just the turn. Each needs its own pure builder
-   exposed from `harness/` (as `build_extraction_messages` now is).
+1. **Capture for `control`, `plan`, `decision`.** Unlike extraction and
+   relevance (whose user data is discrete inputs redacted before assembly), these
+   embed user data THROUGHOUT the assembled context (core memory, session
+   summary, recent turns, retrieved memories via `assemble` /
+   `assemble_agent_context`). Their capture must redact every user-derived input
+   before assembly (or redact the whole assembled example while preserving the
+   harness-template system prompt and grounding block), which is a larger,
+   distinct pattern than the two done so far.
 2. **Corrected-target labeling** — deterministic where derivable, else a stronger
    labeler or hand-gold. The failing production model never labels its own
    failures.
