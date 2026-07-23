@@ -1468,3 +1468,45 @@ bridge-validated stable event IDs and use `external_calendar`. `get_event`,
 `create_event`, and `update_event` are not added: their existing verified
 artifact-memory path remains authoritative. Expanding an existing source now
 updates its exact tool scope and stated purpose atomically with an audit event.
+## LoRA output-shape adapter ratified as a narrow fine-tuning exception (2026-07-23)
+
+Peter ratified `docs/design/DESIGN_LORA_ADAPTER_TUNING.md`, adopting a
+detachable LoRA adapter (trained with Unsloth) as a narrow, permitted exception
+to the `BUILD_SPEC_PHASE4.md` §548 "model fine-tuning" non-goal. The §7
+stop-line questions are answered as proposed. This is the M17 pattern: §548 and
+the `CLAUDE.md` dependency-allowlist hard rule now carry the amended text; the
+design doc remains rationale.
+
+Scope is output *shape*, never *knowledge*. The adapter may be tuned only for
+schema fidelity (`response_format json_schema`, `strict: true`), house tone,
+and the `harness/temporal.py` grounding discipline. Personalization, recency,
+and correctable facts stay in durable memory, which can supersede and delete;
+a weight cannot honor a deletion, so no user knowledge enters it.
+
+The exception is deliberately bounded:
+- **Detachable only.** The adapter is a separate GGUF applied as a runtime
+  overlay via llama.cpp `POST /lora-adapters` at a float scale; scale 0.0 is
+  fully detached with no base redeploy. Merging the adapter into the base is
+  forbidden — it is both irreversible and subject to llama.cpp Issue #7062
+  (random training-data loss on merge-then-convert).
+- **Dataset synthetic/format-only, by hard rule.** No training example is
+  harvested from stored turns or memory. If one ever derives from real turns it
+  must first pass a redaction pass at least as strict as
+  `harness/memory/secrets.py`, at which point the deletion question reopens.
+  Absent that, the adapter is not "stored user content" and the deletion
+  contract does not reach it.
+- **Dependencies stay out of the harness.** unsloth/peft/trl/torch live only in
+  the sibling `training/` tool with its own environment; they are never added
+  to `pyproject.toml` and never importable from `harness/`. The allowlist for
+  the harness is unchanged.
+- **Serving-layer ownership (Phase A).** systemd (`llama-gen.service`) owns
+  which adapter is live and at what scale; the harness is unaware and unchanged.
+  A `[llm].lora_scale` config field (Phase B) is deferred until a need is shown.
+
+This amends no stop line: the three inviolable transaction contracts, the
+secrets rules, and every external-action stop line remain in force unchanged.
+No version bump lands now — the capability is ratified but unbuilt and dormant.
+It ships (as a MINOR version) only when the §5 acceptance gate is green: the
+full structured-output contract suite passing at adapter scale 1.0, an A/B at
+scale 0.0 proving the adapter is the delta, and the temporal-grounding
+regression holding under the adapter.

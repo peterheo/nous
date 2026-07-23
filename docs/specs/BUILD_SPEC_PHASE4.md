@@ -545,9 +545,16 @@ done — it is a standing governance procedure.
 - Credential values anywhere outside the gateway's execution scope.
 - Any Section 7 item without its recorded trigger, attribution test, and
   spec amendment — including "temporary" experiments on the main branch.
-- Multi-agent orchestration; model fine-tuning; memory architecture
+- Multi-agent orchestration; broad model fine-tuning (tuning on user
+  knowledge, or any adapter merged into the base weights); memory architecture
   replacement (a framework swap is a Section 7-style evidence decision
-  against the golden corpus, not a Phase 4 item).
+  against the golden corpus, not a Phase 4 item). Narrow exception ratified
+  2026-07-23 (DECISIONS.md): a **detachable LoRA output-shape adapter**,
+  trained with Unsloth and served as a runtime overlay per
+  `docs/design/DESIGN_LORA_ADAPTER_TUNING.md`, is permitted — tuned only for
+  schema fidelity, tone, and temporal discipline, never on user knowledge and
+  never merged into the base. It remains unbuilt until its own §5 acceptance
+  gate passes.
 
 If any of these seems necessary to pass a test, the test is being
 misread — re-read the milestone before writing code.

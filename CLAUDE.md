@@ -153,7 +153,10 @@ gate); that bump is when the full offline suite must be green.
 - Dependency allowlist: fastapi uvicorn httpx pydantic sqlite-vec pytest
   pytest-asyncio ruff, plus `mcp` for Phase 5 only (DECISIONS 2026-07-18;
   importable only under `harness/mcp/`). Nothing else without a
-  DECISIONS.md entry.
+  DECISIONS.md entry. The Unsloth LoRA training stack
+  (unsloth/peft/trl/torch, DECISIONS 2026-07-23) is permitted only inside the
+  sibling `training/` tool with its own environment; it is never added to
+  `pyproject.toml` and never importable from `harness/`.
 - All SQLite access goes through `harness/store/`. No raw SQL elsewhere.
 - The three transaction contracts in BUILD_SPEC §5.1 (turn commit,
   supersession, deletion) are inviolable — never split them.
