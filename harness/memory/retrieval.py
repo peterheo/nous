@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from harness.config import MemorySettings, estimate_tokens
-from harness.llm.client import LLMProvider
+from harness.llm.client import LLMProvider, Message
 from harness.store import artifacts as artifact_store
 from harness.store import ingest as ingest_store
 from harness.store import memories
@@ -111,6 +111,36 @@ _QUERY_STOPWORDS = {
 
 RELEVANCE_SCHEMA_NAME = "memory_relevance"
 
+RELEVANCE_PROMPT = (
+    "Select memories for the user's current request. For a personal recall question "
+    "(who/what/where/when/why/how about me, my people, preferences, history, or "
+    "plans), include every candidate that plausibly supplies the requested answer; "
+    "terse values such as 'Capital One', 'wife', or 'good food' are valid answers, "
+    "and recall should favor inclusion when uncertain. For advice, recommendations, "
+    "or general questions, include only facts that materially constrain or "
+    "personalize the answer, not facts merely about the same person or broad topic. "
+    "If the user only states or corrects facts without asking for help, select "
+    "nothing. Examples: 'Where do I work?' selects 'Capital One'; 'Why did I build "
+    "you?' selects 'to help manage my life'; 'Where should I travel from Falls "
+    "Church?' selects 'Lives in Falls Church' but not 'Wife is named Sarah'; 'I work "
+    "at Capital One' selects nothing. An empty list is correct when no memory is "
+    "needed. Return only the required JSON object."
+)
+
+
+def build_relevance_messages(payload: dict) -> list[Message]:
+    """Assemble the exact messages ``judge_relevance`` sends to ``chat_structured``.
+
+    Exposed as a pure builder so the LoRA harvest tool can capture
+    byte-identical relevance inputs (see
+    ``docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`` §3). ``judge_relevance``
+    is its only runtime caller.
+    """
+    return [
+        {"role": "system", "content": RELEVANCE_PROMPT},
+        {"role": "user", "content": json.dumps(payload, separators=(",", ":"))},
+    ]
+
 
 def _relevance_schema(memory_ids: list[str]) -> dict[str, object]:
     return {
@@ -151,27 +181,7 @@ async def judge_relevance(
             for item in candidates
         ],
     }
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "Select memories for the user's current request. For a personal recall question "
-                "(who/what/where/when/why/how about me, my people, preferences, history, or "
-                "plans), include every candidate that plausibly supplies the requested answer; "
-                "terse values such as 'Capital One', 'wife', or 'good food' are valid answers, "
-                "and recall should favor inclusion when uncertain. For advice, recommendations, "
-                "or general questions, include only facts that materially constrain or "
-                "personalize the answer, not facts merely about the same person or broad topic. "
-                "If the user only states or corrects facts without asking for help, select "
-                "nothing. Examples: 'Where do I work?' selects 'Capital One'; 'Why did I build "
-                "you?' selects 'to help manage my life'; 'Where should I travel from Falls "
-                "Church?' selects 'Lives in Falls Church' but not 'Wife is named Sarah'; 'I work "
-                "at Capital One' selects nothing. An empty list is correct when no memory is "
-                "needed. Return only the required JSON object."
-            ),
-        },
-        {"role": "user", "content": json.dumps(payload, separators=(",", ":"))},
-    ]
+    messages = build_relevance_messages(payload)
     result = await llm.chat_structured(
         messages,
         schema_name=RELEVANCE_SCHEMA_NAME,
