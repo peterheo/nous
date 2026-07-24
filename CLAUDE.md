@@ -16,7 +16,12 @@ stop-line amendment its §0.2 names exhaustively; its M23 entry gate requires
 Phase 5 fully built first. Phase 7 (passive ingestion and memory provenance)
 was ratified, built, and posture-verified (M26–M29, 2026-07-19);
 `BUILD_SPEC_PHASE7.md` governs it with zero stop-line amendments and
-`PHASE7_GATES.md` records its green posture. `DESIGN_PHASE7_INGESTION.md`
+`PHASE7_GATES.md` records its green posture. Phase 8 (memory lifecycle) was
+ratified 2026-07-24 by operator waiver of its unmet entry-gate evidence
+(DECISIONS.md entry of that date); `BUILD_SPEC_PHASE8.md` governs it with zero
+stop-line amendments, every numeric threshold is a provisional placeholder,
+the feature lands dormant (`[lifecycle].enabled = false`), and the waived
+evidence must be re-measured before that switch may ever flip true. `DESIGN_PHASE7_INGESTION.md`
 remains the superseded draft;
 `OPERATIONS_DURABILITY.md` remains non-normative: Workstreams A and B
 have been executed and verified, while Workstream C is unstarted.
@@ -29,7 +34,7 @@ live sqlite.org/wal.html re-verification completed 2026-07-19.
 ## Repository layout
 Authored documentation lives under `docs/` (reorganized 2026-07-20):
 - `docs/specs/` — normative build specs; `docs/specs/drafts/` holds unratified
-  Phase 8–12 and mobile drafts.
+  Phase 9–12 and mobile drafts.
 - `docs/design/` — rationale docs (`cognitive_agent_harness_design_v*`) and
   `DESIGN_*` notes.
 - `docs/gates/` — generated phase-posture reports (`PHASE*_GATES.md`).
@@ -60,13 +65,17 @@ still in the project root pending commit of in-flight edits, then move into
 6. `docs/specs/BUILD_SPEC_PHASE7.md` — normative for passive-ingestion and external
    memory-provenance scope only; it amends no prior stop line. Its §0 entry
    gate governs M27+.
-7. `cognitive_agent_harness_design_v7.md` (project root, pending move to
+7. `docs/specs/BUILD_SPEC_PHASE8.md` — normative for memory-lifecycle scope
+   only; it amends no prior stop line. Its §0 entry gate was waived by
+   recorded operator decision (DECISIONS.md 2026-07-24); the waiver's binding
+   re-validation duty attaches to any future `[lifecycle].enabled = true`.
+8. `cognitive_agent_harness_design_v7.md` (project root, pending move to
    `docs/design/`) — rationale and background only. Supersedes v6
    (`docs/design/cognitive_agent_harness_design_v6.md`), retained unchanged as
    the Phase 1–7 closeout snapshot; v5
    (`docs/design/cognitive_agent_harness_design_v5.md`) remains the predictive
    record.
-8. This file — working conventions.
+9. This file — working conventions.
 
 ## Workflow
 - Follow BUILD_SPEC milestones M1→M7 and BUILD_SPEC_PHASE3 milestones
@@ -83,6 +92,12 @@ still in the project root pending commit of in-flight edits, then move into
   M26–M29 are complete. Phase 5 and Phase 6 dependency gates remain green and
   the renewed durable-ingestion risks stay accepted. The feature remains
   dormant: `[ingest].enabled = false`, with zero shipped source rows.
+- Phase 8 proceeds M30→M33 strictly in order per `BUILD_SPEC_PHASE8.md`.
+  Entry was by operator waiver (2026-07-24), so all Phase 8 thresholds are
+  provisional placeholders and the feature lands dormant
+  (`[lifecycle].enabled = false`); re-measuring the waived evidence and
+  confirming every placeholder in `DECISIONS.md` is a hard precondition of
+  enablement.
 - Before writing code for a milestone, write its acceptance tests first.
 - Test scope by change type (recorded 2026-07-21, see `DECISIONS.md`):
   - For an ordinary feature change, bug fix, or refactor, run only the tests
@@ -180,6 +195,11 @@ gate); that bump is when the full offline suite must be green.
 - Respect `BUILD_SPEC_PHASE7.md` §9 and its zero-amendment rule: ingestion
   occurs only inside dispatched task actions, external content is inert data,
   and external memory has no automatic path over human facts or into core.
+- Respect `BUILD_SPEC_PHASE8.md` §9 and its zero-amendment rule: no automatic
+  memory deletion for any lifecycle reason, no model-initiated contradiction
+  resolution, no partition context from model output or retrieved content,
+  digests are pull-only, and no ranking change while
+  `[lifecycle].enabled = false`.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 

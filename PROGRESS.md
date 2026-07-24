@@ -1,5 +1,22 @@
 # Progress
 
+## M30 — Phase 8 ratified by operator waiver; governance merged, no code (2026-07-24)
+
+The operator directed Phase 8 to begin immediately, waiving the unmet entry
+gate rather than satisfying it (2 days of ingest tenure and 15/100 external
+memories at the 2026-07-22 evidence memo). Executed as the M17 pattern:
+`DECISIONS.md` records the waiver and its binding compensating bound — every
+numeric threshold is a provisional placeholder and the waived evidence must be
+re-measured, with each placeholder confirmed or replaced, before
+`[lifecycle].enabled` may ever flip true. The draft was renamed to
+`docs/specs/BUILD_SPEC_PHASE8.md` with the waiver disposition written into its
+STATUS block and §0; `CLAUDE.md` carries the authority-order, workflow, and
+stop-line amendments; the rescheduled-Calendar pair was accepted as the gate's
+real contradiction per the memo's recommendation; and `RISKS.md` gained the
+built-ahead-of-evidence row plus the three spec-named rows (wrong-expiry
+utility loss, partition misassignment, digest fatigue). Phase 8 amends zero
+stop lines. Details in `build_history/phase8/planning/M30_GOVERNANCE.md`.
+
 ## Phase 8 entry preparation — evidence captured, gate remains closed (2026-07-22)
 
 Completed every non-ratifying entry preparation available today. The stable

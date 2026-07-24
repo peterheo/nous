@@ -1543,3 +1543,53 @@ posture, so shipping the harvester is **MAJOR-tier** (full offline suite green +
 every phase-gate posture report regenerated at the version bump). Ratification
 itself builds nothing and bumps no version; the harvester stays unbuilt until
 the parent doc's §5 acceptance gate passes.
+## Phase 8 ratified early by operator waiver of its entry gate (2026-07-24)
+
+Peter directed Phase 8 (memory lifecycle) implementation to begin immediately,
+bypassing the unmet entry gate. Executed as the M17 pattern: this entry is the
+recorded governance change; `BUILD_SPEC_PHASE8_DRAFT.md` is renamed to
+`docs/specs/BUILD_SPEC_PHASE8.md` and becomes normative for memory-lifecycle
+scope only; `CLAUDE.md` carries the authority-order and workflow amendments.
+This is an owner-authority adoption, not a stop-line amendment: Phase 8 amends
+zero stop lines (§0.2) and every prior stop-line bullet remains in force
+verbatim.
+
+Gate disposition, against the 2026-07-22 evidence memo
+(`build_history/phase8/planning/PHASE8_ENTRY_EVIDENCE.md`):
+
+- **Item 1 (suite, posture reports, risk review):** the full offline suite and
+  repository-wide lint were re-run green at this ratification. The Phase 2–7
+  posture reports are historical PASS records, not freshly regenerated —
+  Phase 7's predates live ingestion — and are waived as fresh entry
+  measurements; regeneration is owed at the next version-update ceremony. The
+  `RISKS.md` review and Phase 4 §7 ledger check were performed at this gate
+  with no status changes and no triggered ledger item.
+- **Item 2 (≥28 days ingest tenure, ≥100 external memories):** unmet in fact —
+  roughly 2 days of tenure and 15 rows at the memo. **Waived.**
+- **Item 3 (operator-qualified real contradiction):** the rescheduled-Calendar
+  slot pairs (`mem_c8c8f850`/`mem_9e6f9e27`, `mem_4581ba40`/`mem_4b015f91`)
+  are accepted as the real contradiction per the memo's recommendation.
+- **Item 4 (re-ratification against evidence):** performed against partial
+  evidence. Every numeric placeholder — 28-day duration, 100-memory minimum,
+  30-day volatile and 180-day seasonal horizons, 90-day staleness half-life,
+  20-item digest cap — is adopted **provisionally** as the shipped default,
+  not confirmed.
+
+Compensating bounds, binding:
+
+- Phase 8 lands dormant: `[lifecycle].enabled = false`, and no shipped row
+  carries a non-default validity or partition value (spec ground rule,
+  unchanged).
+- Before `[lifecycle].enabled` is ever set `true`, the waived evidence must be
+  re-measured and every provisional threshold confirmed or replaced against
+  the then-real corpus, recorded here. Flipping the switch without that
+  recheck violates this decision.
+- A new `RISKS.md` row records the built-ahead-of-evidence residual with that
+  revisit condition; the three spec-named Phase 8 rows (wrong-expiry utility
+  loss, partition misassignment, digest fatigue) land alongside it.
+
+Version posture: ratification plus dormant landing is patch/minor-tier
+accumulation on a branch; no stop line changes, so nothing here is MAJOR. The
+MINOR bump lands at the phase's posture gate (M33), and enabling
+`[lifecycle]` later is its own MINOR boundary gated on the re-validation
+above.

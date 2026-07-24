@@ -1,14 +1,18 @@
-# BUILD_SPEC_PHASE8_DRAFT — Memory Lifecycle (v0, DRAFT)
+# BUILD_SPEC_PHASE8 — Memory Lifecycle (v1)
 
-**STATUS: DRAFT — NO AUTHORITY.** Written 2026-07-19 as forward planning
-at the operator's request, ahead of the evidence its entry gate requires.
-Nothing here may be built, cited, or treated as normative until the
-operator ratifies it at entry time: a `DECISIONS.md` entry, the
-`CLAUDE.md` authority-order and workflow amendments, and renaming to
-`BUILD_SPEC_PHASE8.md`. Every numeric threshold below is a placeholder
-the entry-time ratification MUST confirm or replace. Where this draft
-and any ratified spec conflict, the ratified spec wins without
-exception.
+**STATUS: RATIFIED 2026-07-24 BY OPERATOR WAIVER.** Written 2026-07-19
+as forward planning at the operator's request, ahead of the evidence its
+entry gate requires. On 2026-07-24 the operator directed implementation
+to begin immediately, waiving the unmet §0 entry-gate items rather than
+satisfying them; the recorded governance change is the `DECISIONS.md`
+entry of that date (the M17 pattern), together with the `CLAUDE.md`
+authority-order and workflow amendments and this renaming. Because the
+gate's evidence did not exist at ratification, every numeric threshold
+below remains a **provisional placeholder**, adopted as the shipped
+default only. Binding consequence of the waiver: before
+`[lifecycle].enabled` is ever set `true`, the waived evidence MUST be
+re-measured and every provisional threshold confirmed or replaced
+against the then-real corpus, recorded in `DECISIONS.md`.
 
 Revised 2026-07-20 for local-model discipline (§0.3): every
 model-dependent contract now names its call, its deterministic
@@ -41,6 +45,18 @@ SHOULD deviations need a `DECISIONS.md` note.
    or between two external memories, recorded with row ids.
 4. The M30 governance record is complete and the operator has
    re-ratified this document against the evidence memo.
+
+**Entry-gate disposition (2026-07-24).** Item 1: full offline suite and
+lint re-run green at ratification; posture reports are historical PASS
+records, not freshly regenerated (Phase 7's predates live ingestion) —
+waived as fresh entry measurements, with regeneration owed at the next
+version-update ceremony. Items 2–3: unmet in fact (2 days of ingest
+tenure, 15/100 external memories; the rescheduled-Calendar pair of the
+evidence memo is accepted as the real contradiction per that memo's
+recommendation) — waived by recorded operator decision. Item 4:
+performed against partial evidence; all placeholders provisional per
+the STATUS block. The re-validation duty moves to the
+`[lifecycle].enabled` enablement boundary and is binding.
 
 **Provenance.** Like Phases 5–7, this is an owner-authority adoption,
 not a §7 activation; the Phase 4 Part II ledger and its protocol are
