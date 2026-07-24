@@ -137,6 +137,19 @@ class IngestSettings(_Config):
     default_sensitivity: str = Field(default="personal", pattern="^(public|personal|sensitive)$")
 
 
+class LifecycleSettings(_Config):
+    # Every numeric value here is a provisional placeholder adopted by the
+    # 2026-07-24 entry-gate waiver (DECISIONS.md); each must be confirmed or
+    # replaced against the real corpus before `enabled` may ever be true.
+    enabled: bool = False
+    default_validity_class: str = Field(default="durable", pattern="^(durable|seasonal|volatile)$")
+    volatile_horizon_days: int = Field(default=30, gt=0)
+    seasonal_horizon_days: int = Field(default=180, gt=0)
+    staleness_halflife_days: int = Field(default=90, gt=0)
+    digest_max_items: int = Field(default=20, gt=0)
+    partition_default: str = Field(default="personal", pattern="^(personal|work)$")
+
+
 class ArtifactMemorySettings(_Config):
     enabled: bool = False
     calendar_enabled: bool = True
@@ -161,6 +174,7 @@ class Settings(_Config):
     mcp: MCPSettings = MCPSettings()
     schedules: ScheduleSettings = ScheduleSettings()
     ingest: IngestSettings = IngestSettings()
+    lifecycle: LifecycleSettings = LifecycleSettings()
     artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:

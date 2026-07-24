@@ -1,5 +1,27 @@
 # Progress
 
+## M31 — Validity schema and transitions (2026-07-24)
+
+Built Phase 8's lifecycle foundation, tests first (38 M31 acceptance tests;
+full suite 502 passed with lint/format clean). Migration 0009 adds
+`validity_class`, `lifecycle_valid_until`, `lifecycle_status`, and `partition`
+to `memories` plus the dormant contradiction tables, applying and rolling back
+cleanly on a copy of the production schema. Validity assignment is rules-first:
+explicit dates and duration phrases in the user's own words set class and
+horizon deterministically, the model's one added enum field (present only while
+`[lifecycle].enabled`) fills the residue, and uncertainty resolves to durable.
+The sweep rides the existing job machinery (enqueued only while enabled),
+flips exactly past-due active rows to stale one transaction each with
+id/class-only `memory_expired` events, never touches supersession-closed,
+tombstoned, or future rows, and deletes nothing. Stale rows are provably
+absent from retrieval injection, assembled context, and core eligibility,
+remain queryable and reversible through the new operator API/CLI
+(`lifecycle report|stale-list|set-status`), and the disabled-golden suite
+proves zero behavior change with the master switch off. Deviations (horizon
+column name, `memory_lifecycle_restored` event, unconditional status filter,
+contradiction tables landing dormant in 0009) are recorded in `DECISIONS.md`
+and `build_history/phase8/implementation/M31_IMPLEMENTATION.md`.
+
 ## M30 — Phase 8 ratified by operator waiver; governance merged, no code (2026-07-24)
 
 The operator directed Phase 8 to begin immediately, waiving the unmet entry

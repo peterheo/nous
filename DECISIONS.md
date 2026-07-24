@@ -1593,3 +1593,25 @@ accumulation on a branch; no stop line changes, so nothing here is MAJOR. The
 MINOR bump lands at the phase's posture gate (M33), and enabling
 `[lifecycle]` later is its own MINOR boundary gated on the re-validation
 above.
+## M31 implementation deviations from BUILD_SPEC_PHASE8 §5 (2026-07-24)
+
+Four narrow deviations, none touching a stop line:
+
+1. **Horizon column name.** §5 wrote `valid_until TEXT`, but the real schema's
+   `valid_until` already carries the supersession contract's closure timestamp
+   (and `expires_at` carries retention expiry). Under §5's "names final at
+   build time against the real schema" clause the lifecycle horizon landed as
+   `lifecycle_valid_until`. Reusing `valid_until` would have made every
+   "current row" predicate ambiguous between closure and horizon.
+2. **One extra event type.** `memory_lifecycle_restored` audits the operator's
+   reversal (`stale/archived → active`) distinctly from `memory_marked_stale`;
+   the §5 list had no event for the §5.1-required reversibility.
+3. **Unconditional status exclusion.** Non-active rows are excluded from
+   injection, core eligibility, and default listing regardless of
+   `[lifecycle].enabled`, because rows can only leave `active` via the
+   enabled-gated sweep or an explicit operator action — the filter is provably
+   inert while disabled (golden tests), and an operator's archive decision
+   keeps holding if the switch is later flipped off. §4's "ranking unchanged"
+   binds the M32 recency factor, which stays strictly switch-gated.
+4. **Contradiction tables in 0009.** §5 is one migration, so the digest tables
+   land now with zero writers; all digest machinery remains M32.

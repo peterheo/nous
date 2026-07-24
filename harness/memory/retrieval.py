@@ -302,6 +302,10 @@ def select_injected(
             memory.tombstoned
             or memory.valid_until is not None
             or _is_expired(memory.expires_at)
+            # Only the enabled-gated sweep or an explicit operator action
+            # moves a row off 'active', so this filter is inert while
+            # [lifecycle].enabled is false (Phase 8 §6.1 exclusion).
+            or memory.lifecycle_status != "active"
             or not memory.injection_allowed
             or memory.sensitivity not in sensitivity
             or memory.subject_key in subjects

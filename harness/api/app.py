@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -21,6 +21,7 @@ from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
 from harness.mcp.manager import MCPManager, ServerConfig
+from harness.memory import lifecycle as memory_lifecycle
 from harness.memory import retrieval, secrets
 from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import decide
@@ -150,6 +151,10 @@ class MemoryPatch(BaseModel):
     pinned_by_user: bool | None = None
 
 
+class LifecycleStatusRequest(BaseModel):
+    status: Literal["active", "stale", "archived"]
+
+
 class MemoryResponse(BaseModel):
     memory_id: str
     type: str
@@ -170,6 +175,10 @@ class MemoryResponse(BaseModel):
     retention_policy: str
     tombstoned: bool
     created_at: str
+    validity_class: str
+    lifecycle_valid_until: str | None
+    lifecycle_status: str
+    partition: str
 
 
 class CorePut(BaseModel):
@@ -389,6 +398,7 @@ def create_app(
         workspace=settings.workspace.root,
         schedule_settings=settings.schedules,
         scheduled_budget_defaults=settings.scheduled_budget_snapshot(),
+        lifecycle_settings=settings.lifecycle,
     )
 
     @asynccontextmanager
@@ -883,8 +893,29 @@ def create_app(
         return asdict(value)
 
     @app.get("/memory", response_model=list[MemoryResponse])
-    async def list_memory(q: str | None = None) -> list[MemoryResponse]:
-        return [_memory_response(memory) for memory in memories.search_current(database, q)]
+    async def list_memory(q: str | None = None, lifecycle: str = "active") -> list[MemoryResponse]:
+        if lifecycle not in {"active", "stale", "archived", "all"}:
+            raise HTTPException(status_code=422, detail="unknown lifecycle filter")
+        return [
+            _memory_response(memory)
+            for memory in memories.search_current(database, q, lifecycle_status=lifecycle)
+        ]
+
+    @app.post("/memory/{memory_id}/lifecycle", response_model=MemoryResponse)
+    async def set_memory_lifecycle(
+        memory_id: str, request: LifecycleStatusRequest
+    ) -> MemoryResponse:
+        try:
+            memory = memory_lifecycle.set_status(
+                database, memory_id, request.status, trace_id=new_id("trace")
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+        return _memory_response(memory)
+
+    @app.get("/lifecycle/report")
+    async def lifecycle_report() -> dict[str, Any]:
+        return memory_lifecycle.expiry_report(database)
 
     @app.post("/memory", response_model=MemoryResponse)
     async def create_memory(request: MemoryCreate) -> MemoryResponse:

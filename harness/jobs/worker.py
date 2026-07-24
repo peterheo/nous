@@ -9,6 +9,7 @@ from harness.config import (
     ArtifactMemorySettings,
     ContextSettings,
     IngestSettings,
+    LifecycleSettings,
     MemorySettings,
     ScheduleSettings,
 )
@@ -71,6 +72,7 @@ class Worker:
         schedule_settings: ScheduleSettings | None = None,
         scheduled_budget_defaults: dict[str, int] | None = None,
         schedule_clock=None,
+        lifecycle_settings: LifecycleSettings | None = None,
     ) -> None:
         self.database = database
         self.llm = llm
@@ -94,6 +96,7 @@ class Worker:
         self.schedule_settings = schedule_settings
         self.scheduled_budget_defaults = scheduled_budget_defaults
         self.schedule_clock = schedule_clock
+        self.lifecycle_settings = lifecycle_settings
 
     async def run_once(self) -> bool:
         """Run at most one supported job; return whether a job was claimed."""
@@ -169,10 +172,20 @@ class Worker:
                 self.database,
                 recent_turn_budget=self.recent_turn_budget,
                 consolidation_trigger_sessions=self.consolidation_trigger_sessions,
+                lifecycle_enabled=(
+                    self.lifecycle_settings is not None and self.lifecycle_settings.enabled
+                ),
             )
         job = jobs.claim_next(
             self.database,
-            kinds={"distill_action", "extract", "embed", "summarize", "consolidate"},
+            kinds={
+                "distill_action",
+                "extract",
+                "embed",
+                "summarize",
+                "consolidate",
+                "lifecycle_sweep",
+            },
         )
         if job is None:
             return False
@@ -199,7 +212,15 @@ class Worker:
                     self.llm,
                     payload=job.payload,
                     trace_id=trace_id,
+                    lifecycle=self.lifecycle_settings,
                 )
+            elif job.kind == "lifecycle_sweep":
+                # A leftover queued sweep after the operator disables the
+                # lifecycle completes as a no-op: no transitions while off.
+                if self.lifecycle_settings is not None and self.lifecycle_settings.enabled:
+                    from harness.memory.lifecycle import sweep
+
+                    sweep(self.database, trace_id=trace_id)
             elif job.kind == "embed":
                 memory_id = str(job.payload["memory_id"])
                 memory = memories.get(self.database, memory_id)

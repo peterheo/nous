@@ -1,0 +1,64 @@
+"""Operator-only CLI for memory lifecycle: expiry report, stale queries, reversal."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any
+
+import httpx
+
+from harness.config import load
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Inspect and reverse memory lifecycle state.")
+    parser.add_argument("--config", default="config.toml")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("report")
+    stale_list = commands.add_parser("stale-list")
+    stale_list.add_argument("--query", "-q")
+    stale_list.add_argument("--status", choices=("stale", "archived", "all"), default="stale")
+    set_status = commands.add_parser("set-status")
+    set_status.add_argument("memory_id")
+    set_status.add_argument("status", choices=("active", "stale", "archived"))
+    return parser
+
+
+def execute(argv: list[str], *, client: Any) -> Any:
+    args = _parser().parse_args(argv)
+    if args.command == "report":
+        response = client.get("/lifecycle/report")
+    elif args.command == "stale-list":
+        params: dict[str, str] = {"lifecycle": args.status}
+        if args.query:
+            params["q"] = args.query
+        response = client.get("/memory", params=params)
+    else:
+        response = client.post(f"/memory/{args.memory_id}/lifecycle", json={"status": args.status})
+    response.raise_for_status()
+    return response.json() if response.content else None
+
+
+def main() -> None:
+    parser = _parser()
+    args, _remaining = parser.parse_known_args()
+    settings = load(args.config)
+    headers = (
+        {"Authorization": f"Bearer {settings.server.bearer_token}"}
+        if settings.server.bearer_token
+        else {}
+    )
+    with httpx.Client(
+        base_url=f"http://{settings.server.host}:{settings.server.port}",
+        headers=headers,
+        timeout=settings.llm.timeout_s,
+    ) as client:
+        result = execute(sys.argv[1:], client=client)
+    if result is not None:
+        print(json.dumps(result, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
