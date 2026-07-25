@@ -1,5 +1,28 @@
 # Progress
 
+## Corrected: the gate item 2 schedule now fires an ungated template (2026-07-25)
+
+Caught before the first fire. The `status-check` schedule could never have
+produced a clean unattended fire: all three `mcp.nous-status.*` tools default
+to `confirmation_policy = "always"` (`mcp/manager.py:237`, confirmed against
+`mcp_tool_policies` and every historical action), and an unattended run
+executes only ungated actions (`agent/loop.py:606`), so each fire would have
+parked in `waiting_for_user` and expired an hour later. Removed
+`schedule_795450bf`; registered `schedule_22d4668e` firing a new `heartbeat`
+template (`template_13902146`) at the same `0 9,21 * * *`, 4 steps / 2 tool
+calls / 1 plan revision, calling `get_current_time` once and forbidding every
+other tool and all file access. Withdrew the claim in the two entries below
+that one schedule closes both clocks at day 15: the ledger counts only
+gated-and-confirmed executions, so a tool that fires unattended yields no
+ledger evidence and a tool that yields ledger evidence cannot fire unattended.
+Item 2's fires were always going to be local-tool fires under Phase 6 v1, which
+gates every external tool. The ledger clock is now served solely by interactive
+confirmed use plus the §6.2 declared-envelope change; the 2026-08-08 corrections
+re-arm is unaffected, since it counts days since M35 rather than fires.
+Declined ungating the status tools by MCP policy — broader authority than the
+grant it would substitute for, and bypassing Phase 9's machinery to pass
+Phase 9's own gate.
+
 ## Gate item 2 clock started; grant-shape question resolved (2026-07-25)
 
 Registered `schedule_795450bf` — `status-check` at `0 9,21 * * *`, enabled,

@@ -1943,3 +1943,75 @@ than declared by the operator and then scored — is a stop-line violation of
 
 Phase 9 posture is otherwise unchanged by this entry: `[grants].enabled =
 false`, zero grant rows, M36–M37 gated, both §0.2 amendments inoperative text.
+
+## Correction: gated tools cannot fire unattended, so the two Phase 9 clocks are decoupled (2026-07-25)
+
+Discovered before the first fire and corrected the same day. The
+`status-check` schedule registered earlier today could never have produced a
+single clean unattended fire, and the two entries above state a premise that
+is false on the built code.
+
+**The finding.** All three `mcp.nous-status.*` tools are confirmation-gated:
+their `mcp_tool_policies` rows carry `confirmation_policy = NULL`, so
+`harness/mcp/manager.py:237` falls through to the `"always"` default, and every
+historical `nous-status` action in production shows `requires_confirmation = 1`
+with an operator's `confirmed_at`. In an unattended run `harness/agent/loop.py:606`
+executes only when `not action.requires_confirmation`; otherwise the task sits
+in `waiting_for_user` — Phase 6 v1's park — and expires at
+`default_task_deadline_s = 3600`. The `status-check` fire would have planned,
+proposed `disk_usage`, parked, and expired, twice a day, indefinitely.
+
+**What was wrong in the record.** The 2026-07-25 enablement entry claims "one
+fire exercises three such pairs, so a twice-daily schedule closes both clocks
+together: 30 fires and 30 clean executions per pair at day 15," and the
+gate-clock entry above repeats it. Both are withdrawn. The template was
+designed on an assumption about those tools' confirmation posture that was
+never checked against `mcp_tool_policies` or the `actions` history.
+
+**The structural point, which outlives the fix.** The two clocks are mutually
+exclusive on any one tool. `harness/grants/ledger.py` counts only actions with
+`requires_confirmation = 1 AND confirmed_at IS NOT NULL AND status = 'completed'`.
+So a gated tool parks unattended and yields no clean fire, while an ungated
+tool completes unattended and yields no ledger evidence by construction. No
+configuration produces both from the same tool, because unattended execution of
+a gated tool *is* what a standing grant would authorize — which is M36, gated.
+It follows that item 2's 30 fires were always going to be local-tool fires:
+under Phase 6 v1 every external tool is gated (`harness/tools/external.py:149`
+is `"always"`; MCP defaults to `"always"`), so no schedule can make an
+unattended external call at all. This is not a weakening of the gate; it is the
+only thing Phase 6 v1 permits, and it is what design v7 §9.3 actually
+enumerates — exactly-once firing, bounded catch-up, caps, overlap-skip, audit.
+
+**Disposition.** `schedule_795450bf` removed. Replaced by `schedule_22d4668e`
+firing the new `heartbeat` template (`template_13902146`) at the same
+`0 9,21 * * *`, capped at 4 steps / 2 tool calls / 1 plan revision, whose goal
+calls `get_current_time` once and forbids every other tool, web search, URL
+fetch, and all file access. `get_current_time` takes the `ToolSpec` defaults —
+`side_effect_level = "none"`, `confirmation_policy = "not_required"` — so the
+fire completes unattended and touches nothing external. It is a heartbeat, not
+a health check, and is named accordingly: what it proves is that scheduled
+origination behaves when nobody is watching, which is exactly what item 2
+measures. The workspace-path tools were rejected for this template because
+`~/harness-workspace` resolves to `/data/harness-workspace`, which does not
+exist in the container — those fires would fail rather than complete, muddying
+the very count they exist to produce. The `status-check` template is retained
+unscheduled for post-M36 use.
+
+**Declined: ungating the `nous-status` tools** by setting
+`confirmation_policy = "not_required"` on their MCP policy rows. It would have
+made the original template work, and the blast radius of three zero-argument
+reads is genuinely small. It is declined because that lever grants strictly
+broader authority than the standing grant it would be standing in for —
+permanent, in every context, with no budget, no shape binding, and no
+forfeiture — through the Phase 5 policy surface, in the same fortnight we are
+measuring whether the Phase 9 grant machinery is needed at all. Bypassing the
+machinery to make its own gate pass is the wrong precedent regardless of blast
+radius.
+
+**Consequence for the ledger clock.** It is no longer served by the schedule at
+all. Ledger evidence accrues only from ordinary interactive confirmed use,
+which is where the 59-execution corpus came from and where the near-unique
+argument shapes live — so the §6.2 declared-envelope change recorded above is
+now the whole of the plan for making that evidence countable, not a refinement
+of it. The 2026-08-08 corrections re-arm date is unaffected: it depends on
+elapsed days since M35, not on fires.
