@@ -1,5 +1,25 @@
 # Progress
 
+## Gate item 2 clock started; grant-shape question resolved (2026-07-25)
+
+Registered `schedule_795450bf` — `status-check` at `0 9,21 * * *`, enabled,
+overlap `skip`, first fire `2026-07-25T09:00:00Z` — discharging the pending
+operator action above and starting gate item 2's numerator. Twice daily was
+chosen so both clocks close together around 2026-08-09; hourly would reach 30
+fires in under two days and satisfy the arithmetic of a gate that
+`BUILD_SPEC_PHASE9.md` §0 calls a calendar-time gate while proving nothing
+about unattended operation. Separately, the grant-shape mismatch question was
+resolved and a correction recorded: §6.1 was never the constraint — it already
+permits exact, enum, and bounded-range constraints per parameter, and
+`shapes.py` implements all three. The ledger is what groups evidence by exact
+argument identity (`ledger.py:76-77`), so evidence and grants were asymmetric.
+Adopted: accept status-tool-first eligibility now, count evidence against a
+declared candidate envelope as the design work owed before M36 (dispatch
+matching untouched, no stop line moved), and decline lowering
+`eligibility_min_clean` as a standalone remedy since shape uniqueness, not the
+count, is what binds. Nothing was implemented; Phase 9 stays dormant with
+M36–M37 gated.
+
 ## Scheduled origination enabled; Phase 9 gate clocks armed (2026-07-25)
 
 Flipped `[schedules].enabled` true in the deployed config — the first

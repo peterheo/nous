@@ -1854,3 +1854,92 @@ Version posture: enabling a previously dormant feature is a MINOR boundary by
 the `CLAUDE.md` versioning rule. The bump is deferred until the schedule is
 actually registered and a first fire is observed clean, so the release
 boundary marks working behavior rather than an armed switch.
+
+## Phase 9 gate item 2 clock started: status-check registered twice daily (2026-07-25)
+
+The pending operator action of the entry above is discharged. `schedule_795450bf`
+registers `template_f97d166f` (`status-check`) at cron `0 9,21 * * *`, enabled,
+overlap policy `skip`, first fire `2026-07-25T09:00:00Z`. Gate item 2's
+numerator begins accumulating at that fire, not at this entry.
+
+Cadence, chosen by Peter on recommendation: twice daily, not daily and not
+faster. Daily would put 30 fires at 2026-08-24, two weeks behind the
+corrections re-arm; twice daily closes both clocks together around 2026-08-09,
+with the ledger's ≥14-day span requirement binding at the same point. Faster
+was declined on principle rather than on capacity — `max_fires_per_day = 12`
+would permit hourly and reach 30 fires in under two days, but `BUILD_SPEC_PHASE9.md`
+§0 item 2 names the design v7 §9.3 gate a **calendar-time** gate, and a count
+harvested in 48 hours would satisfy its arithmetic while proving nothing about
+unattended operation over time. The gate is meant to buy operational
+experience; compressing it buys the number and not the experience.
+
+Operational note for anyone repeating this: `schedule-add` resolves its first
+positional argument as a `template_id` only, so the template *name* returns
+404 "template not found". `get_template` accepts either, `create_schedule`
+does not. Nothing was changed to accommodate this; it is recorded so the 404
+is not misread as a missing route.
+
+## Grant-shape mismatch resolved: the constraint is §6.2 evidence grouping, not §6.1 matching (2026-07-25)
+
+Resolves the `RISKS.md` grant-shape mismatch row and the design question the
+M34 evidence memo deliberately left open. `CLAUDE.md` and that memo both
+require this resolved before M36 is written; this entry is that resolution.
+
+**Correction of record.** The M34 memo, this file's 2026-07-25 entry, and the
+`RISKS.md` row all frame the fix as amending §6.1 to permit "a parameter subset
+with the remainder bounded by range or enum," described as "a real widening of
+blast radius." That framing is wrong on the facts of the built code. §6.1
+already permits each parameter to be an exact value, a closed enum, or a
+bounded numeric/date range, and `harness/grants/shapes.py` implements all three
+(`matches()` is exact and total over whichever constraint kind each parameter
+carries). Grants were never restricted to exact argument values.
+
+The exact-shape problem is one section over, in the ledger. `evidence()` builds
+its grouping key as `shapes.exact_shape(json.loads(row["arguments"]))`
+(`harness/grants/ledger.py:76-77`), so **evidence** is accumulated per exact
+argument identity even though **grants** may be enum- and range-shaped. That
+asymmetry, not §6.1, is why `mcp.gcal.create_event` shows 7 executions across 7
+shapes: every per-call date and title starts a new pair at zero. The measured
+numbers in the memo stand; only their attributed cause changes.
+
+**Disposition, in force:**
+
+1. **Accept status-tool-first eligibility now** (memo option 3). Already in
+   motion — the registered schedule exercises three zero-argument
+   `mcp.nous-status.*` pairs per fire. It needs no amendment and yields a
+   genuine end-to-end proof of the standing path. It is a first move and not a
+   destination: what it earns is unattended disk-usage reporting, and it never
+   generalizes, because the property making those tools eligible is that they
+   take no arguments.
+2. **Adopt the §6.2 evidence change as the design work owed before M36**
+   (memo option 2, correctly located). The ledger should count a pair's
+   evidence as the executions that would have matched a declared candidate
+   envelope, via the existing `shapes.matches()`, rather than those with
+   byte-identical arguments. Dispatch-time matching is untouched: §6.1 stays
+   exact and total, the confirmation path stays as-is, and no stop line moves.
+   What changes is that the ledger can report "24 confirmed executions inside
+   this envelope over 21 days," which describes real operational experience
+   more honestly than exact-identity counting, which systematically undercounts
+   it. Not implemented in this entry — recorded as the resolved direction, to
+   be built at the M36 gate ceremony against real corrections and fire data.
+3. **Lowering `eligibility_min_clean` is declined as a standalone remedy**
+   (memo option 1). The binding constraint is shape uniqueness, not the count:
+   with 7 gcal executions in 7 distinct shapes, no threshold above 1 unlocks a
+   calendar grant. It would only accelerate the zero-argument status tools —
+   which item 1 already delivers — while uniformly lowering the evidence bar
+   for every tool, including high-blast-radius ones. Any future threshold
+   change is to be calibrated against per-envelope numbers produced by item 2,
+   not adopted ahead of them.
+
+**Residual risk, unchanged in substance.** Post-hoc envelope drafting replaces
+exact-shape starvation as the live failure mode: an operator could draw a wide
+envelope after the fact to sweep up enough history to manufacture eligibility.
+This is the "grant-shape drafting error" row M34 already required. Binding
+mitigation for item 2's implementation: the envelope MUST be declared before it
+is scored, and the declared envelope is what `evidence_snapshot` stores. An
+envelope inferred, widened, or fitted to history by the implementation — rather
+than declared by the operator and then scored — is a stop-line violation of
+§9's no-open-ended-shapes rule exactly as a wildcard would be.
+
+Phase 9 posture is otherwise unchanged by this entry: `[grants].enabled =
+false`, zero grant rows, M36–M37 gated, both §0.2 amendments inoperative text.
