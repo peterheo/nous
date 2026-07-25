@@ -1,24 +1,50 @@
 # Test Suite Maintenance
 
-**Status: audit and proposal only.** This document records the test-suite
-shape as of 2026-07-20 and proposes a safe consolidation strategy. It does
-not remove coverage, change the meaning of `pytest -q`, amend a build spec,
-or authorize weakening a phase gate.
+**Status: audited 2026-07-20; measured and partly executed 2026-07-24.** The
+proposal below is unchanged except where a section is marked DONE. Nothing
+here removes a named safety or recovery contract, changes the meaning of
+`pytest -q`, amends a build spec, or weakens a phase gate.
+
+## Measured runtime (2026-07-24)
+
+Step 2 of the recommended sequence, executed. The suite ran **566 nodes in
+28.3 s**. Test *count* was not the cost; two fixture mechanics were:
+
+| Cause | Cost | Fix | Coverage lost |
+|---|---:|---|---|
+| `ThreadingHTTPServer.shutdown()` blocking on `serve_forever`'s default 0.5 s poll interval, in the two bridge test files | 10.7 s (38%) | `poll_interval=0.01` | none |
+| `db.initialize()` replaying every numbered migration to build a byte-identical empty database, 355 times | 6.3 s (22%) | session schema template + file copy (`tests/conftest.py`) | none |
+| The remaining 566 tests' own assertions | ~11 s | — | — |
+
+`tests/servers` was 29 tests in 13.4 s of which only 2.6 s was CPU — it was
+almost entirely teardown polling, which is also the most likely explanation
+for part of the "teardown hang" observation recorded below. Both fixes are
+applied. Combined with the equivalence-class trims, the suite is now
+**558 nodes in 11.3 s** with every prior assertion intact.
+
+The schema template falls through to the real migration runner whenever a
+test has staged its own migration set or statement parser, or re-initializes
+a database that already has content — so the migration, rollback, and
+idempotence tests still exercise the runner end to end.
+
+The lesson generalizes: measure fixture and teardown mechanics before
+deleting coverage. Removing *every* redundant node identified below would
+have saved roughly one second of the original 28.
 
 ## Current shape
 
-The offline suite collects **436 test nodes from 350 test functions**. The
-remaining 86 nodes are parameterized cases, not separately maintained test
-implementations. Collection takes less than one second in the current
-environment.
+The offline suite collects **558 test nodes** (436 at the 2026-07-20 audit;
+the growth is Phases 7 and 8, the reduction is the trims below). Parameterized
+cases are not separately maintained test implementations. Collection takes
+less than one second in the current environment.
 
 Approximate nonblank, noncomment Python lines:
 
-| Area | Files | Lines |
-|---|---:|---:|
-| `harness/` | 80 | 15,003 |
-| `servers/` | 4 | 1,381 |
-| `tests/` | 53 | 10,874 |
+| Area | Files | Lines | (2026-07-20) |
+|---|---:|---:|---:|
+| `harness/` | 90 | 17,948 | 15,003 |
+| `servers/` | 4 | 1,429 | 1,381 |
+| `tests/` | 75 | 14,756 | 10,874 |
 
 The maintenance footprint is therefore material, but the collected count
 alone overstates it. Folding parameterized data into loops merely lowers the
@@ -26,12 +52,13 @@ reported number while preserving almost all runtime and assertions, and it
 makes failures harder to identify. Test-node count is not the optimization
 target.
 
-The current Python 3.14 development environment also exhibits failure or
-teardown hangs in a small number of async/recovery paths. The full suite
-collects correctly, but deleting unrelated tests will not repair those
-stalls. Runtime diagnosis and test consolidation are separate workstreams.
-The last recorded Python 3.12 project verification remains 436 passed with
-two live tests deselected.
+The 2026-07-20 audit recorded failure or teardown hangs in a small number of
+async/recovery paths on Python 3.14. The bridge-teardown component of that
+observation was the socket-server poll interval and is fixed; on 2026-07-24
+the full suite ran repeatedly and terminated reliably at 558 passed with two
+live tests deselected. Runtime diagnosis and test consolidation remain
+separate workstreams, and deleting unrelated tests would not have repaired
+either stall.
 
 ## Coverage that remains load-bearing
 
@@ -71,15 +98,22 @@ checks into a smaller set of representative rendering scenarios.
 
 Expected reduction: roughly 10–15 full-suite nodes.
 
-### 2. Secret-detector false-positive corpus
+### 2. Secret-detector false-positive corpus — DONE (2026-07-24)
 
-`tests/m4/test_memory_extraction.py` contains a large parameterized set of
-ordinary public URLs. Keep every distinct detector branch and every
-production regression, but reduce synthetic examples that occupy the same
-equivalence class. Secret fixture coverage itself remains exhaustive across
-the supported pattern families.
+`tests/m4/test_memory_extraction.py` carried 16 ordinary public URLs where
+several spelled the same slug shape (underscore, hyphen, CamelCase) and so
+asserted the same detector branch. Trimmed to 12: every production-tagged
+regression (`task_308bf030`, `task_965f661c`), the recorded blind-spot pair,
+the hex-path case, and one case per distinct slug shape. No detector branch
+and no production regression was dropped.
 
-Expected reduction: roughly 6–10 nodes.
+Reduction achieved: 4 nodes.
+
+A third, newer instance was trimmed with it:
+`tests/m33/test_partition_adversarial.py` parameterized four injection strings
+across two tests, but no partition code path inspects content, so all four
+asserted one branch. Reduced to two classes — a claimed-authority string and one shaped
+like the operator field itself — across both paths. Reduction: 4 nodes.
 
 ### 3. Posture-report mechanics
 
@@ -140,11 +174,18 @@ and phase-gate regeneration commands in the same recorded decision.
 ## Recommended sequence
 
 1. Diagnose the Python 3.14 failure/teardown hangs; measure file-level
-   duration only after the suite terminates reliably.
+   duration only after the suite terminates reliably. PARTLY DONE: the bridge
+   teardown stall was the 0.5 s socket-server poll interval and is fixed; any
+   remaining async/recovery stall is undiagnosed.
 2. Add explicit timing data and identify the slowest 10 tests. Optimize
-   fixtures and process cleanup before deleting coverage.
+   fixtures and process cleanup before deleting coverage. DONE — see
+   "Measured runtime" above; both fixture optimizations landed and the two
+   lowest-risk trims followed.
 3. Consolidate CLI presentation and URL equivalence classes first; they are
-   the lowest-risk reductions.
+   the lowest-risk reductions. URL classes DONE. CLI presentation NOT DONE
+   and now low priority: `tests/test_agent_ui.py` and
+   `tests/test_shell_polish.py` together run in 0.13 s, so consolidating them
+   is a maintenance decision with no runtime argument behind it.
 4. Refactor shared posture and bridge contracts, then remove only the tests
    made genuinely redundant by those shared implementations.
 5. Run the full offline suite, all posture generators, and Ruff after each
