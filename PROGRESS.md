@@ -1,5 +1,30 @@
 # Progress
 
+## M34–M35 — Phase 9 entered partially; corrections and the trust ledger (2026-07-25)
+
+Phase 9 was entered by operator direction and the gate was measured before
+disposition, which split the phase. Item 2 — the design v7 §9.3 calendar-time
+gate of ≥30 clean unattended scheduled fires — measured **zero**: no
+schedules, no templates, no fire events, all 74 production tasks `origin=api`.
+Item 3's count was met (59 confirmed executions across 13 tools) but the
+correction rate was unmeasurable, which §0 item 3 itself routes to "M35 builds
+the tracking, M36 re-arms on 14 more days." So M34 (governance) and M35 shipped
+and M36–M37 stay gated. The decisive finding: grants bind an exact
+(tool, argument-shape) pair, but real arguments are near-unique per call —
+`mcp.gcal.create_event` has 7 confirmed executions across 7 distinct shapes,
+and the best pair in all of production history has 2 clean executions over 0.1
+days against a 30-over-14-days threshold. A grant surface built today could
+not issue one grant. M35 delivered migration 0012 (`corrections` written,
+`standing_grants` empty with no writer), §6.1 exact/enum/bounded-range shapes
+with total type-strict matching, the §6.2 ledger computed from receipts joined
+to corrections at read time with a correction resetting the window at
+discovery time, append-only correction rows committing with their audit event,
+and an operator-only CLI and `/grants/*` API that 403s a tool-execution
+context. 52 acceptance tests; full suite 610 passed with lint and format
+clean. The gateway is untouched — a test asserts it names no grant, standing
+path, or ledger and still carries `confirmation_policy: "always"` on every
+external mutation.
+
 ## Phase 9–12 specs ratified out of drafts; entry gates stay closed (2026-07-24)
 
 By operator direction, the four 2026-07-19 forward-planning drafts were

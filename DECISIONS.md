@@ -1747,3 +1747,64 @@ accumulation on a branch. The MAJOR-tier question raised by the Phase 9 and
 11 amendments (external-action posture) attaches to the release that makes
 them operative — Phase 9's build and posture gate at the earliest — not to
 this ratification.
+
+## Phase 9 entered by operator direction; M35 authorized, M36–M37 stay gated (2026-07-25)
+
+Peter directed Phase 9 implementation to begin, one day after
+`BUILD_SPEC_PHASE9.md` was ratified with its §0 entry gate explicitly closed
+and not waived. Executed as the M17 pattern: this entry is the recorded
+governance change. The gate was **measured before disposition**
+(`build_history/phase9/planning/PHASE9_ENTRY_EVIDENCE.md`), and the
+measurement splits the phase.
+
+Gate disposition:
+
+- **Item 1 (suite, posture, risk review):** suite and lint green at this
+  ceremony; PHASE2–8 posture reports accepted as historical PASS with
+  regeneration owed at the next version-update ceremony, unchanged from the
+  Phase 8 disposition. Full `RISKS.md` review performed.
+- **Item 2 (≥30 clean unattended scheduled fires):** **0** — zero schedules,
+  zero task templates, zero fire events, all 74 production tasks
+  `origin=api`. Phase 6 has never fired unattended on this deployment. **Not
+  waived; blocks M36.**
+- **Item 3 (≥50 confirmed executions across ≥2 tools, correction rate
+  recorded):** 59 confirmed across 13 distinct tools — count satisfied. The
+  correction rate is unmeasurable: no corrections table, no undo/edit/flag
+  signal, no event recording an operator correcting a completed action. §0
+  item 3 prescribes this case — "if corrections were never tracked, M35
+  builds the tracking and the gate for M36 re-arms on 14 more days of data" —
+  so **M35 is authorized by the spec's own text, not by a waiver.**
+- **Item 4:** performed against the measured memo.
+
+**M35 proceeds. M36 and M37 do not.** M35 follows the spec and changes no
+behavior by its own acceptance criteria (gateway golden comparison, switch on
+and off). M36 would require waiving an explicit, non-placeholder,
+calendar-based re-arm clause *and* a gate item at literal zero, and the
+measurement shows it would return nothing for that cost: the best
+(tool, argument-shape) pair in the entire production history has **2 clean
+executions over 0.1 days** against the §4 threshold of 30 over 14 days,
+because real arguments are near-unique per call (`mcp.gcal.create_event`: 7
+executions, 7 distinct shapes). A grant surface built today could not issue a
+single grant. Deferring costs no capability.
+
+**Design question recorded, deliberately unresolved:** exact-shape grants
+(§6.1, no wildcards) may be structurally mismatched to this operator's tool
+mix. The options — lower `eligibility_min_clean` against measured reality,
+amend §6.1 to bind a parameter subset with the remainder range-bounded, or
+accept that the first eligible pairs are low-variance `mcp.nous-status.*`
+tools rather than the calendar tools that motivated the phase — belong to
+M36's re-armed gate, resolved before M36 is written rather than during it.
+Re-arm dates: corrections data no earlier than **2026-08-08** (14 days from
+M35 landing); item 2 cannot re-arm until scheduled origination is enabled in
+production and accumulates 30 clean fires.
+
+Compensating bounds, binding: Phase 9 lands dormant (`[grants].enabled =
+false`), M35 ships zero grant rows and no gateway change, and the two §0.2
+stop-line amendments stay inoperative text — external mutations keep
+`confirmation_policy: "always"` and scheduled confirmation-gated actions keep
+parking, exactly as before this entry.
+
+Version posture: M35 is patch-tier (evidence capture, no external behavior
+change). The MINOR boundary is Phase 9's posture gate at M37; the MAJOR
+question raised by the §0.2 amendments attaches to M36, when they first
+become operative.

@@ -121,3 +121,18 @@ seasonal_horizon_days = 180
 staleness_halflife_days = 90
 digest_max_items = 20
 partition_default = "personal"
+
+[grants]
+# Phase 9 lands dormant. M35 (corrections capture and the trust ledger) is
+# built; M36's standing path does not exist, so `enabled` gates nothing yet
+# and flipping it changes no behavior. Every threshold below is a PROVISIONAL
+# PLACEHOLDER: the 2026-07-25 entry disposition measured 0 of 30 unattended
+# scheduled fires and could not measure a correction rate at all. M36 stays
+# gated until item 2 re-arms and 14 days of corrections data exist
+# (DECISIONS.md 2026-07-25).
+enabled = false
+eligibility_min_clean = 30
+eligibility_min_days = 14
+eligibility_max_corrections = 0
+default_daily_budget = 5
+global_daily_standing_cap = 20

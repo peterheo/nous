@@ -150,6 +150,20 @@ class LifecycleSettings(_Config):
     partition_default: str = Field(default="personal", pattern="^(personal|work)$")
 
 
+class GrantsSettings(_Config):
+    # Phase 9 §4. Every numeric value is a provisional placeholder: the M34
+    # entry disposition (DECISIONS.md 2026-07-25) measured 0 of 30 unattended
+    # scheduled fires and could not measure a correction rate at all, so these
+    # are shipped defaults only. `enabled` gates the M36 standing path, which
+    # does not exist yet; in M35 the switch is inert by construction.
+    enabled: bool = False
+    eligibility_min_clean: int = Field(default=30, gt=0)
+    eligibility_min_days: int = Field(default=14, gt=0)
+    eligibility_max_corrections: int = Field(default=0, ge=0)
+    default_daily_budget: int = Field(default=5, gt=0)
+    global_daily_standing_cap: int = Field(default=20, gt=0)
+
+
 class ArtifactMemorySettings(_Config):
     enabled: bool = False
     calendar_enabled: bool = True
@@ -175,6 +189,7 @@ class Settings(_Config):
     schedules: ScheduleSettings = ScheduleSettings()
     ingest: IngestSettings = IngestSettings()
     lifecycle: LifecycleSettings = LifecycleSettings()
+    grants: GrantsSettings = GrantsSettings()
     artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:

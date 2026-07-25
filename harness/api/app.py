@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from harness.config import Settings, estimate_tokens, load
 from harness.context.assemble import ContextItem, append_tool_observation, assemble
+from harness.grants import ledger as grant_ledger
 from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
@@ -28,6 +29,7 @@ from harness.router.rules import decide
 from harness.store import artifacts as artifact_store
 from harness.store import contradictions as contradiction_store
 from harness.store import core, events, memories, sessions, summaries, tasks
+from harness.store import grants as grant_store
 from harness.store import ingest as ingest_store
 from harness.store import mcp as mcp_store
 from harness.store import schedules as schedule_store
@@ -168,6 +170,11 @@ class DigestResolveRequest(BaseModel):
     memory_id_a: str
     memory_id_b: str
     resolution: Literal["superseded_a", "superseded_b", "kept_both"]
+
+
+class CorrectionCreate(BaseModel):
+    action_id: str
+    kind: Literal["undo", "edit", "flag", "revoke_context"]
 
 
 class MemoryResponse(BaseModel):
@@ -1032,6 +1039,67 @@ def create_app(
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return _digest_item_detail(item)
+
+    # Phase 9 §6.2/§6.5 — operator surface only. The ledger is never reachable
+    # from a tool-execution context, never named in model context, and grants
+    # nothing: eligibility only makes a pair visible here.
+    @app.get("/grants/eligibility")
+    async def grant_eligibility(
+        http_request: Request, eligible_only: bool = False
+    ) -> dict[str, Any]:
+        _require_operator_context(http_request)
+        rows = grant_ledger.evidence(
+            database,
+            min_clean=settings.grants.eligibility_min_clean,
+            min_days=settings.grants.eligibility_min_days,
+            max_corrections=settings.grants.eligibility_max_corrections,
+        )
+        if eligible_only:
+            rows = [row for row in rows if row.eligible]
+        return {
+            "thresholds": {
+                "min_clean": settings.grants.eligibility_min_clean,
+                "min_days": settings.grants.eligibility_min_days,
+                "max_corrections": settings.grants.eligibility_max_corrections,
+            },
+            # Argument values never leave the store through this surface; the
+            # shape digest is the operator's handle on a pair.
+            "pairs": [
+                {
+                    "tool_id": row.tool_id,
+                    "shape_sha256": row.shape_sha256,
+                    "clean": row.clean,
+                    "corrections": row.corrections,
+                    "first_at": row.first_at,
+                    "last_at": row.last_at,
+                    "span_days": round(row.span_days, 3),
+                    "reset_at": row.reset_at,
+                    "eligible": row.eligible,
+                }
+                for row in rows
+            ],
+        }
+
+    @app.post("/grants/corrections")
+    async def record_correction(request: CorrectionCreate, http_request: Request) -> dict[str, Any]:
+        _require_operator_context(http_request)
+        try:
+            correction = grant_store.record_correction(
+                database,
+                action_id=request.action_id,
+                kind=request.kind,
+                trace_id=new_id("trace"),
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="unknown action") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return {
+            "correction_id": correction.correction_id,
+            "action_id": correction.action_id,
+            "kind": correction.kind,
+            "created_at": correction.created_at,
+        }
 
     @app.post("/memory", response_model=MemoryResponse)
     async def create_memory(request: MemoryCreate) -> MemoryResponse:

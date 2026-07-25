@@ -26,13 +26,17 @@ the feature lands dormant (`[lifecycle].enabled = false`), and the waived
 evidence must be re-measured before that switch may ever flip true. Phases
 9–12 (standing grants, long-horizon goals, assistant-originated
 communication, reflective governance) were ratified 2026-07-24 as normative
-specs by operator direction (DECISIONS.md entry of that date), **unbuilt and
-entry-gate closed**: `BUILD_SPEC_PHASE9.md`–`BUILD_SPEC_PHASE12.md` carry
-document authority only, no Phase 9–12 code may be written until each spec's
-§0 entry gate passes (or a future recorded waiver), every numeric threshold
-is a provisional placeholder pending each phase's entry-time re-ratification,
-and the Phase 9/10/11 stop-line amendments are ratified as text but operative
-only through each spec's own built-and-ratified machinery.
+specs by operator direction (DECISIONS.md entry of that date). Phase 9 was
+then entered 2026-07-25 with a **partial** gate disposition: M34–M35 are
+built (corrections capture and the trust ledger — evidence only, zero gateway
+change), while **M36–M37 remain gated** because §0 item 2 measured 0 of 30
+unattended scheduled fires and the corrections re-arm needs 14 days; Phase 9
+stays dormant (`[grants].enabled = false`) and its two §0.2 amendments stay
+inoperative. Phases 10–12 carry document authority only, unbuilt and
+entry-gate closed: no code until each §0 gate passes (or a recorded waiver),
+every numeric threshold is a provisional placeholder pending each phase's
+entry-time re-ratification, and the Phase 10/11 stop-line amendments are text
+until each spec's own machinery is built and ratified.
 `DESIGN_PHASE7_INGESTION.md`
 remains the superseded draft;
 `OPERATIONS_DURABILITY.md` remains non-normative: Workstreams A and B
@@ -82,10 +86,13 @@ still in the project root pending commit of in-flight edits, then move into
    recorded operator decision (DECISIONS.md 2026-07-24); the waiver's binding
    re-validation duty attaches to any future `[lifecycle].enabled = true`.
 8. `docs/specs/BUILD_SPEC_PHASE9.md` — normative for standing-grant scope
-   only; ratified 2026-07-24 with its §0 entry gate closed and NOT waived: no
-   Phase 9 code before that gate passes and its M34 entry-time
-   re-ratification occurs. Its two §0.2 stop-line amendments are text-only
-   until then — every prior stop line binds behavior verbatim meanwhile.
+   only. Entered 2026-07-25 by operator direction with a **partial**
+   disposition (DECISIONS.md that date): M34 done, M35 authorized by §0 item
+   3's own re-arm clause, **M36 and M37 remain gated** on item 2 (measured at
+   0 of 30 unattended fires) and on 14 days of M35 corrections data, no
+   earlier than 2026-08-08. Its two §0.2 stop-line amendments stay
+   inoperative until M36 ships — external mutations keep
+   `confirmation_policy: "always"` and scheduled gated actions keep parking.
 9. `docs/specs/BUILD_SPEC_PHASE10.md` — normative for long-horizon-goal scope
    only; same posture: ratified 2026-07-24, §0 entry gate closed and NOT
    waived (it additionally requires Phase 9 built and production-proven), one
@@ -127,14 +134,24 @@ still in the project root pending commit of in-flight edits, then move into
   (`[lifecycle].enabled = false`); re-measuring the waived evidence and
   confirming every placeholder in `DECISIONS.md` is a hard precondition of
   enablement.
-- Phases 9–12 are ratified but NOT started. Their milestone ranges are
-  reserved: Phase 9 M34→M37, Phase 10 M38→M41, Phase 11 M42→M45, Phase 12
-  M46→M48, each strictly in order per its spec. No code for any of them may
-  be written until that phase's §0 entry gate passes (or a recorded operator
-  waiver) and its governance milestone (M34/M38/M42/M46) performs the
-  entry-time re-ratification against real evidence — those milestones were
-  NOT discharged by the 2026-07-24 document ratification. Phase 10's gate
-  additionally requires Phase 9 built, green, and production-proven.
+- Phase 9 proceeds M34→M37 strictly in order per `BUILD_SPEC_PHASE9.md`.
+  M34–M35 are complete (2026-07-25). **M36 and M37 are gated and MUST NOT be
+  built** until: §0 item 2 genuinely re-arms (scheduled origination enabled in
+  production, ≥30 clean unattended fires, zero attributed incidents — measured
+  at 0 on entry), ≥14 days of M35 corrections data exist (no earlier than
+  2026-08-08), and the §6.1 shape-mismatch question recorded in `RISKS.md` is
+  resolved in `DECISIONS.md` before M36 is written. Phase 9 stays dormant
+  (`[grants].enabled = false`) with zero grant rows; its two §0.2 amendments
+  are inoperative until M36 ships.
+- Phases 10–12 are ratified but NOT started. Their milestone ranges are
+  reserved: Phase 10 M38→M41, Phase 11 M42→M45, Phase 12 M46→M48, each
+  strictly in order per its spec. No code for any of them may be written
+  until that phase's §0 entry gate passes (or a recorded operator waiver) and
+  its governance milestone (M38/M42/M46) performs the entry-time
+  re-ratification against real evidence — those milestones were NOT
+  discharged by the 2026-07-24 document ratification. Phase 10's gate
+  additionally requires Phase 9 built, green, and production-proven, which
+  the M36 gate above blocks.
 - Before writing code for a milestone, write its acceptance tests first.
 - Test scope by change type (recorded 2026-07-21, see `DECISIONS.md`):
   - For an ordinary feature change, bug fix, or refactor, run only the tests
@@ -178,6 +195,10 @@ still in the project root pending commit of in-flight edits, then move into
 - Memory CLI: `python -m harness.cli.memory --help`
 - Lifecycle CLI: `python -m harness.cli.lifecycle --help` (expiry report,
   stale queries and reversal, contradiction digests, partition reassignment)
+- Grants CLI: `python -m harness.cli.grants --help` (eligibility ledger by
+  (tool, argument shape); record a correction against a completed action).
+  Read-and-record only — there is no grant subcommand, because grant creation
+  is M36 and gated.
 
 ## Versioning
 A **version update** is a bump to `version` in `pyproject.toml`, committed and
@@ -241,13 +262,20 @@ gate); that bump is when the full offline suite must be green.
   digests are pull-only, and no ranking change while
   `[lifecycle].enabled = false`.
 - Respect the Phase 9–12 stop lines (`BUILD_SPEC_PHASE9.md`–
-  `BUILD_SPEC_PHASE12.md`, each §9) even though those phases are unbuilt, and
-  treat their §0.2 amendments as inoperative text: until a phase is built and
-  its machinery operator-ratified per its own spec, external mutations keep
-  `confirmation_policy: "always"`, scheduled confirmation-gated actions park,
-  push notices carry template name and status only, and tasks originate only
-  from explicit requests or ratified schedules. Building any Phase 9–12 item
-  before its entry gate passes is itself a stop-line violation.
+  `BUILD_SPEC_PHASE12.md`, each §9) and treat their §0.2 amendments as
+  inoperative text: until a phase's machinery is built and operator-ratified
+  per its own spec, external mutations keep `confirmation_policy: "always"`,
+  scheduled confirmation-gated actions park, push notices carry template name
+  and status only, and tasks originate only from explicit requests or
+  ratified schedules. Building any Phase 9–12 item before its entry gate
+  passes is itself a stop-line violation — specifically including Phase 9
+  M36/M37, which are gated as above.
+- Phase 9 §9 in force now that M35 exists: eligibility never creates, widens,
+  or reinstates a grant; no trust transfer across tools, shapes, or servers;
+  no grant/ledger state in model context, tool descriptions, or observations;
+  no wildcard, regex, or open-ended shapes, and no shape or budget edit-in-
+  place. The ledger is computed from receipts and corrections at read time and
+  is never self-reported by the model.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 
