@@ -22,9 +22,22 @@ services:
     # Host networking so the container shares the Docker host's network
     # namespace, including its Tailscale interface — required to reach the
     # llama.cpp generation/embedding servers at peter-sys over the tailnet,
-    # and it binds the API to the host's 127.0.0.1:8321 (no port publishing
+    # and to bind the API to that same tailnet interface (no port publishing
     # needed or possible under host networking).
     network_mode: host
+    # Overrides the image's loopback-only default: the shell runs on the
+    # MacBook, so the API binds peter-sys's Tailscale address (`tailscale ip
+    # -4`) — tailnet-reachable, never exposed on the LAN. Matches
+    # [server].host in config.toml, which makes the bearer token mandatory.
+    # If tailscaled is not up yet the bind fails and `restart: unless-stopped`
+    # retries until the interface exists.
+    command:
+      - uvicorn
+      - harness.api.app:app
+      - --host
+      - 100.105.88.79
+      - --port
+      - "8321"
     environment:
       - HARNESS_TOKEN=${HARNESS_TOKEN:-}
       # Personal wall-clock tools resolve "local" in the operator's timezone,
