@@ -1615,3 +1615,45 @@ Four narrow deviations, none touching a stop line:
    binds the M32 recency factor, which stays strictly switch-gated.
 4. **Contradiction tables in 0009.** §5 is one migration, so the digest tables
    land now with zero writers; all digest machinery remains M32.
+
+## Policy-denied actions replan instead of striking tasks dead (2026-07-24)
+
+Diagnosis of the operator's recurring "budget exhausted" failures: of the nine
+exhaustions in the live store since 2026-07-18, eight were
+`max_consecutive_failures`, not size limits. The only failure mode still live
+after the 2026-07-21 gcal `event_id` repair and the `step_not_active` drain fix
+was web research: the planner assigns `web_fetch` to content-fetch steps, but
+`web_fetch` reaches only the two egress-allowlisted infrastructure hosts, so
+every fetch of a search-result URL dies `host_not_allowed`; the tool that can
+fetch arbitrary pages (`mcp.firecrawl.scrape`) was absent from the step's tool
+list, so reaching for it died `tool_not_allowed`. Three deterministic denials
+killed the task (task_b71038ff).
+
+Operator decision (Peter, 2026-07-24): fix the fetch-step tool selection and
+make policy denials trigger plan revision rather than accumulate as fatal
+strikes. Four changes, none touching a stop line — external actions remain
+deny-by-default, every denial is still enforced and recorded as
+`action_denied`, and only the failure-budget accounting around a denial moves:
+
+1. `web_fetch`'s registered description now names its exact allowlisted hosts
+   and states it never works for arbitrary pages, so the planner can see the
+   constraint it previously had to guess.
+2. Committed plan steps that include `web_fetch` are deterministically
+   augmented with the ratified content-fetch fallback (`mcp.firecrawl.scrape`,
+   `plan.augment_fetch_steps`) when that tool is registered and offered to the
+   plan; the mid-step model always has a legal move for arbitrary pages.
+3. A `tool_not_allowed` or `host_not_allowed` denial that lands at two or more
+   consecutive failures triggers a plan revision (bounded as ever by
+   `max_plan_revisions`) with the denial named in the planner instruction.
+   The first such strike is left alone so the model can self-correct inside
+   the step; once the revision budget is exhausted, denials revert to
+   ordinary strikes and the failure budget remains the backstop.
+4. Committing a plan revision resets `consecutive_failures` to zero: a fresh
+   bounded plan is a fresh start (this also covers the pre-existing
+   repeated-refusal and repeated-action revision paths). Total `failures`
+   still accumulates for audit.
+
+Acceptance tests: `tests/m9/test_policy_denial_revision.py`. The scheduled
+budget snapshot is unchanged; no schema, API, or transaction contract moved,
+so this is patch-tier.
+

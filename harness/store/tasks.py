@@ -710,6 +710,10 @@ def commit_plan(
         spent = json.loads(task_row["spent"])
         if revision:
             spent["revisions"] = int(spent.get("revisions", 0)) + 1
+            # A committed revision is a fresh, bounded start (max_plan_revisions
+            # caps it), so the failure streak that provoked it does not carry
+            # over; total `failures` still accumulates for audit.
+            spent["consecutive_failures"] = 0
         connection.execute(
             "UPDATE tasks SET plan_id = ?, status = ?, spent = ?, version = version + 1, "
             "updated_at = ? WHERE task_id = ?",

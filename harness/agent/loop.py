@@ -28,6 +28,33 @@ from harness.tools.gateway import ToolGateway, ToolResult
 from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
 
 
+def build_decision_instruction(
+    *,
+    all_steps_complete: bool,
+    active_step_ready: bool,
+) -> str:
+    """Return the exact agent-loop instruction independently of execution."""
+    if all_steps_complete:
+        return (
+            "All plan steps are complete. Return finish with result set to the exact complete "
+            "answer that should be shown to the user. Directly answer the original goal and "
+            "include every requested deliverable, such as the actual advice, draft, explanation, "
+            "or facts. Do not describe the plan or say what you provided, prepared, or completed. "
+            "The decision wrapper is internal and is never user-facing. If the observations are "
+            "insufficient, stale, or contradictory, return revise_plan instead of fail. Do not "
+            "return complete_step or call another tool."
+        )
+    if active_step_ready:
+        return (
+            "The active step's completion criteria are mechanically satisfied by durable "
+            "evidence. Check whether the observation is semantically sufficient for the user's "
+            "actual goal. If it is sufficient, return complete_step. If it is missing requested "
+            "facts, stale, or contradictory, call an allowed tool with better arguments or return "
+            "revise_plan. Do not return finish or repeat an identical tool call."
+        )
+    return "Choose exactly one next decision for the active plan step."
+
+
 def _receipt(result: ToolResult) -> dict[str, Any]:
     return {
         "error": result.error,
@@ -309,6 +336,55 @@ def _fingerprint_count(
     return count
 
 
+_POLICY_DENIAL_REASONS = frozenset({"host_not_allowed", "tool_not_allowed"})
+
+
+async def _deny_decision_or_revise(
+    database: Database,
+    llm: LLMProvider,
+    registry: ToolRegistry,
+    task: tasks.Task,
+    *,
+    trace_id: str,
+    tool_id: str,
+    reason: str,
+    context_settings: ContextSettings,
+    retrieved_memories: list[ContextItem] | None,
+    prior_tasks: list[dict[str, object]] | None,
+) -> None:
+    """Record the denial, then revise the plan when the denial is pure policy.
+
+    `tool_not_allowed` and `host_not_allowed` are deterministic: retrying the
+    same call can never succeed, so striking toward max_consecutive_failures
+    teaches the model nothing (DECISIONS.md 2026-07-24). The first strike is
+    left alone — the model may still self-correct with a legal tool inside the
+    step — but a policy denial that lands at two consecutive failures replans
+    with the denial named, one strike before the streak turns fatal. Once the
+    revision budget is exhausted the denial stands as an ordinary strike.
+    """
+    current = tasks.deny_decision(
+        database, task.task_id, trace_id=trace_id, tool_id=tool_id, reason=reason
+    )
+    if reason not in _POLICY_DENIAL_REASONS:
+        return
+    if int(current.spent.get("consecutive_failures", 0)) < 2:
+        return
+    if int(current.spent.get("revisions", 0)) >= int(current.budgets["max_plan_revisions"]):
+        return
+    await plan.produce(
+        database,
+        llm,
+        registry,
+        task_id=task.task_id,
+        context_settings=context_settings,
+        trace_id=trace_id,
+        revision=True,
+        retrieved_memories=retrieved_memories,
+        prior_tasks=prior_tasks,
+        denial={"reason": reason, "tool_id": tool_id},
+    )
+
+
 async def _call_tool(
     database: Database,
     registry: ToolRegistry,
@@ -326,8 +402,17 @@ async def _call_tool(
 ) -> None:
     tool_id = decision["tool_id"]
     if tool_id not in step.tools:
-        tasks.deny_decision(
-            database, task.task_id, trace_id=trace_id, tool_id=tool_id, reason="tool_not_allowed"
+        await _deny_decision_or_revise(
+            database,
+            llm,
+            registry,
+            task,
+            trace_id=trace_id,
+            tool_id=tool_id,
+            reason="tool_not_allowed",
+            context_settings=context_settings,
+            retrieved_memories=retrieved_memories,
+            prior_tasks=prior_tasks,
         )
         return
     try:
@@ -335,12 +420,17 @@ async def _call_tool(
             tool_id, decision["arguments"], allowed_tools=set(step.tools)
         )
     except ArgumentsInvalidError as error:
-        tasks.deny_decision(
+        await _deny_decision_or_revise(
             database,
-            task.task_id,
+            llm,
+            registry,
+            task,
             trace_id=trace_id,
             tool_id=tool_id,
             reason=str(error),
+            context_settings=context_settings,
+            retrieved_memories=retrieved_memories,
+            prior_tasks=prior_tasks,
         )
         return
     if spec.mcp_tool_name in {"create_event", "list_events", "update_event"}:
@@ -447,12 +537,17 @@ async def _call_tool(
         if tool_id == "web_fetch":
             host = urlsplit(arguments["url"]).hostname or ""
         if host not in spec.hosts:
-            tasks.deny_decision(
+            await _deny_decision_or_revise(
                 database,
-                task.task_id,
+                llm,
+                registry,
+                task,
                 trace_id=trace_id,
                 tool_id=tool_id,
                 reason="host_not_allowed",
+                context_settings=context_settings,
+                retrieved_memories=retrieved_memories,
+                prior_tasks=prior_tasks,
             )
             return
         external_disclosure = spec.disclosure(
@@ -679,24 +774,9 @@ async def run_iteration(
         and any(action.step_id == step.step_id for action in observed)
         and not _criteria(database, task_id, step, gateway.workspace)[0]
     )
-    instruction = (
-        "All plan steps are complete. Return finish with result set to the exact complete answer "
-        "that should be shown to the user. Directly answer the original goal and include every "
-        "requested deliverable, such as the actual advice, draft, explanation, or facts. Do not "
-        "describe the plan or say what you provided, prepared, or completed. The decision wrapper "
-        "is internal and is never user-facing. If the observations are insufficient, stale, or "
-        "contradictory, return revise_plan instead of fail. Do not return complete_step or call "
-        "another tool."
-        if all_steps_complete
-        else (
-            "The active step's completion criteria are mechanically satisfied by durable evidence. "
-            "Check whether the observation is semantically sufficient for the user's actual goal. "
-            "If it is sufficient, return complete_step. If it is missing requested facts, stale, "
-            "or contradictory, call an allowed tool with better arguments or return revise_plan. "
-            "Do not return finish or repeat an identical tool call."
-            if active_step_ready
-            else "Choose exactly one next decision for the active plan step."
-        )
+    instruction = build_decision_instruction(
+        all_steps_complete=all_steps_complete,
+        active_step_ready=active_step_ready,
     )
     messages = assemble_agent_context(
         settings=context_settings,
