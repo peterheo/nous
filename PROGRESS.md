@@ -1,5 +1,25 @@
 # Progress
 
+## Scheduled origination enabled; Phase 9 gate clocks armed (2026-07-25)
+
+Flipped `[schedules].enabled` true in the deployed config — the first
+production activation of autonomous task origination, and the reason gate item
+2 stood at 0 of 30 fires. Rebuilt and redeployed the `nous` image so M35 ships
+with it: migration 0012 applied in production, `corrections` and
+`standing_grants` present, the `/grants/*` surface live. Ratified the
+`status-check` template (`template_f97d166f`), capped at 8 steps / 6 tool
+calls / 2 plan revisions, whose goal names the three zero-argument
+`mcp.nous-status.*` tools explicitly and forbids web search and URL fetches —
+those are the only tools whose argument shape is stable enough to accumulate
+ledger evidence, and the explicit naming guards the unattended path against
+the 2026-07-24 fetch-step tool-selection defect. Phase 6 v1 semantics are
+unchanged: confirmation-gated actions still park, and the Phase 9 §0.2
+amendments stay inoperative. The schedule row itself is not registered — that
+command was refused by the agent harness's permission classifier and is left
+to the operator, so `schedules` holds zero rows and nothing fires yet. Both
+clocks start at `schedule-add`, and at two fires a day they close together
+around day 15.
+
 ## M34–M35 — Phase 9 entered partially; corrections and the trust ledger (2026-07-25)
 
 Phase 9 was entered by operator direction and the gate was measured before

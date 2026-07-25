@@ -91,7 +91,12 @@ description_max_chars = 500
 schema_max_bytes = 16384
 
 [schedules]
-enabled = false
+# Enabled 2026-07-25 (DECISIONS.md) — the first production activation of
+# scheduled origination on this deployment. It exists to generate the Phase 9
+# §0 item 2 evidence (30 clean unattended fires), which measured 0 at the M34
+# entry disposition. Phase 6 v1 semantics are unchanged: scheduling grants no
+# new action authority and every confirmation-gated action still parks.
+enabled = true
 max_fires_per_day = 12
 catch_up_grace_s = 3600
 default_task_deadline_s = 3600

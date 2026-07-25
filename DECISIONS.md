@@ -1808,3 +1808,49 @@ Version posture: M35 is patch-tier (evidence capture, no external behavior
 change). The MINOR boundary is Phase 9's posture gate at M37; the MAJOR
 question raised by the §0.2 amendments attaches to M36, when they first
 become operative.
+
+## Scheduled origination enabled in production to generate the Phase 9 gate evidence (2026-07-25)
+
+Peter directed that the Phase 9 gate clocks be started. `[schedules].enabled`
+is now `true` in the deployed `config.toml` — the **first production
+activation of autonomous task origination** on this deployment, three days
+short of a year after Phase 6 was built and posture-verified offline. The M34
+disposition measured that gate item 2 stood at 0 of 30 unattended fires
+precisely because this switch had never been flipped.
+
+What this does and does not change:
+
+- **No new action authority.** Phase 6 v1 semantics are untouched: a scheduled
+  task that reaches a confirmation-gated action still parks for a human, and
+  the Phase 9 §0.2 amendments remain inoperative text (M36 is gated). The
+  operative effect is that tasks can now originate from a ratified schedule as
+  well as from a typed request.
+- **Bounds in force:** `max_fires_per_day = 12`, overlap policy `skip`,
+  exactly-once firing under crash injection, bounded catch-up. The ratified
+  `status-check` template (`template_f97d166f`) additionally caps itself at 8
+  steps, 6 tool calls, and 2 plan revisions, and its goal names the three
+  `mcp.nous-status.*` tools explicitly and forbids web search and URL fetches
+  — a deliberate guard against the 2026-07-24 fetch-step tool-selection
+  defect, since this template runs unattended.
+- **Why this template.** The `mcp.nous-status.*` tools take zero arguments
+  (`{}`), so they are the only tools in the corpus whose argument shape is
+  stable enough to accumulate ledger evidence at all (M34 finding). One fire
+  exercises three such pairs, so a twice-daily schedule closes both clocks
+  together: 30 fires and 30 clean executions per pair at day 15, with the
+  ledger's ≥14-day span requirement binding at the same point.
+
+M35 was deployed in the same change (image rebuilt, migration 0012 applied in
+production, `corrections`/`standing_grants` present, grants surface live), so
+corrections can be recorded against the executions this schedule produces.
+
+**Pending operator action.** The schedule row itself is not yet registered —
+the command was refused by the agent harness's permission classifier, which
+is the correct place for a human to stand. Until an operator runs
+`schedule-add`, `schedules` holds zero rows and nothing fires; the enabled
+switch and the ratified template are inert without it. Both clocks start at
+that command, not at this entry.
+
+Version posture: enabling a previously dormant feature is a MINOR boundary by
+the `CLAUDE.md` versioning rule. The bump is deferred until the schedule is
+actually registered and a first fire is observed clean, so the release
+boundary marks working behavior rather than an armed switch.
