@@ -23,6 +23,17 @@ def _parser() -> argparse.ArgumentParser:
     set_status = commands.add_parser("set-status")
     set_status.add_argument("memory_id")
     set_status.add_argument("status", choices=("active", "stale", "archived"))
+    digest_list = commands.add_parser("digest-list")
+    digest_list.add_argument("--status", choices=("open", "reviewed"))
+    digest_resolve = commands.add_parser("digest-resolve")
+    digest_resolve.add_argument("digest_id")
+    digest_resolve.add_argument("memory_id_a")
+    digest_resolve.add_argument("memory_id_b")
+    digest_resolve.add_argument(
+        "--resolution",
+        choices=("superseded_a", "superseded_b", "kept_both"),
+        required=True,
+    )
     return parser
 
 
@@ -35,6 +46,19 @@ def execute(argv: list[str], *, client: Any) -> Any:
         if args.query:
             params["q"] = args.query
         response = client.get("/memory", params=params)
+    elif args.command == "digest-list":
+        response = client.get(
+            "/lifecycle/digests", params={"status": args.status} if args.status else None
+        )
+    elif args.command == "digest-resolve":
+        response = client.post(
+            f"/lifecycle/digest/{args.digest_id}/resolve",
+            json={
+                "memory_id_a": args.memory_id_a,
+                "memory_id_b": args.memory_id_b,
+                "resolution": args.resolution,
+            },
+        )
     else:
         response = client.post(f"/memory/{args.memory_id}/lifecycle", json={"status": args.status})
     response.raise_for_status()

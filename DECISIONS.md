@@ -1657,3 +1657,24 @@ Acceptance tests: `tests/m9/test_policy_denial_revision.py`. The scheduled
 budget snapshot is unchanged; no schema, API, or transaction contract moved,
 so this is patch-tier.
 
+## M32 deviations — ranking and digests (2026-07-24)
+
+Three narrow deviations, none touching a stop line:
+
+1. **Migration 0010 rather than an edit to 0009.** The digest tables shipped
+   dormant in 0009 (M31 deviation 4); the optional `suggested_resolution`
+   column therefore lands as its own migration, since 0009 may already be
+   applied to the production database.
+2. **Suggestions ship with no producer.** §6.3 permits ("MAY") a
+   model-suggested resolution. The column, its CHECK constraint, its inert
+   semantics, and its operator-surface display all ship, but no code path
+   writes one in v1 — adding a producer would mean a fourth resident-model
+   call beyond the three §0.3 enumerates exhaustively, which that section
+   forbids without a spec amendment. The storage exists so the operator
+   surface's contract is settled before any future producer is proposed.
+3. **One open digest, not a per-pass batch.** Confirmed pairs accumulate into
+   a single open digest until it reaches `digest_max_items` or is fully
+   resolved. This makes the cap a real bound on operator review load (§6.3's
+   digest-fatigue concern) rather than a per-pass bound that could open
+   unbounded digests.
+

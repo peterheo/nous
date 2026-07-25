@@ -122,6 +122,24 @@ def assign_validity(
     )
 
 
+def staleness_factor(validity_class: str, age_days: float, settings: LifecycleSettings) -> float:
+    """Multiplicative recency factor for retrieval fusion (§6.2).
+
+    Durable rows never decay; volatile and seasonal rows halve every
+    ``staleness_halflife_days``. The factor depends only on age and class —
+    trust never enters the arithmetic, so rows of equal age and class keep
+    their fused order and the trust hierarchy is preserved.
+    """
+    if validity_class not in {"volatile", "seasonal"} or age_days <= 0:
+        return 1.0
+    return 0.5 ** (age_days / settings.staleness_halflife_days)
+
+
+def age_days(created_at: str, now: datetime) -> float:
+    created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    return max(0.0, (now - created).total_seconds() / 86_400)
+
+
 def sweep(database: Database, *, trace_id: str, now: str | None = None) -> int:
     """Transition past-horizon rows ``active → stale``, one transaction each.
 
@@ -172,8 +190,10 @@ def expiry_report(database: Database, *, now: str | None = None) -> dict[str, ob
 
 __all__ = [
     "ValidityAssignment",
+    "age_days",
     "assign_validity",
     "expiry_report",
     "set_status",
+    "staleness_factor",
     "sweep",
 ]

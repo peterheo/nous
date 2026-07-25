@@ -12,6 +12,7 @@ from harness.store import db
 
 MIGRATIONS = db._MIGRATIONS
 LIFECYCLE_MIGRATION = MIGRATIONS / "0009_lifecycle.sql"
+LIFECYCLE_VERSION = 9
 
 
 @pytest.fixture
@@ -20,7 +21,9 @@ def pre_lifecycle_database(tmp_path, monkeypatch):
     staged = tmp_path / "migrations"
     staged.mkdir()
     for migration in sorted(MIGRATIONS.glob("*.sql")):
-        if migration.name != LIFECYCLE_MIGRATION.name:
+        # Everything from 0009 on is Phase 8 and builds on this migration
+        # (0010 alters a table 0009 creates), so the staged copy stops before it.
+        if int(migration.stem.partition("_")[0]) < LIFECYCLE_VERSION:
             shutil.copy(migration, staged / migration.name)
     database = db.Database(tmp_path / "harness.db")
     monkeypatch.setattr(db, "_MIGRATIONS", staged)

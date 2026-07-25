@@ -1,5 +1,32 @@
 # Progress
 
+## M32 — Ranking and digests (2026-07-24)
+
+Built Phase 8's ranking and contradiction-review layer, tests first (18 M32
+acceptance tests). Retrieval fusion gains a multiplicative recency factor —
+durable rows never decay, volatile and seasonal rows halve every
+`staleness_halflife_days` — computed from age and class alone, so a human row
+and an external row of equal age decay identically and the trust hierarchy
+survives the rescore (asserted by test); the relevance judge's payload gains
+`age_days` and `validity_class`. Both are strictly gated on
+`[lifecycle].enabled`, and with the switch off ranking and the judge payload
+are provably identical to the pre-Phase-8 surface. Contradiction detection is
+deterministic-first: candidate pairs are the parallel same-subject rows the
+supersession machinery already leaves behind, each gets exactly one binary
+schema-constrained confirmation call, and a failed or negative call records
+nothing. Detection rides the existing consolidation and ingestion containment
+passes — no new loop — and confirmed pairs batch into one open digest capped
+at `digest_max_items` with `contradiction_detected` /
+`contradiction_digest_opened` events carrying ids only. Resolution is
+operator-only and pull-only: `GET /lifecycle/digests` and the
+`digest-list` / `digest-resolve` CLI, with `superseded_a|superseded_b`
+closing the losing row through the existing supersession contract and
+`kept_both` recording the decision, one transaction each (crash-seam tested),
+never a deletion. Model-suggested resolutions have storage (migration 0010)
+but no producer and provably change nothing. Deviations are recorded in
+`DECISIONS.md` and
+`build_history/phase8/implementation/M32_IMPLEMENTATION.md`.
+
 ## M31 — Validity schema and transitions (2026-07-24)
 
 Built Phase 8's lifecycle foundation, tests first (38 M31 acceptance tests;

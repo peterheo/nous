@@ -26,6 +26,7 @@ from harness.memory import retrieval, secrets
 from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import decide
 from harness.store import artifacts as artifact_store
+from harness.store import contradictions as contradiction_store
 from harness.store import core, events, memories, sessions, summaries, tasks
 from harness.store import ingest as ingest_store
 from harness.store import mcp as mcp_store
@@ -153,6 +154,12 @@ class MemoryPatch(BaseModel):
 
 class LifecycleStatusRequest(BaseModel):
     status: Literal["active", "stale", "archived"]
+
+
+class DigestResolveRequest(BaseModel):
+    memory_id_a: str
+    memory_id_b: str
+    resolution: Literal["superseded_a", "superseded_b", "kept_both"]
 
 
 class MemoryResponse(BaseModel):
@@ -917,6 +924,65 @@ def create_app(
     async def lifecycle_report() -> dict[str, Any]:
         return memory_lifecycle.expiry_report(database)
 
+    def _digest_item_detail(item: contradiction_store.DigestItem) -> dict[str, Any]:
+        detail: dict[str, Any] = {
+            "memory_id_a": item.memory_id_a,
+            "memory_id_b": item.memory_id_b,
+            "detected_at": item.detected_at,
+            "resolution": item.resolution,
+            "suggested_resolution": item.suggested_resolution,
+        }
+        # The operator surface shows both contents — §9 requires the operator
+        # to see them when a human-stated fact is involved.
+        for side, memory_id in (("a", item.memory_id_a), ("b", item.memory_id_b)):
+            try:
+                memory = memories.get(database, memory_id)
+            except LookupError:
+                continue
+            detail[f"subject_key_{side}"] = memory.subject_key
+            detail[f"value_{side}"] = memory.value
+            detail[f"source_type_{side}"] = memory.source_type
+        return detail
+
+    @app.get("/lifecycle/digests")
+    async def list_contradiction_digests(status: str | None = None) -> list[dict[str, Any]]:
+        if status is not None and status not in {"open", "reviewed"}:
+            raise HTTPException(status_code=422, detail="unknown digest status")
+        return [
+            {
+                "digest_id": digest.digest_id,
+                "created_at": digest.created_at,
+                "status": digest.status,
+                "reviewed_at": digest.reviewed_at,
+                "items": [
+                    _digest_item_detail(item)
+                    for item in contradiction_store.list_items(database, digest.digest_id)
+                ],
+            }
+            for digest in contradiction_store.list_digests(database, status=status)
+        ]
+
+    @app.post("/lifecycle/digest/{digest_id}/resolve")
+    async def resolve_contradiction(
+        digest_id: str, request: DigestResolveRequest, http_request: Request
+    ) -> dict[str, Any]:
+        if "x-nous-tool-execution" in http_request.headers:
+            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
+        try:
+            item = contradiction_store.resolve(
+                database,
+                digest_id,
+                memory_id_a=request.memory_id_a,
+                memory_id_b=request.memory_id_b,
+                resolution=request.resolution,
+                trace_id=new_id("trace"),
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="digest item not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return _digest_item_detail(item)
+
     @app.post("/memory", response_model=MemoryResponse)
     async def create_memory(request: MemoryCreate) -> MemoryResponse:
         if request.type != "semantic":
@@ -1078,6 +1144,7 @@ def create_app(
                             if contains_sensitive_topic(*route.retrieval_queries)
                             else None
                         ),
+                        lifecycle=settings.lifecycle,
                     ),
                     timeout=2.0,
                 )

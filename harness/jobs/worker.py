@@ -248,6 +248,7 @@ class Worker:
                     token_budget=self.core_memory_budget,
                     large_diff_fraction=self.large_diff_fraction,
                     trace_id=trace_id,
+                    lifecycle=self.lifecycle_settings,
                 )
         except asyncio.CancelledError:
             jobs.release(self.database, job.job_id)

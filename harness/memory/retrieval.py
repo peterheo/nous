@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
-from harness.config import MemorySettings, estimate_tokens
+from harness.config import LifecycleSettings, MemorySettings, estimate_tokens
 from harness.llm.client import LLMProvider, Message
+from harness.memory.lifecycle import age_days, staleness_factor
 from harness.store import artifacts as artifact_store
 from harness.store import ingest as ingest_store
 from harness.store import memories
@@ -163,10 +164,14 @@ async def judge_relevance(
     queries: list[str],
     candidates: list[ScoredMemory],
     database: Database | None = None,
+    lifecycle: LifecycleSettings | None = None,
+    now: datetime | None = None,
 ) -> list[ScoredMemory]:
     """Use the resident model as a binary admission gate; preserve fused order."""
     if not candidates:
         return []
+    lifecycle_enabled = lifecycle is not None and lifecycle.enabled
+    instant = now or datetime.now(UTC)
     memory_ids = [item.memory.memory_id for item in candidates]
     payload = {
         "queries": queries,
@@ -177,6 +182,16 @@ async def judge_relevance(
                 "value": item.memory.value,
                 "trust_tier": trust_tier(item.memory),
                 "provenance": provenance_label(database, item.memory),
+                # §6.2: age and class ride the judge payload as structured
+                # fields only while the lifecycle is enabled.
+                **(
+                    {
+                        "age_days": int(age_days(item.memory.created_at, instant)),
+                        "validity_class": item.memory.validity_class,
+                    }
+                    if lifecycle_enabled
+                    else {}
+                ),
             }
             for item in candidates
         ],
@@ -342,6 +357,8 @@ async def search(
     token_budget: int,
     query_prefix: str = "",
     allowed_sensitivity: set[str] | None = None,
+    lifecycle: LifecycleSettings | None = None,
+    now: datetime | None = None,
 ) -> list[ScoredMemory]:
     """Run FTS and vector rankings for every query, then fuse and budget them."""
     rankings: list[list[memories.Memory]] = []
@@ -364,6 +381,28 @@ async def search(
             or match.distance <= settings.max_vector_distance
         )
     fused = fuse_rankings(rankings, rrf_k=settings.rrf_k)
+    if lifecycle is not None and lifecycle.enabled:
+        # §6.2 recency factor: pure arithmetic over the fused scores, active
+        # only while [lifecycle].enabled (a §9 stop line otherwise). Equal
+        # age and class means an identical factor, so human-over-external
+        # ordering survives the rescore.
+        instant = now or datetime.now(UTC)
+        fused = [
+            ScoredMemory(
+                item.memory,
+                item.score
+                * staleness_factor(
+                    item.memory.validity_class,
+                    age_days(item.memory.created_at, instant),
+                    lifecycle,
+                ),
+            )
+            for item in fused
+        ]
+        fused.sort(key=lambda item: item.memory.memory_id)
+        fused.sort(key=lambda item: item.memory.created_at, reverse=True)
+        fused.sort(key=lambda item: _SOURCE_TRUST[item.memory.source_type], reverse=True)
+        fused.sort(key=lambda item: item.score, reverse=True)
     if settings.max_vector_distance is not None:
         fused = [item for item in fused if item.memory.memory_id in admitted_by_distance]
     selected = select_injected(
@@ -373,5 +412,12 @@ async def search(
         allowed_sensitivity=allowed_sensitivity,
     )
     if settings.relevance_judge_enabled:
-        return await judge_relevance(llm, database=database, queries=queries, candidates=selected)
+        return await judge_relevance(
+            llm,
+            database=database,
+            queries=queries,
+            candidates=selected,
+            lifecycle=lifecycle,
+            now=now,
+        )
     return selected
