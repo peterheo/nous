@@ -27,6 +27,7 @@ _TRUST = {
     "user_statement": 4,
 }
 _EXTERNAL_SOURCE_TYPES = frozenset({"external_document", "external_feed", "external_calendar"})
+PARTITIONS = ("personal", "work")
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,17 +123,22 @@ def list_current(database: Database) -> list[Memory]:
     return [_from_row(row) for row in rows]
 
 
-def list_core_eligible(database: Database) -> list[Memory]:
-    """Return current non-external memories eligible for automatic consolidation."""
+def list_core_eligible(database: Database, *, partition: str = "personal") -> list[Memory]:
+    """Return current non-external memories eligible for automatic consolidation.
+
+    Core blocks are partitioned exactly like the memories they summarize
+    (BUILD_SPEC_PHASE8 §6.4), so eligibility is always scoped to one
+    partition. With every shipped row at the default the filter is inert.
+    """
     now = utc_now()
     with closing(database.connect()) as connection:
         rows = connection.execute(
             "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
             "AND (expires_at IS NULL OR expires_at > ?) AND ingest_item_id IS NULL "
-            "AND lifecycle_status = 'active' "
+            "AND lifecycle_status = 'active' AND partition = ? "
             "AND NOT EXISTS (SELECT 1 FROM memory_artifacts a WHERE a.memory_id = memories.memory_id) "
             "ORDER BY created_at, memory_id",
-            (now,),
+            (now, partition),
         ).fetchall()
     return [_from_row(row) for row in rows]
 
@@ -142,17 +148,26 @@ def search_current(
     query: str | None = None,
     *,
     lifecycle_status: str = "active",
+    partition: str | None = None,
 ) -> list[Memory]:
     """List current memories, optionally using a literal substring search.
 
-    ``lifecycle_status`` defaults to the active partition of the lifecycle;
-    the explicit operator surface may pass ``"stale"``, ``"archived"``, or
+    ``lifecycle_status`` defaults to the active stage of the lifecycle; the
+    explicit operator surface may pass ``"stale"``, ``"archived"``, or
     ``"all"`` to inspect swept or archived rows (BUILD_SPEC_PHASE8 §6.1).
+    ``partition`` defaults to every partition: this is the operator surface,
+    the one place §6.4 permits cross-partition visibility.
     """
     if lifecycle_status not in {"active", "stale", "archived", "all"}:
         raise ValueError(f"unknown lifecycle status filter: {lifecycle_status}")
+    if partition is not None and partition not in PARTITIONS:
+        raise ValueError(f"unknown partition filter: {partition}")
     lifecycle_clause = "" if lifecycle_status == "all" else "AND lifecycle_status = :lifecycle "
     parameters: dict[str, str] = {"now": utc_now(), "lifecycle": lifecycle_status}
+    partition_clause = ""
+    if partition is not None:
+        partition_clause = "AND partition = :partition "
+        parameters["partition"] = partition
     like_clause = ""
     if query:
         like_clause = "AND (value LIKE :pattern OR subject_key LIKE :pattern) "
@@ -161,7 +176,8 @@ def search_current(
         rows = connection.execute(
             "SELECT * FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "  # noqa: S608
             "AND (expires_at IS NULL OR expires_at > :now) "
-            f"{lifecycle_clause}{like_clause}ORDER BY created_at DESC, memory_id",
+            f"{lifecycle_clause}{partition_clause}{like_clause}"
+            "ORDER BY created_at DESC, memory_id",
             parameters,
         ).fetchall()
     return [_from_row(row) for row in rows]
@@ -336,6 +352,41 @@ def set_lifecycle_status(
     return _from_row(updated)
 
 
+def set_partition(database: Database, memory_id: str, partition: str, *, trace_id: str) -> Memory:
+    """Reassign one memory's partition with its audit event in one transaction.
+
+    A label change only: content, embeddings, ``valid_until``, lifecycle
+    status, and the tombstone flag are never touched. §6.4 makes this the
+    only correction path for a misassignment, and its callers are the
+    operator API and CLI alone.
+    """
+    if partition not in PARTITIONS:
+        raise ValueError(f"unknown partition: {partition}")
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT * FROM memories WHERE memory_id = ? AND tombstoned = 0", (memory_id,)
+        ).fetchone()
+        if row is None:
+            raise LookupError(memory_id)
+        connection.execute(
+            "UPDATE memories SET partition = ? WHERE memory_id = ?", (partition, memory_id)
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            event_type="memory_partition_set",
+            payload={
+                "memory_id": memory_id,
+                "partition": partition,
+                "previous_partition": row["partition"],
+            },
+        )
+        updated = connection.execute(
+            "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)
+        ).fetchone()
+    return _from_row(updated)
+
+
 def lifecycle_counts(database: Database, *, now: str, due_horizon: str) -> dict[str, object]:
     """Shape-only lifecycle counts for the operator expiry report."""
     counts: dict[str, dict[str, int]] = {}
@@ -406,14 +457,15 @@ def _insert(
     retention_policy: str = "default",
     validity_class: str = "durable",
     lifecycle_valid_until: str | None = None,
+    partition: str = "personal",
 ) -> Memory:
     connection.execute(
         "INSERT INTO memories "
         "(memory_id, type, subject_key, value, source_type, source_event_id, source_span, "
         "ingest_item_id, injection_allowed, confidence, valid_from, expires_at, supersedes, "
         "pinned_by_user, sensitivity, retention_policy, created_at, "
-        "validity_class, lifecycle_valid_until) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "validity_class, lifecycle_valid_until, partition) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             memory_id,
             memory_type,
@@ -434,6 +486,7 @@ def _insert(
             now,
             validity_class,
             lifecycle_valid_until,
+            partition,
         ),
     )
     row = connection.execute("SELECT * FROM memories WHERE memory_id = ?", (memory_id,)).fetchone()
@@ -462,6 +515,7 @@ def write_candidate(
     retention_policy: str = "default",
     validity_class: str = "durable",
     lifecycle_valid_until: str | None = None,
+    partition: str = "personal",
     after_write: MemoryWriteHook | None = None,
 ) -> WriteResult:
     """Write, supersede, conflict, or suppress one candidate in one transaction."""
@@ -568,6 +622,7 @@ def write_candidate(
             retention_policy=retention_policy,
             validity_class=validity_class,
             lifecycle_valid_until=lifecycle_valid_until,
+            partition=partition,
         )
         if after_write is not None:
             after_write(connection, memory)
@@ -798,6 +853,8 @@ def promote_external_as_user_in_transaction(
         pinned_by_user=False,
         sensitivity=external.sensitivity,
         now=now,
+        # Promotion changes trust, never partition membership.
+        partition=external.partition,
     )
     events.append(
         connection,
@@ -866,6 +923,7 @@ def tombstone_in_transaction(
         deleted_value=row["value"],
         subject_key=subject_key,
         trace_id=trace_id,
+        partition=row["partition"],
     )
     events.append(
         connection,
@@ -941,6 +999,7 @@ def delete(
             deleted_value=row["value"],
             subject_key=subject_key,
             trace_id=trace_id,
+            partition=row["partition"],
         )
         events.append(
             connection,

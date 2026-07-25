@@ -108,3 +108,16 @@ calendar_enabled = true
 calendar_retention_days = 30
 calendar_tool_prefixes = ["mcp.gcal."]
 answer_distillation_enabled = false
+
+[lifecycle]
+# Phase 8 lands dormant. Every numeric below is a PROVISIONAL PLACEHOLDER
+# adopted by the 2026-07-24 entry-gate waiver: before `enabled` may ever be
+# set true, the waived evidence must be re-measured and every threshold
+# confirmed or replaced, recorded in DECISIONS.md.
+enabled = false
+default_validity_class = "durable"
+volatile_horizon_days = 30
+seasonal_horizon_days = 180
+staleness_halflife_days = 90
+digest_max_items = 20
+partition_default = "personal"

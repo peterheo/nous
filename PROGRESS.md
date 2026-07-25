@@ -1,5 +1,32 @@
 # Progress
 
+## M33 — Partitions, scenarios, posture (2026-07-24)
+
+Closed Phase 8, tests first (38 M33 acceptance tests; full suite 566 passed
+with lint and format clean). Migration 0011 gives sessions and core-memory
+blocks a `partition` column at the dormant default, joining the memory column
+0009 already shipped. Assignment is deterministic-first: an operator-declared
+session context wins outright, the model's one added enum field fills the
+residue, and absence, an unknown value, or the disabled switch resolves to
+`partition_default`. Isolation holds across all three surfaces the milestone
+names — retrieval and `select_injected` filter to the active partition, `/chat`
+and the agent paths scope both the core block and retrieval to the session's
+partition, and core memory is consolidated and served per partition (versions
+stay globally monotonic; the deletion contract's scrub touches only the
+deleted row's own block). The adversarial suite drives message content,
+retrieved memory content, model output, and a tool-execution context at the
+partition switch and none of them moves it; the operator API/CLI does, with
+`memory_partition_set` and `session_partition_set` audit events and 403 for a
+tool context. `PHASE8_GATES.md` now generates from offline scenarios plus a
+store scan: expiry counts, partition counts, digest review latency, and two
+hard zeros — cross-partition leaks and automatic deletions for a lifecycle
+reason — with a test proving the failing direction. The full `RISKS.md` review
+is recorded in `build_history/phase8/verification/M33_VERIFICATION.md`;
+deviations (the extra session event, supersession still matching on subject
+alone, unconditional filters, external rows at the default partition) are in
+`DECISIONS.md` and the M33 implementation record. The feature remains dormant:
+`[lifecycle].enabled = false`, every threshold provisional.
+
 ## M32 — Ranking and digests (2026-07-24)
 
 Built Phase 8's ranking and contradiction-review layer, tests first (18 M32

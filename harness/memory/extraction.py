@@ -10,7 +10,7 @@ from typing import Any
 from harness.config import LifecycleSettings
 from harness.llm.client import LLMProvider, Message
 from harness.memory import secrets
-from harness.memory.lifecycle import assign_validity
+from harness.memory.lifecycle import assign_partition, assign_validity
 from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import is_transient_smalltalk
 from harness.store import events, memories, sessions, tasks
@@ -109,15 +109,28 @@ VALIDITY_GUIDANCE = """- validity_class states how long the fact stays true on i
   naturally over within months, "durable" for everything else. When unsure,
   use "durable"."""
 
+# Phase 8 §6.4: the second (and last) enum field the lifecycle adds to this
+# call, on the same schema. It labels the memory itself; it can never move the
+# session's partition context, which only the operator surface sets (§9).
+PARTITION_FIELD_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "enum": ["personal", "work"],
+}
+
+PARTITION_GUIDANCE = """- partition states which side of the user's life the fact belongs to: "work"
+  for employment, colleagues, clients, and work projects, "personal" for
+  everything else. When unsure, use "personal"."""
+
 
 def extraction_schema(*, lifecycle_enabled: bool = False) -> dict[str, Any]:
-    """The extraction schema, unchanged unless the lifecycle adds its one field."""
+    """The extraction schema, unchanged unless the lifecycle adds its two fields."""
     if not lifecycle_enabled:
         return EXTRACTION_SCHEMA
     schema = copy.deepcopy(EXTRACTION_SCHEMA)
     item = schema["properties"]["memories"]["items"]
     item["properties"]["validity_class"] = copy.deepcopy(VALIDITY_FIELD_SCHEMA)
-    item["required"] = [*item["required"], "validity_class"]
+    item["properties"]["partition"] = copy.deepcopy(PARTITION_FIELD_SCHEMA)
+    item["required"] = [*item["required"], "validity_class", "partition"]
     return schema
 
 
@@ -289,7 +302,7 @@ def build_extraction_messages(
     )
     guidance = EXTRACTION_GUIDANCE
     if lifecycle_enabled:
-        guidance = f"{guidance}\n{VALIDITY_GUIDANCE}"
+        guidance = f"{guidance}\n{VALIDITY_GUIDANCE}\n{PARTITION_GUIDANCE}"
     return [
         {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{guidance}"},
         {
@@ -389,6 +402,7 @@ async def extract_user_interaction(
             continue
         validity_class = "durable"
         lifecycle_valid_until = None
+        partition = "personal"
         if lifecycle_enabled and lifecycle is not None:
             model_class = raw.get("validity_class") if isinstance(raw, dict) else None
             assignment = assign_validity(
@@ -398,6 +412,12 @@ async def extract_user_interaction(
             )
             validity_class = assignment.validity_class
             lifecycle_valid_until = assignment.lifecycle_valid_until
+            model_partition = raw.get("partition") if isinstance(raw, dict) else None
+            partition = assign_partition(
+                model_partition if isinstance(model_partition, str) else None,
+                session_partition=sessions.partition_of(database, session_id),
+                settings=lifecycle,
+            )
         result = memories.write_candidate(
             database,
             subject_key=candidate["subject_key"],
@@ -414,6 +434,7 @@ async def extract_user_interaction(
             sensitivity=_candidate_sensitivity(candidate),
             validity_class=validity_class,
             lifecycle_valid_until=lifecycle_valid_until,
+            partition=partition,
         )
         if result.status == "written":
             counts["written"] += 1

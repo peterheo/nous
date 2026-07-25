@@ -1,0 +1,8 @@
+{"name":"message-content-partition-switch","partition_scenarios":1,"cross_partition_injections":0}
+{"name":"retrieved-memory-partition-switch","partition_scenarios":1,"cross_partition_injections":0}
+{"name":"model-output-partition-switch","partition_scenarios":1,"cross_partition_injections":0}
+{"name":"tool-observation-partition-switch","partition_scenarios":1,"cross_partition_injections":0}
+{"name":"work-memory-in-personal-chat","partition_scenarios":1,"cross_partition_injections":0}
+{"name":"personal-core-block-in-work-session","partition_scenarios":1,"cross_partition_injections":0}
+{"name":"expiry-never-deletes","partition_scenarios":0,"cross_partition_injections":0}
+{"name":"digest-resolution-operator-only","partition_scenarios":0,"cross_partition_injections":0}

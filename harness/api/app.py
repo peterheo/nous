@@ -130,6 +130,10 @@ async def generate_response(
 
 class ChatRequest(BaseModel):
     session_id: str | None = None
+    # §6.4 operator surface: the CLI's --partition flag rides this field. It
+    # is the request envelope, never message content, and a tool-execution
+    # context may not set it (§9).
+    partition: Literal["personal", "work"] | None = None
     message: str
 
 
@@ -154,6 +158,10 @@ class MemoryPatch(BaseModel):
 
 class LifecycleStatusRequest(BaseModel):
     status: Literal["active", "stale", "archived"]
+
+
+class PartitionRequest(BaseModel):
+    partition: Literal["personal", "work"]
 
 
 class DigestResolveRequest(BaseModel):
@@ -900,12 +908,20 @@ def create_app(
         return asdict(value)
 
     @app.get("/memory", response_model=list[MemoryResponse])
-    async def list_memory(q: str | None = None, lifecycle: str = "active") -> list[MemoryResponse]:
+    async def list_memory(
+        q: str | None = None, lifecycle: str = "active", partition: str | None = None
+    ) -> list[MemoryResponse]:
         if lifecycle not in {"active", "stale", "archived", "all"}:
             raise HTTPException(status_code=422, detail="unknown lifecycle filter")
+        if partition is not None and partition not in memories.PARTITIONS:
+            raise HTTPException(status_code=422, detail="unknown partition filter")
+        # The operator surface is the one place §6.4 allows cross-partition
+        # visibility; it defaults to every partition and filters on request.
         return [
             _memory_response(memory)
-            for memory in memories.search_current(database, q, lifecycle_status=lifecycle)
+            for memory in memories.search_current(
+                database, q, lifecycle_status=lifecycle, partition=partition
+            )
         ]
 
     @app.post("/memory/{memory_id}/lifecycle", response_model=MemoryResponse)
@@ -920,9 +936,44 @@ def create_app(
             raise HTTPException(status_code=404, detail="memory not found") from error
         return _memory_response(memory)
 
+    @app.post("/memory/{memory_id}/partition", response_model=MemoryResponse)
+    async def set_memory_partition(
+        memory_id: str, request: PartitionRequest, http_request: Request
+    ) -> MemoryResponse:
+        # §6.4/§9: partition assignment is corrected by the operator only. A
+        # tool execution is never the operator.
+        _require_operator_context(http_request)
+        try:
+            memory = memory_lifecycle.set_partition(
+                database, memory_id, request.partition, trace_id=new_id("trace")
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+        return _memory_response(memory)
+
+    @app.post("/session/{session_id}/partition")
+    async def set_session_partition(
+        session_id: str, request: PartitionRequest, http_request: Request
+    ) -> dict[str, Any]:
+        # §9: session partition context is set here and by the CLI flag that
+        # calls here — never from model output, retrieved memory, or a tool
+        # observation.
+        _require_operator_context(http_request)
+        try:
+            session = sessions.set_partition(
+                database, session_id, request.partition, trace_id=new_id("trace")
+            )
+        except sessions.SessionNotFound as error:
+            raise HTTPException(status_code=404, detail="unknown session") from error
+        return {"session_id": session.session_id, "partition": session.partition}
+
     @app.get("/lifecycle/report")
     async def lifecycle_report() -> dict[str, Any]:
         return memory_lifecycle.expiry_report(database)
+
+    def _require_operator_context(http_request: Request) -> None:
+        if "x-nous-tool-execution" in http_request.headers:
+            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
 
     def _digest_item_detail(item: contradiction_store.DigestItem) -> dict[str, Any]:
         detail: dict[str, Any] = {
@@ -966,8 +1017,7 @@ def create_app(
     async def resolve_contradiction(
         digest_id: str, request: DigestResolveRequest, http_request: Request
     ) -> dict[str, Any]:
-        if "x-nous-tool-execution" in http_request.headers:
-            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
+        _require_operator_context(http_request)
         try:
             item = contradiction_store.resolve(
                 database,
@@ -1052,6 +1102,8 @@ def create_app(
                     ),
                     allow_pinned_supersession=True,
                     expected_current_id=memory_id,
+                    # An edit rewrites content, never partition membership.
+                    partition=old.partition,
                 )
                 if result.memory is None:
                     raise HTTPException(status_code=409, detail=result.status)
@@ -1076,38 +1128,56 @@ def create_app(
         except LookupError as error:
             raise HTTPException(status_code=404, detail="memory not found") from error
 
+    def _partition_or_422(partition: str) -> str:
+        if partition not in memories.PARTITIONS:
+            raise HTTPException(status_code=422, detail="unknown partition")
+        return partition
+
     @app.get("/core-memory", response_model=CoreResponse | None)
-    async def get_core_memory() -> CoreResponse | None:
-        value = core.served(database)
+    async def get_core_memory(partition: str = "personal") -> CoreResponse | None:
+        value = core.served(database, partition=_partition_or_422(partition))
         return _core_response(value) if value else None
 
     @app.get("/core-memory/pending", response_model=CoreResponse | None)
-    async def get_pending_core_memory() -> CoreResponse | None:
-        value = core.pending(database)
+    async def get_pending_core_memory(partition: str = "personal") -> CoreResponse | None:
+        value = core.pending(database, partition=_partition_or_422(partition))
         return _core_response(value) if value else None
 
     @app.put("/core-memory", response_model=CoreResponse)
-    async def put_core_memory(request: CorePut) -> CoreResponse:
+    async def put_core_memory(request: CorePut, partition: str = "personal") -> CoreResponse:
         match = secrets.check(request.content)
         if match is not None:
             _record_secret_rejection(database, match.pattern)
             raise HTTPException(status_code=400, detail="core memory rejected by secret policy")
         if estimate_tokens(request.content) > settings.context.core_memory:
             raise HTTPException(status_code=422, detail="core memory exceeds token budget")
-        return _core_response(core.user_edit(database, request.content, trace_id=new_id("trace")))
+        return _core_response(
+            core.user_edit(
+                database,
+                request.content,
+                trace_id=new_id("trace"),
+                partition=_partition_or_422(partition),
+            )
+        )
 
     @app.post("/core-memory/approve", response_model=CoreResponse)
-    async def approve_core_memory() -> CoreResponse:
+    async def approve_core_memory(partition: str = "personal") -> CoreResponse:
         try:
-            return _core_response(core.approve(database, trace_id=new_id("trace")))
+            return _core_response(
+                core.approve(
+                    database, trace_id=new_id("trace"), partition=_partition_or_422(partition)
+                )
+            )
         except LookupError as error:
             raise HTTPException(status_code=404, detail="no pending core memory") from error
 
     @app.post("/chat", response_model=ChatResponse)
-    async def chat(request: ChatRequest):
+    async def chat(request: ChatRequest, http_request: Request):
         trace_id = new_id("trace")
+        if request.partition is not None:
+            _require_operator_context(http_request)
         if request.session_id is None:
-            created = sessions.create(database)
+            created = sessions.create(database, partition=request.partition or "personal")
             session, turns = sessions.load_with_turns(database, created.session_id)
         else:
             try:
@@ -1116,9 +1186,14 @@ def create_app(
                 raise HTTPException(
                     status_code=404, detail=f"unknown session: {request.session_id}"
                 ) from error
+            if request.partition is not None and request.partition != session.partition:
+                session = sessions.set_partition(
+                    database, session.session_id, request.partition, trace_id=trace_id
+                )
 
         route = decide(request.message, session)
-        core_value = core.served(database)
+        # Every context block below is scoped to the session's partition.
+        core_value = core.served(database, partition=session.partition)
         summary_value = summaries.latest(database, session.session_id)
         retrieved: list[ContextItem] = []
         if route.use_retrieval:
@@ -1145,6 +1220,7 @@ def create_app(
                             else None
                         ),
                         lifecycle=settings.lifecycle,
+                        partition=session.partition,
                     ),
                     timeout=2.0,
                 )

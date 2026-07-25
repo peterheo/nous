@@ -21,7 +21,7 @@ from harness.config import ContextSettings, IngestSettings, MemorySettings
 from harness.context.assemble import ContextItem
 from harness.ids import new_id
 from harness.llm.client import LLMProvider, StructuredOutputError
-from harness.store import core, events, tasks
+from harness.store import core, events, sessions, tasks
 from harness.store.db import Database
 from harness.temporal import relative_calendar_year_error
 from harness.tools.gateway import ToolGateway, ToolResult
@@ -765,7 +765,7 @@ async def run_iteration(
     spent = dict(task.spent)
     spent["steps"] = int(spent.get("steps", 0)) + 1
     task = tasks.update_runtime(database, task_id, trace_id=trace_id, spent=spent)
-    core_value = core.served(database)
+    core_value = core.served(database, partition=sessions.partition_of(database, task.session_id))
     all_steps_complete = bool(steps) and all(
         value.status in {"completed", "skipped"} for value in steps
     )

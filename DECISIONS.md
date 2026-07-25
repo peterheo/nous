@@ -1678,3 +1678,31 @@ Three narrow deviations, none touching a stop line:
    digest-fatigue concern) rather than a per-pass bound that could open
    unbounded digests.
 
+## M33 deviations — partitions, scenarios, posture (2026-07-24)
+
+Four narrow deviations, none touching a stop line:
+
+1. **One event type beyond §5's list.** `session_partition_set` audits a
+   session's partition-context change distinctly from `memory_partition_set`,
+   which audits a memory's reassignment. Both payloads carry ids and labels
+   only.
+2. **Partition is not part of supersession matching.** The supersession
+   contract is inviolable and matches on `subject_key` alone, so a
+   same-subject write from another partition still closes the earlier row.
+   Rather than amend a contract this phase has no mandate to touch, the
+   Phase 8 gate counts cross-partition supersessions as a leak metric that
+   fails the gate, and the residual is recorded on the partition-misassignment
+   RISKS row.
+3. **Partition filters are unconditional, not switch-gated.** Following M31
+   deviation 3: a row or session leaves the default partition only through an
+   explicit operator action or the enabled-gated control call, so the filters
+   are provably inert while dormant (golden tests), and an operator's
+   partition decision keeps holding if the switch is later turned off. What
+   §4 gates on the switch — the M32 recency factor, digest detection, and
+   per-partition consolidation — remains strictly gated.
+4. **External memories take the default partition.** Phase 7 ingestion
+   sources carry no partition of their own in v1, so external rows land at
+   `partition_default`; promoting an external memory to a human fact
+   preserves its partition rather than resetting it. Giving sources their own
+   partition would be a Phase 7 surface change, which this phase does not
+   have a mandate to make.

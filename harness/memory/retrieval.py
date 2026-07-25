@@ -303,6 +303,7 @@ def select_injected(
     token_budget: int,
     max_injected: int,
     allowed_sensitivity: set[str] | None = None,
+    partition: str = "personal",
 ) -> list[ScoredMemory]:
     """Apply hard filters, per-subject deduplication, and output budgets."""
     if token_budget <= 0 or max_injected <= 0:
@@ -321,6 +322,11 @@ def select_injected(
             # moves a row off 'active', so this filter is inert while
             # [lifecycle].enabled is false (Phase 8 §6.1 exclusion).
             or memory.lifecycle_status != "active"
+            # §6.4: retrieval and context assembly see one partition. Rows
+            # leave the default partition only by an explicit operator action
+            # or the enabled-gated control call, so this is inert while every
+            # shipped row is 'personal'.
+            or memory.partition != partition
             or not memory.injection_allowed
             or memory.sensitivity not in sensitivity
             or memory.subject_key in subjects
@@ -359,6 +365,7 @@ async def search(
     allowed_sensitivity: set[str] | None = None,
     lifecycle: LifecycleSettings | None = None,
     now: datetime | None = None,
+    partition: str = "personal",
 ) -> list[ScoredMemory]:
     """Run FTS and vector rankings for every query, then fuse and budget them."""
     rankings: list[list[memories.Memory]] = []
@@ -407,6 +414,7 @@ async def search(
         fused = [item for item in fused if item.memory.memory_id in admitted_by_distance]
     selected = select_injected(
         fused,
+        partition=partition,
         token_budget=token_budget,
         max_injected=settings.max_injected,
         allowed_sensitivity=allowed_sensitivity,

@@ -38,6 +38,7 @@ class Session:
     created_at: str
     last_active_at: str
     version: int
+    partition: str = "personal"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +73,7 @@ def _session_from_row(row: sqlite3.Row) -> Session:
         created_at=row["created_at"],
         last_active_at=row["last_active_at"],
         version=row["version"],
+        partition=row["partition"],
     )
 
 
@@ -79,16 +81,63 @@ def _turn_from_row(row: sqlite3.Row) -> Turn:
     return Turn(**dict(row))
 
 
-def create(database: Database, *, active_goal: str | None = None) -> Session:
+PARTITIONS = ("personal", "work")
+
+
+def create(
+    database: Database, *, active_goal: str | None = None, partition: str = "personal"
+) -> Session:
+    if partition not in PARTITIONS:
+        raise ValueError(f"unknown partition: {partition}")
     session_id = new_id("sess")
     now = utc_now()
     with transaction(database) as connection:
         connection.execute(
             "INSERT INTO sessions "
-            "(session_id, active_goal, created_at, last_active_at) VALUES (?, ?, ?, ?)",
-            (session_id, active_goal, now, now),
+            "(session_id, active_goal, created_at, last_active_at, partition) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (session_id, active_goal, now, now, partition),
         )
     return get(database, session_id)
+
+
+def set_partition(database: Database, session_id: str, partition: str, *, trace_id: str) -> Session:
+    """Set one session's partition context (BUILD_SPEC_PHASE8 §6.4).
+
+    The only writer of session partition context. Its callers are the operator
+    API and CLI alone — never model output, retrieved memory, or a tool
+    observation (§9).
+    """
+    if partition not in PARTITIONS:
+        raise ValueError(f"unknown partition: {partition}")
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT partition FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None:
+            raise SessionNotFound(session_id)
+        connection.execute(
+            "UPDATE sessions SET partition = ? WHERE session_id = ?", (partition, session_id)
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="session_partition_set",
+            payload={"partition": partition, "previous_partition": row["partition"]},
+        )
+    return get(database, session_id)
+
+
+def partition_of(database: Database, session_id: str | None) -> str:
+    """The active partition context for a session, or the conservative default."""
+    if session_id is None:
+        return "personal"
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT partition FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+    return row["partition"] if row is not None else "personal"
 
 
 def get(database: Database, session_id: str) -> Session:

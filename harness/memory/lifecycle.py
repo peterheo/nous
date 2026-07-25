@@ -20,6 +20,7 @@ from harness.store import memories
 from harness.store.db import Database
 
 _CLASSES = ("durable", "seasonal", "volatile")
+_PARTITIONS = ("personal", "work")
 _MONTHS = {name.lower(): number for number, name in enumerate(calendar.month_name) if number}
 
 # "until 2026-08-15", "through 2026-09"
@@ -122,6 +123,35 @@ def assign_validity(
     )
 
 
+def assign_partition(
+    model_partition: str | None,
+    *,
+    session_partition: str,
+    settings: LifecycleSettings,
+) -> str:
+    """Assign one memory's partition (BUILD_SPEC_PHASE8 §6.4, §0.3 call 2).
+
+    Deterministic first: the operator-declared session context wins outright,
+    because a partition context is only ever set by the operator surface and
+    the model may not overrule it. Only a session at the configured default
+    leaves room for the model's one enum field, and an absent or unknown
+    value resolves to that default — a wrongly-default memory is visible and
+    correctable, a wrongly-partitioned one is invisible where it belongs.
+    """
+    if not settings.enabled:
+        return settings.partition_default
+    if session_partition in _PARTITIONS and session_partition != settings.partition_default:
+        return session_partition
+    if model_partition in _PARTITIONS:
+        return model_partition
+    return settings.partition_default
+
+
+def set_partition(database: Database, memory_id: str, partition: str, *, trace_id: str):
+    """Operator-only partition reassignment for a misassigned memory."""
+    return memories.set_partition(database, memory_id, partition, trace_id=trace_id)
+
+
 def staleness_factor(validity_class: str, age_days: float, settings: LifecycleSettings) -> float:
     """Multiplicative recency factor for retrieval fusion (§6.2).
 
@@ -191,8 +221,10 @@ def expiry_report(database: Database, *, now: str | None = None) -> dict[str, ob
 __all__ = [
     "ValidityAssignment",
     "age_days",
+    "assign_partition",
     "assign_validity",
     "expiry_report",
+    "set_partition",
     "set_status",
     "staleness_factor",
     "sweep",

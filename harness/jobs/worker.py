@@ -242,14 +242,24 @@ class Worker:
                     trace_id=trace_id,
                 )
             else:
-                await consolidate.run(
-                    self.database,
-                    self.llm,
-                    token_budget=self.core_memory_budget,
-                    large_diff_fraction=self.large_diff_fraction,
-                    trace_id=trace_id,
-                    lifecycle=self.lifecycle_settings,
+                # Core blocks are partitioned like the memories they summarize
+                # (Phase 8 §6.4). With the lifecycle disabled only the default
+                # partition exists, so this is one rebuild exactly as before.
+                partitions = (
+                    memories.PARTITIONS
+                    if self.lifecycle_settings is not None and self.lifecycle_settings.enabled
+                    else ("personal",)
                 )
+                for partition in partitions:
+                    await consolidate.run(
+                        self.database,
+                        self.llm,
+                        token_budget=self.core_memory_budget,
+                        large_diff_fraction=self.large_diff_fraction,
+                        trace_id=trace_id,
+                        lifecycle=self.lifecycle_settings,
+                        partition=partition,
+                    )
         except asyncio.CancelledError:
             jobs.release(self.database, job.job_id)
             raise

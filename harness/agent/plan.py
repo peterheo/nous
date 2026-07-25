@@ -17,7 +17,7 @@ from harness.agent.schema import (
 from harness.config import ContextSettings, estimate_tokens
 from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider, StructuredOutputError
-from harness.store import core, tasks
+from harness.store import core, sessions, tasks
 from harness.store.db import Database
 from harness.tools.registry import ToolRegistry
 
@@ -260,7 +260,9 @@ async def produce(
     capability_catalog = registry.capability_catalog(allowed_tools=set(allowed_tools))
     for attempt in range(2):
         task = tasks.get(database, task_id)
-        core_value = core.served(database)
+        core_value = core.served(
+            database, partition=sessions.partition_of(database, task.session_id)
+        )
         messages = assemble_agent_context(
             settings=context_settings,
             task=task,

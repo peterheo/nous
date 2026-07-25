@@ -18,7 +18,9 @@ was ratified, built, and posture-verified (M26–M29, 2026-07-19);
 `BUILD_SPEC_PHASE7.md` governs it with zero stop-line amendments and
 `PHASE7_GATES.md` records its green posture. Phase 8 (memory lifecycle) was
 ratified 2026-07-24 by operator waiver of its unmet entry-gate evidence
-(DECISIONS.md entry of that date); `BUILD_SPEC_PHASE8.md` governs it with zero
+(DECISIONS.md entry of that date), then built and posture-verified
+(M30–M33, 2026-07-24, `docs/gates/PHASE8_GATES.md`);
+`BUILD_SPEC_PHASE8.md` governs it with zero
 stop-line amendments, every numeric threshold is a provisional placeholder,
 the feature lands dormant (`[lifecycle].enabled = false`), and the waived
 evidence must be re-measured before that switch may ever flip true. `DESIGN_PHASE7_INGESTION.md`
@@ -93,6 +95,7 @@ still in the project root pending commit of in-flight edits, then move into
   the renewed durable-ingestion risks stay accepted. The feature remains
   dormant: `[ingest].enabled = false`, with zero shipped source rows.
 - Phase 8 proceeds M30→M33 strictly in order per `BUILD_SPEC_PHASE8.md`.
+  M30–M33 are complete and `PHASE8_GATES.md` records its green posture.
   Entry was by operator waiver (2026-07-24), so all Phase 8 thresholds are
   provisional placeholders and the feature lands dormant
   (`[lifecycle].enabled = false`); re-measuring the waived evidence and
@@ -136,8 +139,11 @@ still in the project root pending commit of in-flight edits, then move into
 - Live smoke (optional, needs servers): `pytest -q -m live`
 - Lint: `ruff check .` and `ruff format .`
 - Run: `uvicorn harness.api.app:app --port 8321`
-- Chat REPL: `python -m harness.cli.chat`
+- Chat REPL: `python -m harness.cli.chat` (`--partition personal|work` sets the
+  session's Phase 8 partition context; operator surface only)
 - Memory CLI: `python -m harness.cli.memory --help`
+- Lifecycle CLI: `python -m harness.cli.lifecycle --help` (expiry report,
+  stale queries and reversal, contradiction digests, partition reassignment)
 
 ## Versioning
 A **version update** is a bump to `version` in `pyproject.toml`, committed and

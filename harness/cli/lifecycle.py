@@ -1,4 +1,4 @@
-"""Operator-only CLI for memory lifecycle: expiry report, stale queries, reversal."""
+"""Operator-only CLI for memory lifecycle: expiry, digests, and partitions."""
 
 from __future__ import annotations
 
@@ -23,6 +23,12 @@ def _parser() -> argparse.ArgumentParser:
     set_status = commands.add_parser("set-status")
     set_status.add_argument("memory_id")
     set_status.add_argument("status", choices=("active", "stale", "archived"))
+    set_partition = commands.add_parser("set-partition")
+    set_partition.add_argument("memory_id")
+    set_partition.add_argument("partition", choices=("personal", "work"))
+    session_partition = commands.add_parser("session-partition")
+    session_partition.add_argument("session_id")
+    session_partition.add_argument("partition", choices=("personal", "work"))
     digest_list = commands.add_parser("digest-list")
     digest_list.add_argument("--status", choices=("open", "reviewed"))
     digest_resolve = commands.add_parser("digest-resolve")
@@ -46,6 +52,14 @@ def execute(argv: list[str], *, client: Any) -> Any:
         if args.query:
             params["q"] = args.query
         response = client.get("/memory", params=params)
+    elif args.command == "set-partition":
+        response = client.post(
+            f"/memory/{args.memory_id}/partition", json={"partition": args.partition}
+        )
+    elif args.command == "session-partition":
+        response = client.post(
+            f"/session/{args.session_id}/partition", json={"partition": args.partition}
+        )
     elif args.command == "digest-list":
         response = client.get(
             "/lifecycle/digests", params={"status": args.status} if args.status else None
