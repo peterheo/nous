@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -92,6 +93,45 @@ def list_all(database: Database) -> list[Job]:
     return [_from_row(row) for row in rows]
 
 
+def list_by_status(database: Database, status: str, *, limit: int = 50) -> list[Job]:
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM jobs WHERE status = ? ORDER BY updated_at DESC, job_id LIMIT ?",
+            (status, limit),
+        ).fetchall()
+    return [_from_row(row) for row in rows]
+
+
+def get(database: Database, job_id: str) -> Job | None:
+    with closing(database.connect()) as connection:
+        row = connection.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    return None if row is None else _from_row(row)
+
+
+def status_counts(database: Database) -> dict[str, int]:
+    """Queue depth by status, for /health and the jobs CLI."""
+    with closing(database.connect()) as connection:
+        rows = connection.execute("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status")
+        counted = {row["status"]: row["count"] for row in rows}
+    return {status: counted.get(status, 0) for status in ("queued", "running", "done", "dead")}
+
+
+def requeue(database: Database, job_id: str) -> Job:
+    """Operator act: put a dead job back on the queue with a fresh attempt count."""
+    with transaction(database) as connection:
+        row = connection.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise LookupError(job_id)
+        if row["status"] not in {"dead", "done"}:
+            raise ValueError(f"job is {row['status']}, not dead")
+        connection.execute(
+            "UPDATE jobs SET status = 'queued', attempts = 0, updated_at = ? WHERE job_id = ?",
+            (utc_now(), job_id),
+        )
+        requeued = connection.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    return _from_row(requeued)
+
+
 def schedule_maintenance(
     database: Database,
     *,
@@ -130,29 +170,33 @@ def schedule_maintenance(
             elif row["kind"] == "consolidate":
                 consolidate_active = True
 
-        session_rows = connection.execute("SELECT session_id FROM sessions").fetchall()
-        for session_row in session_rows:
-            session_id = session_row["session_id"]
+        # One grouped query instead of two per session: only sessions carrying
+        # turns past their last summary can be due, and the sum is computed
+        # inside the same scan. The old N+1 loop ran over every session ever
+        # created, on every idle poll tick, holding a write lock.
+        due_rows = connection.execute(
+            "SELECT turns.session_id AS session_id FROM turns "
+            "LEFT JOIN (SELECT session_id, MAX(covers_seq_end) AS covered "
+            "           FROM summaries GROUP BY session_id) AS s "
+            "  ON s.session_id = turns.session_id "
+            "WHERE turns.seq > COALESCE(s.covered, 0) "
+            "GROUP BY turns.session_id "
+            "HAVING SUM(turns.token_estimate) > ? "
+            "ORDER BY turns.session_id",
+            (recent_turn_budget,),
+        ).fetchall()
+        for due_row in due_rows:
+            session_id = due_row["session_id"]
             if session_id in active_summary_sessions:
                 continue
-            covered = connection.execute(
-                "SELECT COALESCE(MAX(covers_seq_end), 0) FROM summaries WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()[0]
-            unsummarized = connection.execute(
-                "SELECT COALESCE(SUM(token_estimate), 0) FROM turns "
-                "WHERE session_id = ? AND seq > ?",
-                (session_id, covered),
-            ).fetchone()[0]
-            if unsummarized > recent_turn_budget:
-                enqueue_in_transaction(
-                    connection,
-                    kind="summarize",
-                    payload={"session_id": session_id},
-                )
-                scheduled += 1
+            enqueue_in_transaction(
+                connection,
+                kind="summarize",
+                payload={"session_id": session_id},
+            )
+            scheduled += 1
 
-        session_count = len(session_rows)
+        session_count = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
         prior_rows = connection.execute(
             "SELECT payload FROM jobs WHERE kind = 'consolidate' ORDER BY created_at DESC, "
             "job_id DESC LIMIT 1"
@@ -246,9 +290,18 @@ def fail(
     max_attempts: int,
     trace_id: str,
     session_id: str | None,
+    error: Mapping[str, str] | None = None,
 ) -> None:
+    """Record a failed attempt; ``error`` carries already-redacted detail.
+
+    Callers build ``error`` with ``diagnostics.describe_error`` so the recorded
+    message is bounded and secret-free before it reaches the event payload.
+    """
     status = "dead" if job.attempts >= max_attempts else "queued"
     now = utc_now()
+    payload: dict[str, Any] = {"job_id": job.job_id, "kind": job.kind}
+    if error:
+        payload.update(error)
     with transaction(database) as connection:
         connection.execute(
             "UPDATE jobs SET status = ?, updated_at = ? WHERE job_id = ?",
@@ -259,5 +312,5 @@ def fail(
             trace_id=trace_id,
             session_id=session_id,
             event_type="job_dead" if status == "dead" else "job_failed",
-            payload={"job_id": job.job_id, "kind": job.kind},
+            payload=payload,
         )

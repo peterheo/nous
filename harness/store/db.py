@@ -21,10 +21,13 @@ class Database:
     path: Path
 
     def __init__(self, path: str | Path) -> None:
-        object.__setattr__(self, "path", Path(path))
+        resolved = Path(path)
+        # Once per Database, not once per connection: every store call opens a
+        # fresh connection, so this was a filesystem syscall on every read.
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        object.__setattr__(self, "path", resolved)
 
     def connect(self) -> sqlite3.Connection:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.enable_load_extension(True)

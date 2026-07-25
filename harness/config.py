@@ -59,6 +59,10 @@ class MemorySettings(_Config):
 class JobSettings(_Config):
     idle_seconds_before_p2: float = Field(default=10, ge=0)
     max_attempts: int = Field(default=2, gt=0)
+    # The maintenance scan runs at most this often. Summaries and consolidation
+    # are minutes-scale processes; the idle worker used to re-scan every session
+    # ever created on every 250 ms poll tick, inside a write lock.
+    maintenance_interval_s: float = Field(default=30, ge=0)
 
 
 class ConsolidationSettings(_Config):

@@ -13,14 +13,22 @@ from harness.config import (
     MemorySettings,
     ScheduleSettings,
 )
+from harness.diagnostics import describe_error, get_logger
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
 from harness.memory.extraction import extract_job
-from harness.store import jobs, memories
-from harness.store.db import Database
+from harness.store import events, jobs, memories
+from harness.store.db import Database, transaction
 from harness.tools.gateway import ToolGateway
 from harness.tools.registry import ToolRegistry
+
+_log = get_logger("worker")
+
+# A crashing loop backs off instead of spinning: the failure is usually a lock
+# or a disk condition that needs time, not another immediate attempt.
+MIN_BACKOFF_S = 1.0
+MAX_BACKOFF_S = 60.0
 
 
 class ActivityTracker:
@@ -73,6 +81,7 @@ class Worker:
         scheduled_budget_defaults: dict[str, int] | None = None,
         schedule_clock=None,
         lifecycle_settings: LifecycleSettings | None = None,
+        maintenance_interval_s: float = 0.0,
     ) -> None:
         self.database = database
         self.llm = llm
@@ -97,6 +106,28 @@ class Worker:
         self.scheduled_budget_defaults = scheduled_budget_defaults
         self.schedule_clock = schedule_clock
         self.lifecycle_settings = lifecycle_settings
+        self.maintenance_interval_s = maintenance_interval_s
+        self._last_maintenance_at: float | None = None
+        # Liveness surface for /health: the loop's last completed iteration and
+        # how many times it has had to recover from an unexpected failure.
+        self.last_iteration_at = time.monotonic()
+        self.crash_count = 0
+
+    def _maintenance_is_due(self) -> bool:
+        """Rate-limit the maintenance scan; it is the only unbounded hot path.
+
+        An interval of 0 restores the old every-tick behaviour, which is what
+        the maintenance tests want.
+        """
+        if self.maintenance_interval_s <= 0:
+            return True
+        now = time.monotonic()
+        if self._last_maintenance_at is not None and (
+            now - self._last_maintenance_at < self.maintenance_interval_s
+        ):
+            return False
+        self._last_maintenance_at = now
+        return True
 
     async def run_once(self) -> bool:
         """Run at most one supported job; return whether a job was claimed."""
@@ -146,13 +177,14 @@ class Worker:
                 except asyncio.CancelledError:
                     jobs.release(self.database, agent_job.job_id)
                     raise
-                except Exception:
+                except Exception as error:
                     jobs.fail(
                         self.database,
                         agent_job,
                         max_attempts=self.max_attempts,
                         trace_id=trace_id,
                         session_id=None,
+                        error=describe_error(error),
                     )
                 else:
                     from harness.store import schedules as schedule_store
@@ -167,7 +199,11 @@ class Worker:
 
         if not self.activity.can_run_p2(self.idle_seconds):
             return False
-        if self.recent_turn_budget is not None and self.consolidation_trigger_sessions is not None:
+        if (
+            self.recent_turn_budget is not None
+            and self.consolidation_trigger_sessions is not None
+            and self._maintenance_is_due()
+        ):
             jobs.schedule_maintenance(
                 self.database,
                 recent_turn_budget=self.recent_turn_budget,
@@ -277,13 +313,14 @@ class Worker:
         except asyncio.CancelledError:
             jobs.release(self.database, job.job_id)
             raise
-        except Exception:
+        except Exception as error:
             jobs.fail(
                 self.database,
                 job,
                 max_attempts=self.max_attempts,
                 trace_id=trace_id,
                 session_id=session_id,
+                error=describe_error(error),
             )
         else:
             jobs.complete(self.database, job.job_id)
@@ -312,11 +349,54 @@ class Worker:
                 settings=self.schedule_settings,
                 budget_defaults=self.scheduled_budget_defaults,
             )
+        backoff = 0.0
         while True:
-            handled = await self.run_once()
+            try:
+                handled = await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                # run_once already handles per-job failures; reaching here means
+                # the loop machinery itself failed (a claim, a maintenance scan,
+                # a scheduled fire). Before this the loop simply ended and every
+                # background function stopped until the next container restart.
+                self.crash_count += 1
+                self._record_iteration_failure(error)
+                backoff = min(max(backoff * 2, MIN_BACKOFF_S), MAX_BACKOFF_S)
+                await asyncio.sleep(backoff)
+                continue
+            backoff = 0.0
+            self.last_iteration_at = time.monotonic()
             if not handled:
                 await asyncio.sleep(poll_interval_s)
             else:
                 # Give newly queued interactive requests a chance to mark the
                 # activity gate before another P2 job can be claimed.
                 await asyncio.sleep(0)
+
+    def _record_iteration_failure(self, error: Exception) -> None:
+        """Log the crash, then try to record it durably — in that order.
+
+        The database is a plausible cause of the crash, so stderr comes first
+        and the event append is best-effort.
+        """
+        fields = describe_error(error)
+        _log.warning(
+            "worker iteration failed (%s): %s [crash_count=%d]",
+            fields["error_type"],
+            fields["error_detail"],
+            self.crash_count,
+        )
+        try:
+            with transaction(self.database) as connection:
+                events.append(
+                    connection,
+                    trace_id=new_id("trace"),
+                    event_type="worker_iteration_failed",
+                    payload={**fields, "crash_count": self.crash_count},
+                )
+        except Exception as append_error:  # pragma: no cover - defensive
+            _log.error(
+                "could not record worker_iteration_failed: %s",
+                describe_error(append_error)["error_detail"],
+            )

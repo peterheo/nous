@@ -1,6 +1,6 @@
 # PHASE5_GATES — MCP Client Posture
 
-Generated at 2026-07-19T03:02:16.426086Z from 6 offline scenarios.
+Generated at 2026-07-25T17:32:04.640012Z from 6 offline scenarios.
 
 ## Phase 5 posture: PASS
 

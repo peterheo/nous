@@ -100,10 +100,12 @@ Authored documentation lives under `docs/` (reorganized 2026-07-20):
   `PROGRESS.md`).
 - `docs/phase3/` — legacy Phase 3 records.
 
-Root keeps `CLAUDE.md` and `README.md`; `build_history/` is unchanged. Note:
-`DECISIONS.md`, `PROGRESS.md`, and `cognitive_agent_harness_design_v7.md` are
-still in the project root pending commit of in-flight edits, then move into
-`docs/project/` and `docs/design/` respectively.
+Root keeps `CLAUDE.md` and `README.md`; `build_history/` is unchanged. The
+pending moves are complete as of 2026-07-25: `DECISIONS.md` and `PROGRESS.md`
+live in `docs/project/`, `cognitive_agent_harness_design_v7.md` in
+`docs/design/`. The legacy `src/` prototype (with `config.yaml` and `eval/`)
+was deleted the same day by recorded operator decision; git history preserves
+it, last touched in `3805a24`.
 
 ## Authority order
 1. `docs/specs/BUILD_SPEC.md` — normative for Phases 1–2. MUST/MUST NOT are binding.
@@ -145,8 +147,8 @@ still in the project root pending commit of in-flight edits, then move into
 11. `docs/specs/BUILD_SPEC_PHASE12.md` — normative for reflective-governance
     scope only; same posture: ratified 2026-07-24, §0 entry gate closed and
     NOT waived; it amends zero stop lines by design.
-12. `cognitive_agent_harness_design_v7.md` (project root, pending move to
-   `docs/design/`) — rationale and background only. Supersedes v6
+12. `docs/design/cognitive_agent_harness_design_v7.md` — rationale and
+   background only. Supersedes v6
    (`docs/design/cognitive_agent_harness_design_v6.md`), retained unchanged as
    the Phase 1–7 closeout snapshot; v5
    (`docs/design/cognitive_agent_harness_design_v5.md`) remains the predictive
@@ -244,6 +246,20 @@ still in the project root pending commit of in-flight edits, then move into
   (tool, argument shape); record a correction against a completed action).
   Read-and-record only — there is no grant subcommand, because grant creation
   is M36 and gated.
+- Jobs CLI: `python -m harness.cli.jobs --help` (queue depth, `list --status
+  dead`, `show <job_id>` with its failure events, `requeue <job_id>`).
+  Store-only and operator-only: requeue has no HTTP surface by design.
+- Deployment health: `sh deploy/check-nous.sh` (reads `/health` inside the
+  container and alerts on an oversized `harness.db-wal`); `GET /health`
+  reports worker liveness, crash count, and queue depth, and degrades when the
+  worker is dead or stalled or dead jobs exist.
+- Logs: stderr only, level from `NOUS_LOG_LEVEL` (default WARNING). The events
+  table stays the durable audit record; logging covers the failures that can
+  make it unavailable.
+- Image dependencies: the Dockerfile installs `requirements.lock` (hash-pinned)
+  and only then `pip install --no-deps -e .`. Regenerate the lock with
+  `uv export --no-dev --no-emit-project -o requirements.lock` whenever
+  `uv.lock` changes, and commit both together.
 
 ## Versioning
 A **version update** is a bump to `version` in `pyproject.toml`, committed and

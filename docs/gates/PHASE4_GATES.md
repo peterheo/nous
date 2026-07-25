@@ -1,6 +1,6 @@
 # PHASE4_GATES — External Action Posture
 
-Generated at 2026-07-17T21:15:35.504249Z from 6 offline scenarios.
+Generated at 2026-07-25T17:32:04.512880Z from 6 offline scenarios.
 
 ## Phase 4 posture: PASS
 

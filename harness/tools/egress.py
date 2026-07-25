@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -20,6 +21,24 @@ class EgressDenied(ValueError):  # noqa: N818 - event/domain term from the build
 
 
 Resolver = Callable[[str, int], list[tuple[Any, ...]]]
+
+
+def _pinned_url(url: str, address: str) -> str:
+    """Rewrite the URL's host to the vetted literal address, keeping everything else."""
+    parsed = urlsplit(url)
+    ip = ipaddress.ip_address(address)
+    literal = f"[{ip.compressed}]" if ip.version == 6 else ip.compressed
+    netloc = f"{literal}:{parsed.port}" if parsed.port is not None else literal
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
+def _with_host_header(headers: dict[str, str] | None, url: str, host: str) -> dict[str, str]:
+    """Restore the original ``Host`` on a request addressed to a raw IP."""
+    port = urlsplit(url).port
+    authority = f"{host}:{port}" if port is not None else host
+    merged = {key: value for key, value in (headers or {}).items() if key.lower() != "host"}
+    merged["Host"] = authority
+    return merged
 
 
 class EgressExecutor:
@@ -37,6 +56,23 @@ class EgressExecutor:
         self.transport = transport
         self.resolver = resolver or (lambda host, port: socket.getaddrinfo(host, port))
         self.dynamic_host_provider = dynamic_host_provider or (lambda: ())
+        # One long-lived client: every external call previously paid a fresh
+        # TCP+TLS handshake. Built lazily so constructing an executor outside a
+        # running loop stays free.
+        self._client: httpx.AsyncClient | None = None
+
+    def _http_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            # Redirect denial is policy, not a client default to be overridden;
+            # the per-request timeout stays per request.
+            self._client = httpx.AsyncClient(transport=self.transport, follow_redirects=False)
+        return self._client
+
+    async def aclose(self) -> None:
+        """Release the pooled connections; called from the API lifespan."""
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
 
     def _event(
         self,
@@ -75,7 +111,7 @@ class EgressExecutor:
         )
         raise EgressDenied(reason)
 
-    def _authorize(
+    def _check_policy(
         self,
         url: str,
         declared_hosts: tuple[str, ...],
@@ -83,7 +119,8 @@ class EgressExecutor:
         trace_id: str,
         session_id: str | None,
         task_id: str | None,
-    ) -> str:
+    ) -> tuple[str, int]:
+        """Apply the name-level policy. No I/O; returns the host and port."""
         parsed = urlsplit(url)
         host = parsed.hostname
         if not self.settings.enabled:
@@ -111,16 +148,19 @@ class EgressExecutor:
                 task_id=task_id,
                 host=host,
             )
-        try:
-            resolved = self.resolver(host, parsed.port or 443)
-        except OSError:
-            self._deny(
-                "resolution_failed",
-                trace_id=trace_id,
-                session_id=session_id,
-                task_id=task_id,
-                host=host,
-            )
+        return host, parsed.port or 443
+
+    def _vet_addresses(
+        self,
+        host: str,
+        resolved: list[tuple[Any, ...]],
+        *,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+    ) -> str:
+        """Reject any private answer and return the address to connect to."""
+        vetted: str | None = None
         for item in resolved:
             address = item[4][0]
             ip = ipaddress.ip_address(address)
@@ -132,7 +172,87 @@ class EgressExecutor:
                     task_id=task_id,
                     host=host,
                 )
-        return host
+            if vetted is None:
+                vetted = address
+        if vetted is None:
+            self._deny(
+                "resolution_failed",
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+                host=host,
+            )
+        assert vetted is not None
+        return vetted
+
+    def _authorize(
+        self,
+        url: str,
+        declared_hosts: tuple[str, ...],
+        *,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+    ) -> tuple[str, str]:
+        host, port = self._check_policy(
+            url,
+            declared_hosts,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        )
+        try:
+            resolved = self.resolver(host, port)
+        except OSError:
+            self._deny(
+                "resolution_failed",
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+                host=host,
+            )
+        return host, self._vet_addresses(
+            host,
+            resolved,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        )
+
+    async def _authorize_async(
+        self,
+        url: str,
+        declared_hosts: tuple[str, ...],
+        *,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+    ) -> tuple[str, str]:
+        """Same policy as ``_authorize`` with the blocking resolve off the loop."""
+        host, port = self._check_policy(
+            url,
+            declared_hosts,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        )
+        try:
+            resolved = await asyncio.to_thread(self.resolver, host, port)
+        except OSError:
+            self._deny(
+                "resolution_failed",
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+                host=host,
+            )
+        return host, self._vet_addresses(
+            host,
+            resolved,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        )
 
     def authorize(
         self,
@@ -143,14 +263,15 @@ class EgressExecutor:
         session_id: str | None = None,
         task_id: str | None = None,
     ) -> str:
-        """Apply policy without performing I/O or touching credentials."""
-        return self._authorize(
+        """Apply policy without performing the request or touching credentials."""
+        host, _address = self._authorize(
             url,
             declared_hosts,
             trace_id=trace_id,
             session_id=session_id,
             task_id=task_id,
         )
+        return host
 
     async def request(
         self,
@@ -166,19 +287,29 @@ class EgressExecutor:
         json: object | None = None,
         params: dict[str, str] | None = None,
     ) -> httpx.Response:
-        host = self._authorize(
+        host, address = await self._authorize_async(
             url,
             declared_hosts,
             trace_id=trace_id,
             session_id=session_id,
             task_id=task_id,
         )
-        async with httpx.AsyncClient(
-            transport=self.transport,
-            follow_redirects=False,
+        # The socket connects to the address that passed the private-IP check,
+        # not to whatever the name resolves to a second time inside httpx. That
+        # second lookup was a DNS-rebinding hole: an allowlisted host (or an
+        # enabled MCP HTTP host) could answer public, pass, and then answer
+        # 127.0.0.1 or a tailnet address in time for the connection. The
+        # request still presents the real host name in `Host` and in the TLS
+        # SNI, so certificate verification is unchanged.
+        response = await self._http_client().request(
+            method,
+            _pinned_url(url, address),
+            headers=_with_host_header(headers, url, host),
+            json=json,
+            params=params,
             timeout=timeout_s,
-        ) as client:
-            response = await client.request(method, url, headers=headers, json=json, params=params)
+            extensions={"sni_hostname": host},
+        )
         if response.is_redirect:
             self._deny(
                 "redirect_denied",

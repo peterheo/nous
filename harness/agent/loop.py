@@ -168,17 +168,19 @@ def _criteria(
     return failures, claims
 
 
-def _write_preconditions(
-    database: Database, task: tasks.Task, step: tasks.PlanStep, workspace: Path
-) -> bool:
-    """Only completed, verifiably gated upstream steps may feed a side effect."""
+def _write_preconditions(database: Database, task: tasks.Task, step: tasks.PlanStep) -> bool:
+    """Only completed, verifiably gated upstream steps may feed a side effect.
+
+    A step reaches "completed" through exactly one path — the complete_step
+    branch below, which refuses while any criterion fails — so the gate has
+    already run on every earlier step, with its verdict recorded. Re-running
+    those validators before every side-effecting action re-derived a decision
+    already made, at O(steps²) validator executions per task.
+    """
     for earlier in tasks.get_steps(database, task.plan_id):
         if earlier.seq >= step.seq:
             continue
         if earlier.status not in {"completed", "skipped"}:
-            return False
-        failures, _claims = _criteria(database, task.task_id, earlier, workspace)
-        if failures:
             return False
     return True
 
@@ -474,9 +476,7 @@ async def _call_tool(
                 reason=temporal_error,
             )
             return
-    if spec.side_effect_level != "none" and not _write_preconditions(
-        database, task, step, gateway.workspace
-    ):
+    if spec.side_effect_level != "none" and not _write_preconditions(database, task, step):
         tasks.deny_decision(
             database,
             task.task_id,
@@ -793,10 +793,23 @@ async def run_iteration(
     all_steps_complete = bool(steps) and all(
         value.status in {"completed", "skipped"} for value in steps
     )
+    # The active step's criteria were computed twice per iteration — once for
+    # the instruction, once for the completion decision — with nothing between
+    # the two that can change a validator's verdict. Compute on first use, at
+    # most once, and keep the short-circuit that skips the work entirely when
+    # the step has no observation yet.
+    criteria_cache: tuple[list[dict[str, Any]], list[int]] | None = None
+
+    def active_criteria(active: tasks.PlanStep) -> tuple[list[dict[str, Any]], list[int]]:
+        nonlocal criteria_cache
+        if criteria_cache is None:
+            criteria_cache = _criteria(database, task_id, active, gateway.workspace)
+        return criteria_cache
+
     active_step_ready = (
         step is not None
         and any(action.step_id == step.step_id for action in observed)
-        and not _criteria(database, task_id, step, gateway.workspace)[0]
+        and not active_criteria(step)[0]
     )
     instruction = build_decision_instruction(
         all_steps_complete=all_steps_complete,
@@ -930,7 +943,7 @@ async def run_iteration(
                 payload={"reason": reason} | _active_step_hint(step),
             )
             return
-        failures, claims = _criteria(database, task_id, step, gateway.workspace)
+        failures, claims = active_criteria(step)
         if failures:
             payload = {
                 "reason": "completion_criteria_failed",

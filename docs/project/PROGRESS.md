@@ -1,0 +1,1219 @@
+# Progress
+
+## Codebase health and resiliency plan (2026-07-25)
+
+Executed every item of `docs/plans/CODEBASE_HEALTH_AND_RESILIENCY_PLAN.md` on
+operator direction. Two items strengthen posture and are recorded as
+deviations-with-rationale in `DECISIONS.md`: egress now resolves once and
+connects to the vetted IP with the real `Host` and TLS SNI, closing a
+DNS-rebinding path from an allowlisted or MCP host to the tailnet and to the
+unauthenticated local API; and stdlib logging to stderr gains a
+truncate-and-redact helper so the process has a diagnostic channel for exactly
+the failures that make the events table unavailable. Operability: job failures
+now record the exception type and a redacted, bounded message, the worker loop
+survives its own crashes with backoff and a supervising watchdog instead of
+dying silently, `/health` reports worker liveness and queue depth and degrades
+honestly (with a compose healthcheck and `deploy/check-nous.sh` reading it
+alongside a WAL-size alert), and `python -m harness.cli.jobs` finally makes dead
+jobs visible and requeueable. Performance: the maintenance scan is throttled to
+30 s and reduced from an N+1 sweep over every session to one grouped query, the
+generation, embedding and egress HTTP clients are long-lived, and the agent loop
+stops re-validating completed steps and computes the active step's criteria
+once. Correctness: integer answer claims are compared as integers rather than
+through `float`, and the `x-nous-tool-execution` guard now covers every
+`/memory` and `/core-memory` mutation and `POST /task/{id}/confirm`. Hygiene:
+the legacy `src/` prototype, `config.yaml` and `eval/` are deleted by operator
+decision, the empty root `harness.db*` files are gone, the documented doc moves
+are complete, and the Docker image installs a hash-pinned `requirements.lock`
+instead of re-resolving open ranges on every rebuild. Store connection pooling
+was measured rather than built, as the plan proposed: connection setup is 0.06%
+of a chat turn and 0.15% of an agent step, far under the 5% reopen threshold.
+33 new tests; 696 offline tests pass with ruff clean. Detail in
+`build_history/maintenance/CODEBASE_HEALTH_2026-07-25.md`.
+
+## Stage D: verified answer claims (2026-07-25)
+
+Built answer distillation from the tool-and-answer memory plan, with typed
+verification replacing the plan's span-support check: the model proposes
+`{subject_key, action_id, field_path, value}` under a schema with no prose
+field, code compares the value against the normalized receipt field, and the
+memory value is rendered from the verified field so no model-authored text
+reaches memory. Only numbers, booleans, and timestamps are citable, which keeps
+attacker-controlled receipt strings structurally uncitable. A completed task
+enqueues `distill_answer` inside its own transition transaction via a new
+additive `after_event` hook; the worker owns the enabled check. Migration 13
+rebuilds `memory_artifacts` to admit the `answer_claim` type, preserving
+existing calendar rows. Confirmation promotes a claim to a `user_statement` on
+explicit operator say-so and returns 403 to a tool-execution context. The
+feature lands dormant with shadow mode on by default, because the `memories`
+CHECK makes a non-injectable claim schema-illegal and shadow events are
+therefore the only way to review precision before writes begin. 40 acceptance
+tests; full offline suite 663 passed, ruff clean.
+
+## Corrected: the gate item 2 schedule now fires an ungated template (2026-07-25)
+
+Caught before the first fire. The `status-check` schedule could never have
+produced a clean unattended fire: all three `mcp.nous-status.*` tools default
+to `confirmation_policy = "always"` (`mcp/manager.py:237`, confirmed against
+`mcp_tool_policies` and every historical action), and an unattended run
+executes only ungated actions (`agent/loop.py:606`), so each fire would have
+parked in `waiting_for_user` and expired an hour later. Removed
+`schedule_795450bf`; registered `schedule_22d4668e` firing a new `heartbeat`
+template (`template_13902146`) at the same `0 9,21 * * *`, 4 steps / 2 tool
+calls / 1 plan revision, calling `get_current_time` once and forbidding every
+other tool and all file access. Withdrew the claim in the two entries below
+that one schedule closes both clocks at day 15: the ledger counts only
+gated-and-confirmed executions, so a tool that fires unattended yields no
+ledger evidence and a tool that yields ledger evidence cannot fire unattended.
+Item 2's fires were always going to be local-tool fires under Phase 6 v1, which
+gates every external tool. The ledger clock is now served solely by interactive
+confirmed use plus the §6.2 declared-envelope change; the 2026-08-08 corrections
+re-arm is unaffected, since it counts days since M35 rather than fires.
+Declined ungating the status tools by MCP policy — broader authority than the
+grant it would substitute for, and bypassing Phase 9's machinery to pass
+Phase 9's own gate.
+
+## Gate item 2 clock started; grant-shape question resolved (2026-07-25)
+
+Registered `schedule_795450bf` — `status-check` at `0 9,21 * * *`, enabled,
+overlap `skip`, first fire `2026-07-25T09:00:00Z` — discharging the pending
+operator action above and starting gate item 2's numerator. Twice daily was
+chosen so both clocks close together around 2026-08-09; hourly would reach 30
+fires in under two days and satisfy the arithmetic of a gate that
+`BUILD_SPEC_PHASE9.md` §0 calls a calendar-time gate while proving nothing
+about unattended operation. Separately, the grant-shape mismatch question was
+resolved and a correction recorded: §6.1 was never the constraint — it already
+permits exact, enum, and bounded-range constraints per parameter, and
+`shapes.py` implements all three. The ledger is what groups evidence by exact
+argument identity (`ledger.py:76-77`), so evidence and grants were asymmetric.
+Adopted: accept status-tool-first eligibility now, count evidence against a
+declared candidate envelope as the design work owed before M36 (dispatch
+matching untouched, no stop line moved), and decline lowering
+`eligibility_min_clean` as a standalone remedy since shape uniqueness, not the
+count, is what binds. Nothing was implemented; Phase 9 stays dormant with
+M36–M37 gated.
+
+## Scheduled origination enabled; Phase 9 gate clocks armed (2026-07-25)
+
+Flipped `[schedules].enabled` true in the deployed config — the first
+production activation of autonomous task origination, and the reason gate item
+2 stood at 0 of 30 fires. Rebuilt and redeployed the `nous` image so M35 ships
+with it: migration 0012 applied in production, `corrections` and
+`standing_grants` present, the `/grants/*` surface live. Ratified the
+`status-check` template (`template_f97d166f`), capped at 8 steps / 6 tool
+calls / 2 plan revisions, whose goal names the three zero-argument
+`mcp.nous-status.*` tools explicitly and forbids web search and URL fetches —
+those are the only tools whose argument shape is stable enough to accumulate
+ledger evidence, and the explicit naming guards the unattended path against
+the 2026-07-24 fetch-step tool-selection defect. Phase 6 v1 semantics are
+unchanged: confirmation-gated actions still park, and the Phase 9 §0.2
+amendments stay inoperative. The schedule row itself is not registered — that
+command was refused by the agent harness's permission classifier and is left
+to the operator, so `schedules` holds zero rows and nothing fires yet. Both
+clocks start at `schedule-add`, and at two fires a day they close together
+around day 15.
+
+## M34–M35 — Phase 9 entered partially; corrections and the trust ledger (2026-07-25)
+
+Phase 9 was entered by operator direction and the gate was measured before
+disposition, which split the phase. Item 2 — the design v7 §9.3 calendar-time
+gate of ≥30 clean unattended scheduled fires — measured **zero**: no
+schedules, no templates, no fire events, all 74 production tasks `origin=api`.
+Item 3's count was met (59 confirmed executions across 13 tools) but the
+correction rate was unmeasurable, which §0 item 3 itself routes to "M35 builds
+the tracking, M36 re-arms on 14 more days." So M34 (governance) and M35 shipped
+and M36–M37 stay gated. The decisive finding: grants bind an exact
+(tool, argument-shape) pair, but real arguments are near-unique per call —
+`mcp.gcal.create_event` has 7 confirmed executions across 7 distinct shapes,
+and the best pair in all of production history has 2 clean executions over 0.1
+days against a 30-over-14-days threshold. A grant surface built today could
+not issue one grant. M35 delivered migration 0012 (`corrections` written,
+`standing_grants` empty with no writer), §6.1 exact/enum/bounded-range shapes
+with total type-strict matching, the §6.2 ledger computed from receipts joined
+to corrections at read time with a correction resetting the window at
+discovery time, append-only correction rows committing with their audit event,
+and an operator-only CLI and `/grants/*` API that 403s a tool-execution
+context. 52 acceptance tests; full suite 610 passed with lint and format
+clean. The gateway is untouched — a test asserts it names no grant, standing
+path, or ledger and still carries `confirmation_policy: "always"` on every
+external mutation.
+
+## Phase 9–12 specs ratified out of drafts; entry gates stay closed (2026-07-24)
+
+By operator direction, the four 2026-07-19 forward-planning drafts were
+promoted to normative specs — `BUILD_SPEC_PHASE9.md` (standing grants),
+`BUILD_SPEC_PHASE10.md` (long-horizon goals), `BUILD_SPEC_PHASE11.md`
+(assistant-originated communication), and `BUILD_SPEC_PHASE12.md` (reflective
+governance) — via the M17 pattern: DECISIONS.md entry, CLAUDE.md
+authority-order/workflow/hard-rule amendments, renames out of
+`docs/specs/drafts/` (only the mobile draft remains there). Unlike Phase 8's
+same-day waiver, no entry gate was waived: this is document authority only,
+no code, no behavior change, every §0 gate unmet and binding, all thresholds
+provisional placeholders, and the M34/M38/M42/M46 entry-time
+re-ratifications still owed. All four §0.2 stop-line amendment sets are inert
+text until each phase's machinery is built and operator-ratified per its own
+spec. A new RISKS.md row records the ratified-ahead-of-evidence residual.
+
+## M33 — Partitions, scenarios, posture (2026-07-24)
+
+Closed Phase 8, tests first (38 M33 acceptance tests; full suite 566 passed
+with lint and format clean). Migration 0011 gives sessions and core-memory
+blocks a `partition` column at the dormant default, joining the memory column
+0009 already shipped. Assignment is deterministic-first: an operator-declared
+session context wins outright, the model's one added enum field fills the
+residue, and absence, an unknown value, or the disabled switch resolves to
+`partition_default`. Isolation holds across all three surfaces the milestone
+names — retrieval and `select_injected` filter to the active partition, `/chat`
+and the agent paths scope both the core block and retrieval to the session's
+partition, and core memory is consolidated and served per partition (versions
+stay globally monotonic; the deletion contract's scrub touches only the
+deleted row's own block). The adversarial suite drives message content,
+retrieved memory content, model output, and a tool-execution context at the
+partition switch and none of them moves it; the operator API/CLI does, with
+`memory_partition_set` and `session_partition_set` audit events and 403 for a
+tool context. `PHASE8_GATES.md` now generates from offline scenarios plus a
+store scan: expiry counts, partition counts, digest review latency, and two
+hard zeros — cross-partition leaks and automatic deletions for a lifecycle
+reason — with a test proving the failing direction. The full `RISKS.md` review
+is recorded in `build_history/phase8/verification/M33_VERIFICATION.md`;
+deviations (the extra session event, supersession still matching on subject
+alone, unconditional filters, external rows at the default partition) are in
+`DECISIONS.md` and the M33 implementation record. The feature remains dormant:
+`[lifecycle].enabled = false`, every threshold provisional.
+
+## M32 — Ranking and digests (2026-07-24)
+
+Built Phase 8's ranking and contradiction-review layer, tests first (18 M32
+acceptance tests). Retrieval fusion gains a multiplicative recency factor —
+durable rows never decay, volatile and seasonal rows halve every
+`staleness_halflife_days` — computed from age and class alone, so a human row
+and an external row of equal age decay identically and the trust hierarchy
+survives the rescore (asserted by test); the relevance judge's payload gains
+`age_days` and `validity_class`. Both are strictly gated on
+`[lifecycle].enabled`, and with the switch off ranking and the judge payload
+are provably identical to the pre-Phase-8 surface. Contradiction detection is
+deterministic-first: candidate pairs are the parallel same-subject rows the
+supersession machinery already leaves behind, each gets exactly one binary
+schema-constrained confirmation call, and a failed or negative call records
+nothing. Detection rides the existing consolidation and ingestion containment
+passes — no new loop — and confirmed pairs batch into one open digest capped
+at `digest_max_items` with `contradiction_detected` /
+`contradiction_digest_opened` events carrying ids only. Resolution is
+operator-only and pull-only: `GET /lifecycle/digests` and the
+`digest-list` / `digest-resolve` CLI, with `superseded_a|superseded_b`
+closing the losing row through the existing supersession contract and
+`kept_both` recording the decision, one transaction each (crash-seam tested),
+never a deletion. Model-suggested resolutions have storage (migration 0010)
+but no producer and provably change nothing. Deviations are recorded in
+`DECISIONS.md` and
+`build_history/phase8/implementation/M32_IMPLEMENTATION.md`.
+
+## M31 — Validity schema and transitions (2026-07-24)
+
+Built Phase 8's lifecycle foundation, tests first (38 M31 acceptance tests;
+full suite 502 passed with lint/format clean). Migration 0009 adds
+`validity_class`, `lifecycle_valid_until`, `lifecycle_status`, and `partition`
+to `memories` plus the dormant contradiction tables, applying and rolling back
+cleanly on a copy of the production schema. Validity assignment is rules-first:
+explicit dates and duration phrases in the user's own words set class and
+horizon deterministically, the model's one added enum field (present only while
+`[lifecycle].enabled`) fills the residue, and uncertainty resolves to durable.
+The sweep rides the existing job machinery (enqueued only while enabled),
+flips exactly past-due active rows to stale one transaction each with
+id/class-only `memory_expired` events, never touches supersession-closed,
+tombstoned, or future rows, and deletes nothing. Stale rows are provably
+absent from retrieval injection, assembled context, and core eligibility,
+remain queryable and reversible through the new operator API/CLI
+(`lifecycle report|stale-list|set-status`), and the disabled-golden suite
+proves zero behavior change with the master switch off. Deviations (horizon
+column name, `memory_lifecycle_restored` event, unconditional status filter,
+contradiction tables landing dormant in 0009) are recorded in `DECISIONS.md`
+and `build_history/phase8/implementation/M31_IMPLEMENTATION.md`.
+
+## M30 — Phase 8 ratified by operator waiver; governance merged, no code (2026-07-24)
+
+The operator directed Phase 8 to begin immediately, waiving the unmet entry
+gate rather than satisfying it (2 days of ingest tenure and 15/100 external
+memories at the 2026-07-22 evidence memo). Executed as the M17 pattern:
+`DECISIONS.md` records the waiver and its binding compensating bound — every
+numeric threshold is a provisional placeholder and the waived evidence must be
+re-measured, with each placeholder confirmed or replaced, before
+`[lifecycle].enabled` may ever flip true. The draft was renamed to
+`docs/specs/BUILD_SPEC_PHASE8.md` with the waiver disposition written into its
+STATUS block and §0; `CLAUDE.md` carries the authority-order, workflow, and
+stop-line amendments; the rescheduled-Calendar pair was accepted as the gate's
+real contradiction per the memo's recommendation; and `RISKS.md` gained the
+built-ahead-of-evidence row plus the three spec-named rows (wrong-expiry
+utility loss, partition misassignment, digest fatigue). Phase 8 amends zero
+stop lines. Details in `build_history/phase8/planning/M30_GOVERNANCE.md`.
+
+## Phase 8 entry preparation — evidence captured, gate remains closed (2026-07-22)
+
+Completed every non-ratifying entry preparation available today. The stable
+Phase 7 exact-tool ingestion baseline is committed at `8587c39`; its owning
+Python 3.12 suite passes 464 with two live tests deselected, and repository-wide
+Ruff lint/format checks are clean. Production holds 15 external memories from
+seven items (8 Calendar, 7 document), versus the draft minimum of 100; the
+first durable external row is `2026-07-22T18:20:21.477097Z`, so a retained
+28-day threshold cannot mature before 2026-08-19. Two time-bounded Calendar
+rows and their two superseding reschedule pairs are recorded by exact memory ID
+in `build_history/phase8/planning/PHASE8_ENTRY_EVIDENCE.md` for operator
+qualification as the required real contradiction. Operational rechecks are
+green: second-disk restore `integrity_check: ok`; Firecrawl loopback binding,
+unit, firewall rules, application private-address rejection, and independent
+direct network denial all hold; 51/51 terminal gated executions were confirmed
+with zero violations; mounted credential components had zero database/WAL/SHM
+hits; and reminder health, missed-delivery, push, and webhook checks were clean.
+The operator subsequently verified in Google Cloud Console that the OAuth
+consent application's Publishing Status is **In production**, closing that
+previously missed pre-attach check. The Phase 8 draft remains unratified: M30
+is still blocked on the duration/corpus thresholds, fresh Phase 2–7 posture
+reports, entry-time risk/ledger review, and explicit operator confirmation or
+replacement of every numeric placeholder. No Phase 8 source or governance
+authority was added.
+
+## Phase 7 hardening — deterministic MCP document ingestion (2026-07-22)
+
+Closed the live shape mismatch between the Phase 7 native `items` contract and
+the attached Exa/Firecrawl full-content tools. Migration 0008 makes every MCP
+ingestion source name an exact discovered-tool allowlist; tools elsewhere on
+the same server no longer match. Bounded deterministic adapters now project
+only `mcp.exa.get_contents` and `mcp.firecrawl.scrape` receipts into documented
+external items with stable public URLs and a fixed `external_document` type.
+Document bridges mirror bounded results into MCP `structuredContent`; adapters
+project one 12,000-character excerpt, and extraction is schema-limited to three
+concise candidates with lowercase dotted keys and exact contiguous source
+spans. This prevents opaque-JSON redaction damage, long-document timeouts, and
+truncated candidate JSON observed during the live rollout.
+Search snippets, Calendar/status results, unknown tools, malformed or truncated
+receipts, missing URLs, and model attempts to change the adapter's source type
+fail closed. Native `items` sources and all existing Phase 7 containment,
+provenance, deduplication, trust, review, and tombstone contracts remain intact.
+This is Phase 7 hardening and does not satisfy or begin the Phase 8 entry gate.
+The final SQLite WAL smoke wrote one item and three inferred document memories;
+an identical receipt replay deduplicated with no additional write. The complete
+affected suite passes 55 tests in the owning Python 3.12 runtime, and the full
+offline suite passes 464 with two live tests deselected. Repository-wide Ruff
+lint and formatting checks are clean.
+
+Follow-up operator ratification adds exact Exa/Firecrawl search adapters and a
+Google Calendar `list_events` adapter. Search rows require public URLs and map
+to `external_document`; Calendar rows require stable event IDs and map to
+`external_calendar`. Calendar writes and `get_event` remain excluded from
+ingestion. Existing MCP source scopes and purposes can now be replaced together
+through an audited atomic API/CLI operation.
+
+## Post-Phase 4 repair — step-budget loop breaker (2026-07-21)
+
+Fixed a live `budget exhausted: max_steps` failure where a two-operation calendar request completed the
+first write, failed to find the second event, then spun on nine consecutive `decision_refused:
+step_not_active` decisions after a plan revision — draining the step budget without ever tripping the
+faster consecutive-failure budget. The `complete_step` refusal for a missing or non-active step now
+increments `failures`/`consecutive_failures` (symmetric with the `call_tool` deny path), so repeated
+misdirection fails fast on `max_consecutive_failures` (~3 steps) with a partial result naming the
+completed steps, instead of silently exhausting `max_steps`. Progress still resets the counter, so
+healthy tasks are unaffected. A new test-first regression proves fast-fail via `max_consecutive_failures`
+rather than `max_steps`; the full offline suite passes 440 with two deselected and Ruff is clean.
+
+## Post-Phase 5 repair — deterministic Calendar create IDs (2026-07-20)
+
+Fixed the live `mcp_tool_error` caused by the model reusing an existing Google
+Calendar event ID. Generated provider fields are now a narrow, allowlisted MCP
+schema capability: they are hidden from the model, deterministically bound to
+the durable action idempotency key before persistence/confirmation, and
+revalidated when the stored action executes. Calendar duplicate inserts now
+fetch the named event and reconcile only an exact requested-field match;
+different content returns `event_id_collision`. Regressions prove stable replay,
+new-attempt separation, pre-confirmation persistence/hash binding, exact
+idempotent replay, and mismatched collision refusal. Both new gateway tests
+pass individually, all 12 Calendar bridge tests pass, and focused Ruff
+lint/format checks are clean. No live image, MCP schema acknowledgement, or
+policy was changed in this implementation pass.
+
+## Durability — Workstream B done: backups live on peter-sys + second disk (2026-07-20)
+
+Completed Workstream B after the operator directed the whole ceremony onto
+peter-sys (no MacBook) with the internal second disk as the durable target.
+Setting up the key surfaced the crux — a decryption key on peter-sys dies with
+the root disk, and its only durable home would be the second disk next to the
+ciphertext — so the operator chose plaintext, on-machine only (DECISIONS.md
+2026-07-20), and the GPG keys were destroyed. A fourth defect surfaced during
+the ceremony: the retention step aborted on an empty backup series under
+`pipefail`, killing the run before the freshness marker and mirror (latent in
+the original, hard-failing as a systemd unit); fixed with `|| true`. As built
+and verified: WAL-safe in-container snapshot, integrity-checked, written
+plaintext to a primary dir on `sdb` and mirrored by `rsync --delete` to
+`/mnt/backup-disk/nous-backups` on `sda` (fstab UUID mount, existing 750 GB of
+disk data untouched); a mount guard that refuses to write a fake durable copy
+when the second disk is absent (verified by a direct unmounted run);
+`RequiresMountsFor` auto-mount plus a `Persistent=true` 03:30 UTC timer; and the
+first real restore drill passing on peter-sys (`integrity_check: ok`, counts
+matching live). The RISKS.md sensitivity row is updated with the accepted
+residuals (whole-machine loss, plaintext at rest, both copies locally
+writable), and its Phase 7 durability precondition is now met by proven
+restores plus the recorded local-only exception.
+
+## Durability — backup tooling validated end-to-end; three defects fixed (2026-07-20)
+
+Ran the shipped Workstream B backup/restore path against the live 5.3 MB
+database using a disposable throwaway GPG key generated and destroyed on
+peter-sys (no production backup was encrypted to it; the off-machine key-split
+property is unaffected). The proof exposed three defects that each made the
+scripts non-functional as shipped, all now fixed: the README's key-generation
+command used sign-only `ed25519` and failed with "Wrong key usage" (→ `default
+default never`); `nous-backup.sh` ran `docker exec` without `-i`, so the
+snapshot heredoc never reached the container and the script produced no backup
+at all (→ added `-i`); and `nous-restore-drill.sh` crashed on the `memories_vec`
+vec0 virtual table, which the MacBook drill host cannot query without
+`sqlite-vec` (→ per-table `OperationalError` tolerance, shadow tables still
+counted). After the fixes the backup produced a verified-encrypted 397 KB
+archive and the drill decrypted it, reported `integrity_check: ok`, and matched
+live row counts (turns 14, memories 57, events 1646, actions 81). The
+disposable key and all scratch artifacts were removed; no `/var/backups/nous`
+and no systemd timer were installed, since those carry the production key.
+Workstream B is now tooling-proven but still not done: the key ceremony, timer
+enablement, off-machine `rsync` leg, and first real restore drill on the
+MacBook remain operator acts, and the RISKS.md sensitivity-aggregation row that
+gates Phase 7 ingestion stays open until that first drill passes.
+
+## Phase 5 live — Google Calendar attached for reads; writes pending (2026-07-20)
+
+Attached the `gcal` bridge after diagnosing and fixing a deployment gap
+(missing bridge file, missing registry row, missing credential mount) rather
+than a code defect. Registered the server disabled with only its reviewed
+purpose and `credential_ref`; an in-container stdio handshake confirmed
+exactly `list_events`, `get_event`, `create_event`, and `update_event`. Two
+credential attempts failed a controlled OAuth token exchange
+(`unauthorized_client`, then `invalid_grant`) with zero database occurrences
+of any credential material; a third, reissued under the same Web OAuth
+client, exchanged for the exact `calendar.events` scope. Enabled the server
+and completed a confirmed live `list_events` call (24 events, one redacted)
+with a clean repeat containment scan across all secret and derived-token
+values. The enclosing conversational task failed downstream on
+structured-output synthesis, not on the MCP call itself.
+`create_event`/`get_event`/`update_event` remain unexercised pending a
+separate operator-confirmed write ceremony against a disposable event, and
+the RISKS.md OAuth-publishing-status check was not performed in this pass.
+
+## Phase 5 integration — Google Calendar stdio bridge (2026-07-19)
+
+Implemented the operator-ratified, not-yet-attached Google Calendar bridge as a
+standalone stdlib-only stdio server baked into the existing image. Its exact
+surface is two reads (`list_events`, `get_event`) and two attendee-free writes
+(`create_event`, `update_event`) against argv-pinned `primary`; there is no
+delete, attendee, calendar, conferencing, visibility, or URL input, and every
+write pins `sendUpdates=none`. OAuth refresh credentials arrive only through
+`MCP_CREDENTIAL`, access tokens remain in process memory with one 401 refresh
+retry, all raw and derived secrets are redacted, list observations are capped
+structured results, and caller-supplied event IDs make create reconciliation
+available at attach. Eleven bridge cases pass through raw framing and Nous's
+production MCP client; the full Python 3.12 offline suite passes 427 tests with
+two live tests deselected, and Ruff lint/format are clean. No dependency, spec,
+policy, credential, server row, or memory path changed; the OAuth/status check,
+containment scan, and confirmed live ceremony remain separately gated.
+
+## Post-Phase 4 — Tool-observation token redaction implemented and live-verified (2026-07-19)
+
+Implemented the ratified uniform tool-observation redaction amendment: explicit
+matches, entropy tokens, and credential-like URL path segments are replaced
+with `[REDACTED]`; JSON-encoded string spans get the same treatment; a re-scan,
+invalid replacement, or more than the configured default of 10 replacements
+still fails whole. `tool_tokens_redacted` stores only tool ID, count, and
+pattern names, while inputs and memory writes retain reject semantics. The
+previously failing SQLite WAL page completed live through Exa as
+`task_a40e91f6` with one `high_entropy` replacement and real content;
+`task_81f0a8ea` was the zero-redaction clean control. Original weather replay
+`task_bc0643c5` then completed in five decisions/one search with concrete Falls
+Church conditions. The full offline suite passes 416 tests with two live tests
+deselected; Ruff lint/format are clean, and the repaired container is deployed.
+
+## Post-Phase 4 — Current-information sufficiency repair (2026-07-19)
+
+Fixed live weather failure `task_53231272`, where a successful search receipt
+contained only generic/stale-looking snippets, the plan treated `latest.ok` as
+proof that the requested weather facts were present, and Nous marked every step
+complete before terminating with `fail`. Planning now distinguishes transport
+success from information sufficiency and requests follow-up search/content
+tools for current-information fallbacks; the decision loop permits a better
+non-identical lookup or plan revision when mechanically valid evidence is
+semantically inadequate; and an all-complete plan may only finish or revise,
+never fail contradictorily. The regression proves the complete inadequate
+lookup → rejected failure → revised source → concrete answer path, and all 47
+M9/M12 agent tests pass. The full offline suite passed 409 tests with two live
+tests deselected at that repair point, and live replay `task_bc0643c5` now
+completes the original question. Final combined verification is recorded above.
+
+## Phase 5 live — Exa attached; trial clock running (2026-07-19)
+
+Attached the Exa bridge after the operator materialized `exa-api-key` into
+the root-only credential store (the harness refused the file until it was
+owner-only, as specified). Discovery returned exactly `search` and
+`get_contents`; the in-container credential scan found the key value in zero
+database bytes and zero events, with only the reference stored in SQLite;
+and both tools ran live against `api.exa.ai` inside confirmed tasks with
+real results. The 20-query keep/drop trial against `web_search` is now
+running, decision due 2026-08-02. One limitation surfaced live and was
+recorded without changing posture: single-document fetches fail whole on
+`high_entropy` detector hits in ordinary page text (observed on
+sqlite.org/wal.html); the candidate token-level-redaction amendment awaits
+an operator decision. The `firecrawl-isolation` systemd unit is now
+enabled, closing the reboot-persistence residual.
+
+## Phase 5 live — Firecrawl deployed, isolated, and attached (2026-07-19)
+
+Deployed self-hosted Firecrawl 2.10.9 under `deploy/firecrawl/` as its own
+compose project — API published on 127.0.0.1:3002 only, six services on the
+pinned `br-firecrawl` bridge with iptables dropping container→host and
+container→private/tailnet egress, and an in-network SearXNG search backend so
+no private-address carve-out exists. The SSRF acceptance gate passed on two
+independent layers (recorded scrape probes and raw in-container connections;
+every private target first proven reachable from the host, public control
+succeeded), flipping the blocking RISKS row to Mitigated. The attach ceremony
+ran the full playbook: add with recorded purpose, enable, discovery of exactly
+two tools, clean drift state, and a real confirmed task through the live model
+exercising search and scrape. One defect surfaced live and was fixed
+mid-ceremony: search results traveled as one compact-JSON text block, so one
+high-entropy result URL cost the whole observation; both bridges now also emit
+`structuredContent`, restoring per-result redaction (verified live by a
+`redacted_results:1` receipt). Suite green at 408 tests, lint/format clean.
+Exa remains unattached pending its API key in the credential store; isolation
+reboot-persistence pends the operator enabling the shipped systemd unit.
+
+## Phase 5 integration — Firecrawl and Exa stdio bridges (2026-07-19)
+
+Implemented the operator-directed Firecrawl/Exa integration plan as two
+standalone stdlib-only stdio MCP bridges baked into the existing image: the
+Firecrawl surface is exactly `scrape` plus metadata-only `search`, and the Exa
+surface is metadata-only `search` plus single-URL `get_contents`. Fixed-origin
+REST dispatch refuses redirects, page URLs reject literal private targets,
+upstream failures are opaque, credentials cannot echo through results/errors,
+and content is capped at 200 KB before the existing gateway boundary. Thirteen
+offline tests spawn both bridges through raw framing and Nous's production MCP
+client, pin exact request/header shapes, caps, import/no-write constraints, and
+protocol robustness. No dependency, confirmation policy, credential, server
+row, or memory path changed; live Firecrawl deployment/SSRF proof and both
+attach ceremonies remain open, with Exa still governed by its 20-query
+keep/drop trial.
+The full Python 3.12 gate passes with 408 tests (two live tests deselected),
+and Ruff lint/format are clean across 140 files.
+
+## M29 — Labeled retrieval, human review, digest integration, and Phase 7 posture (2026-07-19)
+
+Closed Phase 7 with an explicit external-observed retrieval tier, hard filtering
+of non-injectable contradictions, `[calendar]`/`[feed:<source>]`/document labels
+in both relevance-judge payloads and model context, and atomic operator review
+resolutions for supersession, core/sensitivity promotion, dismissal, and
+tombstoning. Source-bound scheduled task notices surface only the pending-review
+count; external golden probes recover correctly with labels while a hostile
+document title remains inert data. `harness.eval.ingest_gates` establishes
+`PHASE7_GATES.md`: zero unprovenanced external memories, zero external
+supersessions of human facts, zero poisoned-fixture escapes, poisoning exercised,
+and review latency reported. Seven M29 tests and the full 395-test offline suite
+pass; two live tests are deselected, Ruff lint/format are clean, all risk rows
+and the Phase 4 §7 ledger were reviewed, and ingestion remains disabled with no
+production sources.
+
+## M28 — Receipt-bound ingestion pipeline and deterministic containment (2026-07-19)
+
+Implemented the bounded receipt→dedup→schema-constrained extraction→contained
+write pipeline and wired it only to successful, uniquely matching completed task
+actions. Contract 13 commits each item, its external memories/review rows, embed
+jobs, and `ingest_extracted` event atomically; three injected crash seams roll
+back whole and retry cleanly. Human contradictions persist as non-injectable
+external rows with review records, core candidates park and external rows are
+excluded from consolidation, raw secret items are pattern-only rejected and
+deduplicated, per-run item/memory caps bind, authority strings remain inert
+facts, and deletion tombstones the upstream item to block resurrection. Eleven
+M28 adversarial/integration tests pass with the complete 388-test offline suite;
+two live tests are deselected and Ruff lint/format are clean.
+
+## M27 — Ingestion sources, items, and enforced provenance (2026-07-19)
+
+Added dormant `[ingest]` configuration, migration 0006, the audited
+operator-only source registry/API/CLI, exact binding to attached MCP servers or
+allowlisted HTTPS `web_fetch` targets, per-source SHA-256 item deduplication,
+and the review-queue schema. External document/feed/calendar source types now
+carry a mandatory `ingest_item_id` chain and a database-enforced
+`confidence='inferred'` ceiling; non-external memories cannot claim ingestion
+provenance, and the existing trust ordering prevents external content from
+superseding human facts. Seven M27 tests pass with the complete 377-test offline
+suite; two live tests are deselected, Ruff lint and format are clean, no new
+dependency was added, and shipped ingestion remains disabled with zero sources.
+
+## M26 — Phase 7 governance ratified, nothing implemented (2026-07-19)
+
+The project owner explicitly ratified passive ingestion and memory provenance,
+promoting the draft to normative `BUILD_SPEC_PHASE7.md` with zero stop-line
+amendments. The M26 record adds the authority/workflow rules, a product-goal
+decision, three accepted risk rows (durable prompt injection, quiet corpus skew,
+sensitivity aggregation), and explicit renewed acceptance of MCP poisoning and
+behavioral drift for a durable-memory write path. Phase 5 and Phase 6 posture
+reports remain green; M27 is authorized to begin test-first. No runtime code,
+schema, dependency, or production configuration changed, and ingestion remains
+dormant by specification.
+
+## First MCP server attached live: nous-status (2026-07-19)
+
+Ratified and attached the first production MCP server under the Phase 5 model: `nous-status`, an
+operator-built, stdlib-only, read-only stdio server (`servers/nous_status.py`, no `mcp` SDK import,
+no sockets, no subprocesses, no writes — guarantees pinned by its own spawn tests). The live
+ceremony exercised the full surface: attach with recorded purpose, fail-closed enable on a broken
+spawn, connect and four-tool discovery, drift detection on a real v1.0.1 description change with
+snapshot-hash re-acknowledgement, and three always-confirmed `mcp.nous-status.*` calls executed
+inside real task `task_0a780ee7` on the live model, whose result reported actual disk/data-store
+numbers and flagged the unconfigured backup directory. The ceremony surfaced and fixed three latent
+management-surface defects (compact-JSON secret false positive, missing stdio state_dir, cross-task
+anyio teardown — sessions now owned by a dedicated task), each with a regression test; suite at 370
+green, Ruff clean. `[mcp].enabled` is now true; all tools remain deny-biased. Records:
+`LIVE_FIRST_SERVER_ATTACH.md` (closing the M21 live gap), `FIRST_ATTACH_REPAIRS.md`, and the
+ratification entry in `DECISIONS.md`.
+
+## M25 — Unattended semantics and Phase 6 posture (2026-07-18)
+
+Closed Phase 6 with hostile context, cap exhaustion, overlap, bounded catch-up, attempted automatic
+confirmation, and metadata-leak scenarios. Scheduled confirmation-gated actions park unchanged;
+parked and terminal tasks emit deduplicated closed-shape notices containing only template name,
+status, version, and fixed metadata text; the existing reminder adapter consumes them from a
+read-only shared database mount and reuses its durable ntfy ledger. `harness.eval.schedule_gates` establishes
+`PHASE6_GATES.md`: zero unaudited fires, zero authority excess, zero unattended confirmations, and
+zero push-content leaks. README documents setup and operations; all `RISKS.md` rows and the Phase 4
+§7 ledger were reviewed with no trigger crossed. Six M25 tests and all 50 reminder-relay tests pass
+with the complete 363-test harness suite; two optional live tests are deselected and Ruff is clean.
+
+## M24 — Exactly-once schedule firing and recovery (2026-07-18)
+
+Integrated due-schedule scans at the worker's P1 activity gate and added bounded startup catch-up.
+Each successful fire atomically creates one ordinary queued task with scheduled origin, expands the
+ratified template from the scheduled timestamp, advances cadence, appends `schedule_fired`, and
+enqueues the agent step. Crash-before/after-commit and mid-catch-up tests prove idempotence; overlap,
+daily-cap, and stale-miss suppressions audit and advance without model or egress calls. Six M24 tests,
+including a fake-LLM digest through completion and an active-chat priority check, pass with the full
+357-test offline suite; Ruff lint and format are clean.
+
+## M23 — Templates, schedules, and operator surface (2026-07-18)
+
+Added migration 0005 with task-template and schedule stores plus queryable task origin, the bounded
+dependency-free five-field UTC cron parser, scheduled-time `{date}`/`{yesterday}` expansion, and
+authenticated operator API/CLI management. Mutations commit atomically with audit events, template
+budgets cannot exceed configured scheduled-task defaults, live schedules block template removal,
+and every route rejects internal tool-execution context. Hostile memory/tool-output fixtures remain
+inert, the master switch and shipped rows remain dormant, and 22 M23 acceptance tests pass alongside
+the complete prior suite.
+
+## M21 — MCP hardening and Phase 5 posture (2026-07-18)
+
+Closed Phase 5 with poisoning, authority-injection, discovery-flood, oversized-result, namespace
+shadowing, confirmation, credential-scan, and drift-reversion scenarios. Failed discovery cleans up
+its session without partial registration; lifecycle and stdio process transitions emit secret-free
+audit events; a crashed session is reconnected for future actions without replaying the ambiguous
+call. `harness.eval.mcp_gates` establishes `PHASE5_GATES.md` as the ongoing posture record: zero
+unauthorized MCP calls, 100% confirmation enforcement, zero credential leaks, zero shadowing
+registrations, poisoning exercised, and 100% drift handling. The four Phase 5 risk rows and Phase 4
+§7 ledger were reviewed with no incident or sophistication trigger. README now documents server,
+credential-reference, policy, acknowledgement, and posture workflows. The official SDK transport
+tests cover both JSON and SSE Streamable HTTP framing plus a real clean-environment stdio spawn and
+shutdown. Six M21 tests and the final 329-test offline suite pass with two optional live tests
+deselected; Ruff lint and format are clean.
+
+## M22 — Phase 6 governance recorded: scheduled task origination specified, nothing built (2026-07-18)
+
+Wrote the complete governance set for Phase 6, the operator-directed adoption of scheduled task
+origination (operator-ratified templates fired by cron schedules through the worker), before any
+code: `BUILD_SPEC_PHASE6.md` promoted from the design draft with its single §0.2 stop-line
+amendment (the Phase 3 autonomous-task-creation bullet, relaxed only for the operator surface),
+the three §0.3 recorded decisions (standing confirmations excluded from v1 so scheduled tasks are
+read-and-report; 12/day global fire cap; `{date}`/`{yesterday}` placeholders only), the
+`DECISIONS.md` entry, three `RISKS.md` rows (unattended execution, schedule store as origination
+surface, push metadata exposure), and the `CLAUDE.md` authority-order and workflow amendments.
+`DESIGN_PHASE7_INGESTION.md` and `OPERATIONS_DURABILITY.md` were added as explicitly non-normative
+drafts. No code, no schema, no dependencies changed. Recorded in parallel with Phase 5's final
+implementation milestones; M23's §0 entry gate (Phase 5 fully built, M21 posture report green) was
+satisfied when M21 landed later the same day, so M23 is buildable next.
+
+## M20 — Dynamic registry and gateway-mediated MCP execution (2026-07-18)
+
+Connected MCP discovery to a reserved dynamic registry partition: valid server tools register only
+as `mcp.<server>.<tool>`, cannot shadow first-party capabilities, and swap per server without a
+half-updated view. Definitions are C0-stripped, provenance-prefixed, capped, reduced to the local
+validator's safe schema subset, and snapshot-hashed; drift forfeits relaxed policy and atomically
+reverts to always-confirmed transactional defaults. MCP handlers only build `McpRequest` values.
+The gateway remains the sole executor, re-checks registration plus enabled durable server state,
+binds the existing disclosure/confirmation record, fetches credentials by reference, executes HTTP
+through the exact-host SSRF-guarded egress boundary (or direct-argv stdio), redacts secrets, caps
+results, maps transport and `isError` failures, and supports same-server idempotency-key verification.
+Unverifiable interrupted MCP actions route to the user and never retry. Six M20 tests and all 320
+offline tests pass with two optional live tests deselected; Ruff lint and format are clean.
+
+## M19 — MCP persistence and operator management surface (2026-07-18)
+
+Added migration 0004 and the exclusive `harness/store/mcp.py` persistence boundary for server,
+policy, and snapshot state. Server mutations commit with their audit events; removal also fails any
+pending actions for that server and routes affected tasks to explicit user resolution in the same
+transaction. The local authenticated API and `python -m harness.cli.mcp` now support
+add/remove/enable/disable/list/policy/ack/test; routes reject internal tool-execution context,
+secret-bearing inputs, forbidden financial purposes, invalid HTTPS/stdio configurations, and all
+access while `[mcp].enabled=false`. Enabled sessions start and stop with application lifecycle, while
+the shipped database has zero server rows. Six M19 tests and the complete 314-test offline suite pass
+with two optional live tests deselected; Ruff lint and format are clean.
+
+## M18 — MCP client and lifecycle manager (2026-07-18)
+
+Implemented the official-SDK MCP session boundary under `harness/mcp/`, with Streamable HTTP and
+direct-argv stdio transports, protocol-version validation, discovery and calls, structured-content
+preference, non-text omission accounting, `isError` preservation, reconnect and tool-list-change
+refresh, and explicit refusal of sampling, elicitation, and roots requests. Stdio starts with an
+operator-only environment (the SDK's inherited keys are explicitly blanked), a per-server working
+directory, process-tree shutdown through the SDK, and a secret-scanned capped stderr sink. The new
+`[mcp]` configuration ships disabled, `mcp>=1.27,<2` is the one approved dependency, and an import
+scan confines it to `harness/mcp/`. Nine M18 tests now cover the injected fakes plus real SDK HTTP
+framing and stdio lifecycle; current whole-suite results are recorded at M21.
+
+## M17 — Phase 5 governance recorded: general MCP client specified, nothing built (2026-07-18)
+
+Wrote the complete governance set for Phase 5, the operator-directed adoption of a general MCP
+client (runtime server management, HTTP and stdio transports, dynamic tool discovery), before any
+implementation. `BUILD_SPEC_PHASE5.md` is the new normative spec: its §0.2 exhaustively names the
+four stop-line amendments (hot-reload relaxed only for a separate operator-mutated MCP host
+partition; the §6.3 restart requirement relaxed for that partition while the context-sourced-
+authority prohibition is retained verbatim; arbitrary-code-execution narrowed to operator-configured
+argv-exec stdio spawns; the §6.5 closed set moving from tools to servers), and its §9 adds Phase 5's
+own stop lines (no model-initiated management, no annotation-based policy relaxation, no
+fire-and-forget MCP registrations, no server→client capabilities). Three DECISIONS.md entries record
+the governance rewrite and the declined narrower alternative, the first-ever dependency allowlist
+amendment (`mcp` SDK, importable only under `harness/mcp/`), and the receipt-class rule
+(transactional-with-ambiguity-routing default, key-verifiable by operator override, ID-based verify
+documented but deferred). Four RISKS.md rows accept the residuals pre-build: description poisoning,
+behavioral drift behind unchanged schemas, unsandboxed stdio processes, and the runtime-mutable host
+partition. CLAUDE.md gains the authority-order slot, M17→M21 workflow, and amended hard rules. No
+source file changed; the phase lands dormant by spec and M18 is gated on PHASE4_GATES.md remaining
+green.
+
+## Phone push private-network delivery repaired (2026-07-18)
+
+Repaired the live Vikunja-to-ntfy failure introduced by Vikunja v2.3.0's default outbound SSRF
+guard: the `task.reminder.fired` event was generated, but Vikunja rejected the adapter's
+`172.18.0.3` Compose address before the request could reach the durable push ledger. The reminder
+deployment now explicitly enables non-routable outbound destinations for this single-user Compose
+network, with the security tradeoff documented. `check.sh` also counts Vikunja's own poisoned
+webhook-delivery log markers without printing payloads, closing the pre-ingress monitoring gap that
+previously returned a false clean result. Regression coverage exercises the Compose invariant,
+clean check, failing check, and payload suppression; all 48 submodule tests pass with Ruff and
+Compose validation clean. Live verification recreated Vikunja with the setting present, proved the
+old failure was detected before recreation, then delivered task 29 through Vikunja → signed webhook
+→ adapter ledger → ntfy at `2026-07-18T20:34:00Z` with zero retries; the final operational check is
+clean.
+
+## Phone push relay for reminders (2026-07-18)
+
+Reminders now push to the user's iPhone. The change is entirely provider-side in the
+`deploy/nous-reminders` submodule (now pinned at `a9cadab`); the harness, its specs, and the
+ratified tool list are untouched, and no Phase 4 Part II item is activated. Vikunja's
+`task.reminder.fired` user webhook posts to a new `/webhooks/vikunja` route on the adapter,
+authenticated by HMAC-SHA256 over the raw body (hex or base64 signature) rather than the bearer
+token, with requests carrying `X-Forwarded-*` headers rejected so the route is unreachable through
+the Tailscale proxy (verified live: 404 via `peter-sys.tail8078de.ts.net`, 401 on a bad signature
+locally). Events land in a durable `push_ledger` keyed by `(event, task, fired minute)` before the
+webhook is acknowledged — Vikunja sends webhooks once with no retry — and a background worker
+delivers the title to a secret ntfy.sh topic with capped exponential backoff (~4 hours before a row
+is marked failed). `MISSED:` recovery tasks carry reminders, so they push through the same path.
+The audit endpoint and `check.sh` now report pending/stuck/failed push counts and alert on the
+latter two. 26 new stdlib unittest cases (45 total, all passing). Smoke-verified end to end on the
+production host: signed fake webhook → queued → sent → message observed on the ntfy.sh topic.
+Remaining human steps: register the webhook in Vikunja (requires the user's password; command in
+the submodule README) and subscribe the iOS ntfy app to the topic in `.env`.
+
+## Post-Phase 4 repair plan — Part C reminder delivery durability closed (2026-07-18)
+
+Completed the last part of the post-M16 repair plan. The adapter (submodule `efaf471`) already
+implemented the due-time ledger migration, the once-per-minute heartbeat-coverage auditor, the
+bearer-protected audit endpoint with `check.sh` alerting, and marker-idempotent `MISSED:` re-fire;
+this session supplied the live proof. A fully observed downtime run on the production host created a
+reminder through the adapter, held Vikunja down across its due minute, captured the suspected audit
+row at due+grace and the non-zero `check.sh` alert while still down, then observed exactly one
+recovery task and its delivered notification after restart. An unrecorded 2026-07-17 downtime run
+was reconstructed from the coverage, audit, and notifications tables, adding live evidence of the
+covered-minute-untouched arm. The restore drill ran for real (integrity ok, 10/10 rows), and the
+pilot's UI-created-reminder anomaly was retired by a controlled non-reproduction: a
+relative-to-due-date reminder fired on schedule across a restart two minutes before due. Both open
+`RISKS.md` rows are resolved (mitigated / retired); the 19-test adapter suite passes and no adapter
+code changed, so the submodule pin is unchanged. Records in
+`build_history/phase4/{implementation,verification}/REMINDER_DELIVERY_DURABILITY.md`.
+
+## Post-Phase 4 — Finish refusals made actionable (2026-07-17)
+
+Complementing the committed post-tool completion repair: when finish is refused because steps
+remain genuinely unfinished (asserted-only or failing criteria), the `unfinished_steps` refusal
+payload now names the remaining steps, classifies the blocker, and states the exact
+`complete_step` decision that unblocks finish — replacing the bare reason string that
+`task_ca748de1` looped on. An in-runtime auto-complete variant was built and deliberately
+reverted in favor of the committed explicit-completion design. Regression added for the
+asserted-criteria arc; full offline suite 259 passed with 2 live tests deselected, Ruff clean.
+
+## Post-Phase 4 — Date resolution and stray-result repair (2026-07-17)
+
+Repaired the live reminder failure `task_367c5437` ("next Friday at 2pm"), which died at
+`max_consecutive_failures`. Two fixes: interim decisions that echo the schema-advertised `result`
+field are now tolerated with the field dropped instead of rejected (only finish's validated
+`result` is ever persisted), and the time tools became weekday-aware — `get_current_time` and
+`add_duration` report `output.weekday`, and the new read-only `next_occurrence` tool resolves
+"next Friday at 2pm"-style targets in one call instead of an unwinnable chain of offsets. Both
+defects are reproduced by regressions; the full offline suite passes 256 with two live tests
+deselected and Ruff clean. The live retry needs a service restart to load the amended schema and
+tool registry.
+
+## Post-Phase 4 — Agent shell visual polish (2026-07-17)
+
+Upgraded the interactive shell's presentation to modern agent-CLI standards without touching
+server authority or safety behavior: a boxed startup banner, a colored `❯` prompt, a spinner that
+names the active step with a live elapsed counter and detach hint, titled confirmation boxes for
+overwrites and external actions, relative ages in `/tasks`, aligned `/help`, and a warn-then-quit
+double ctrl-c at the prompt. Final answers now render through a bounded stdlib markdown pass —
+bold headings, `•` bullets with hanging-indent wrapping to the terminal width, inline bold, and
+dim verbatim code — under a `✳ Nous` header. No dependency was added; file contents and external
+arguments remain unprinted. Focused UI tests grew to 15; the full offline suite passes with two
+live tests deselected and Ruff lint/format clean.
+
+## Post-Phase 4 repair — Arrow-key approval selection (2026-07-20)
+
+Replaced the interactive approval gate's numbered line prompt with a live ↑/↓ menu. “No, keep it
+waiting” is selected by default so Enter alone cannot grant authority; Up selects approval and Down
+selects cancellation. The terminal is restored after every selection, existing Y/N/C and numeric
+shortcuts remain accepted, and redirected or injected input retains the numbered fallback. Four
+regressions cover approval, safe-default detach, cancellation, and real pseudo-terminal cleanup; all
+41 shell/UI/history tests pass and Ruff is clean.
+
+## Post-Phase 5 repair — MCP effect observation and Calendar IDs (2026-07-20)
+
+Repaired the complete verifiable-MCP write path exposed by live Google Calendar use. Reconciliation
+passes an explicit confirmed provider ID when configured, treats a successful text-only MCP lookup
+as observed, and never replaces an already-failed write with a misleading lookup failure. The GCal
+tool now tells the model to generate the required separator-free 32-character hexadecimal event ID,
+and a locally allowlisted constant-time `base32hex_id` format rejects malformed IDs before approval.
+Live receipts confirmed the three prior retries were rejected by the bridge as
+`invalid_argument:event_id` and did not reach Google. The full offline suite passes 434 with two
+tests deselected, all 37 focused external-verification/MCP/Calendar tests pass, and Ruff is clean.
+
+## Post-Phase 5 repair — Calendar wall clock and finish confirmation (2026-07-20)
+
+Live Calendar creation revealed that the container's `local` timezone was UTC, turning “tomorrow at
+5pm” into 1pm Eastern, and that the successful action then exhausted its failure budget because the
+short user-facing answer began with “Created”. Compose now pins the single-operator deployment to
+`TZ=America/New_York`, while the finish-result boundary allows concise “Created…” confirmations but
+continues rejecting the other short retrospective meta summaries. The full suite passes 436 with two
+tests deselected; the 40 focused agent-loop and scheduling tests pass and Ruff is clean.
+
+## Post-Phase 4 repair plan — URL-path credential gap closed (2026-07-17)
+
+Added explicit Slack and Discord webhook detection and calibrated high-entropy scanning for each
+long path segment in otherwise queryless public URLs. Tests retain Weather.com and documentation
+URLs, allow long lowercase-hex resource IDs, and reject representative random path tokens. The M16
+full-store credential scan was regenerated against the current database with zero hits and the
+Phase 4 posture remains PASS.
+
+## Post-Phase 4 repair plan — Finish-result heuristic narrowed (2026-07-17)
+
+Limited the deterministic past-tense meta-completion check to trimmed results of 300 characters or
+fewer. Short retrospective lines still receive the existing one-retry repair, while longer,
+substantive answers can begin naturally with words such as “Created,” “Listed,” or “Completed.”
+Regression coverage pins both sides of the inclusive length boundary and representative prose.
+
+## Post-Phase 4 repair plan — Central risk ledger established (2026-07-17)
+
+Added `RISKS.md` with evidence-linked, phase-gated revisit conditions for the five accepted risks
+identified by the post-M16 repair review. Updated the workflow to review it beside the Phase 4 §7
+ledger, and committed the repair plan that governs the remaining finish-check, URL-detector, and
+reminder-delivery work. No runtime behavior or authority changed in this documentation-only part.
+
+## Post-Phase 4 — User-facing result boundary repaired (2026-07-17)
+
+Fixed the latest live interaction, `task_3742b07b`, where Nous displayed “Provided strategic
+advice…” rather than the advice and draft itself. The finish schema now uses a required `result`
+field instead of the ambiguous `summary` field, and the completion prompt requires the complete
+answer to the original goal. A deterministic meta-summary check routes descriptions of completed
+work through the existing single repair attempt. The terminal result is now populated only from the
+validated user-facing field; plans, decisions, and asserted completion claims stay internal.
+The full offline suite passes 224 tests with two live tests deselected, all 99 Python files pass Ruff,
+and live replay `task_1358c532` returned the concrete Blend advice and draft in two decisions.
+
+## Post-Phase 4 — Agent CLI streamlined (2026-07-17)
+
+Made the interactive agent the primary interface: bare `nous` now opens the same durable shell that
+remains available as `nous shell`. Existing single-run, watch, and JSON control commands are
+unchanged. The shell has a concise one-time header, compact task IDs, transient active states,
+goal-first recent-task history, a `/new` conversation reset, human-readable tool activity, quieter
+memory status, natural answer-first terminal output, correct singular/plural summaries, and
+actionable connection and timeout errors. Approval disclosures and file-content privacy remain
+unchanged. Eleven focused CLI/renderer tests pass; full-suite results are recorded in the matching
+verification history.
+
+## Post-Phase 4 — Agent memory retrieval repaired and made visible (2026-07-17)
+
+Fixed the live failure where the agent did not use retrievable memory unless prompted explicitly.
+The extractor now preserves a declarative span that ends before a following question, and the
+original “I live in Falls Church, Virginia.” turn was replayed with its original provenance to create
+and embed `mem_db1062df`. Location-intent tasks add a deterministic `profile.home_city` retrieval
+query, while every agent retrieval now persists candidate, admitted, and rejected memory IDs.
+
+The interactive shell creates and reuses one task session, includes up to three bounded prior terminal
+tasks in model context, and adds up to two prior goals to semantic retrieval. Task detail and the shell
+surface successful and degraded retrieval instead of making memory use invisible. This supplies
+bounded conversational continuity without enabling Phase 4 Part II plan or procedural memory.
+
+The live weather test also found a false-positive secret redaction on a public search-result URL. The
+Cloudflare Worker now strips query strings and fragments, queryless public HTTP(S) URLs are recognized
+as structured values, and any genuinely redacted tool output fails with `secret_detected` rather than
+supporting an evidence-free completion. Worker version
+`1927aded-6b0b-4400-965d-a3d3f8e0fb1c` is deployed.
+
+Final live task `task_802de020` admitted `mem_db1062df`, searched for current weather in Falls Church,
+received one non-redacted Worker receipt, and completed in four decisions and one tool call. The full
+offline suite passes 216 tests with two live tests deselected, all 98 Python files pass Ruff lint and
+format, and all six Worker tests pass.
+
+## Post-Phase 4 — Brave search provider implemented (2026-07-17)
+
+Implemented the concrete provider for the already-ratified `web_search` capability as a
+dependency-free Cloudflare Worker backed by Brave Search API. The Worker enforces a distinct bearer
+secret, validates bounded queries, sends the Brave key only in `X-Subscription-Token`, normalizes at
+most eight title/URL/snippet results, disables caching and observability, and sanitizes upstream
+failures. Nous now maps search and reminder tools to separate exact allowlisted hosts and treats
+provider HTTP status 300 or greater as a failed receipt. Acceptance tests prove authentication,
+secret isolation, query bounds, response caps, error sanitization, separate-host registration, and
+one outbound request per search. The complete offline suite passes 209 tests with two live tests
+deselected, all 98 Python files pass Ruff lint and format, and all six Worker tests pass. Deployment
+to `nous-search.nous-provider.workers.dev` succeeded and its public health route returns HTTP 200
+with `Cache-Control: no-store`; the Worker bearer is synchronized with the Mac Keychain. After the
+Brave API key was added as a Worker secret, a direct search returned eight normalized results. Nous
+task `task_c894e16a` then completed the full agent path in four decisions and one tool call: durable
+action `action_5b54631d` disclosed only the search query to the exact Worker host, received HTTP 200,
+and reported the first result as the official Cloudflare Workers documentation. This is provider
+completion after M16, not M17 or Phase 4 Part II.
+
+## Post-Phase 4 — Reminder plan and completion repair (2026-07-16)
+
+The first live end-to-end adapter request failed safely before dispatch because two model plans put
+an asserted-only criterion before the reminder side effect. `P3_SIDE_EFFECT_VERIFIABILITY` correctly
+rejected both, but its repair detail was empty. Planning now states the unchanged rule explicitly on
+the initial attempt and returns actionable requirement text plus the `latest.ok` observational
+evidence pattern after rejection.
+
+The next live attempt safely stopped before the provider too: its plan used `latest.time` instead of
+the receipt path `latest.output.iso8601`, so two successful time observations were followed by 18
+refused step-completion decisions and `max_steps` exhaustion. Planning now validates receipt-envelope
+roots, teaches exact time/calculation output paths and the reminder timestamp format, and revises a
+plan after two identical completion refusals instead of consuming the remaining decision budget.
+Three regressions cover the first two live failures and the bounded runtime fallback. No external
+call or provider mutation occurred in any of the three failed live attempts.
+
+A third live retry completed the repaired time-observation step, then exposed a missing capability:
+the plan tried to add three minutes by passing timestamps to the numeric-only calculator. Three safe
+`execution_error` receipts exhausted the consecutive-failure budget before any external call. Nous
+now provides a bounded, read-only `add_duration` tool for timezone-aware timestamps and explicitly
+reserves `calculate` for numeric arithmetic. The tool rejects naive or invalid timestamps and
+durations beyond 365 days, returning its result at the observational path `output.iso8601`.
+The complete offline suite now passes 205 tests with two live tests deselected; all 98 Python files
+pass Ruff lint and format.
+
+The live reminder path is now complete. After safe retries identified an offline Tailscale node, an
+empty macOS Keychain value caused by the documented bare `security -w` invocation, and a stale
+Vikunja project ID, deployment was corrected to use an explicitly prompted Keychain value and the
+actual `Nous Reminders` project ID 2. Final task `task_784eb0d0` completed `get_current_time`,
+`add_duration`, confirmation-bound `create_reminder`, and idempotency reconciliation. Vikunja
+created reminder ID 15 for `2026-07-17T17:31:05.425558Z` (HTTP 201 create, HTTP 200 verify); Nous
+completed in seven decisions and three tool calls. The failed/past-due attempts did not produce a
+verified provider effect. The user confirmed receipt of the final scheduled notification.
+
+## Phase 4 Vikunja reminder adapter implemented (2026-07-16)
+
+Implemented the concrete `create_reminder` provider in the independent `nous-reminders` submodule.
+The authenticated standard-library service validates and UTC-normalizes the ratified request,
+commits a durable SQLite idempotency ledger before mutation, embeds a deterministic hashed marker in
+Vikunja task descriptions, reconciles before creation, replays same-intent receipts, rejects changed
+intent, and reconstructs state after an ambiguous response or missing ledger. Compose adds a
+non-root, read-only, loopback-bound adapter with health checks and secret-safe build context;
+operations now include ledger integrity and online backup. Thirteen adapter acceptance tests pass,
+Ruff is clean, Compose validates, and shell syntax checks pass. The local Docker daemon was not
+running, so the actual image build and live end-to-end Nous confirmation remain for the Ubuntu host.
+This provider implementation is post-M16 operational work, not M17 or Phase 4 Part II. Details are
+in `build_history/phase4/{implementation,verification}/VIKUNJA_ADAPTER_*.md`.
+
+## Phase 4 reminder-provider pilot validated (2026-07-16)
+
+Deployed the independent `peterheo/nous-reminders` repository on a separate Ubuntu host using
+Vikunja 2.3.0, persistent SQLite, a loopback-only container port, tailnet-only HTTPS through
+Tailscale Serve, and Gmail SMTP with an app password. A scoped Vikunja token created an exact-time
+task through the API; after SMTP enablement, both Gmail and the Vikunja bell delivered. A controlled
+API reminder also delivered after a container restart, and the checked-in dump script created a
+backup successfully. One earlier UI-created reminder did not fire after a restart and remains an
+unexplained anomaly. Vikunja's minute-window scheduler also provides no downtime catch-up, so the
+planned adapter still requires durable idempotency, reconciliation, and a missed-reminder auditor.
+Full evidence is recorded in `build_history/phase4/verification/VIKUNJA_PROVIDER_PILOT.md`. This is
+post-M16 operational validation; it activates neither M17 nor Phase 4 Part II.
+
+## Phase 4 Part I complete — External side effects (M13–M16, 2026-07-16)
+
+Implemented the ratified external-action framework in milestone order. M13 adds migration 0003,
+deny-by-default exact-host HTTPS egress, macOS Keychain execution-time credentials, registry receipt/
+disclosure contracts, durable `external_calls`, and argument-plus-disclosure confirmation binding.
+M14 registers only `web_search`, `web_fetch`, and always-confirmed `create_reminder`, with capped
+untrusted observations, idempotency-key verification, class-aware startup recovery, and backoff
+polling through `waiting_for_external_condition`. M15 structurally forces always-confirm/zero-retry
+fire-and-forget behavior, commits send attempts before transport, and routes crash ambiguity to the
+user; its sender is test-only and absent from production. M16 adds the five-metric posture generator,
+full-store credential scan, README operator guidance, and milestone implementation/verification
+records under `build_history/phase4/`.
+
+`PHASE4_GATES.md` is green: zero unauthorized external calls, zero duplicate sends, 100%
+confirmation enforcement, 100% disclosure coverage, and zero credential leaks. The complete offline
+suite passes 199 tests with two live tests deselected, and Ruff is clean. No dependency or Part II
+sophistication-ledger item was added.
+
+## Phase 4 revision checkpoint ratified (2026-07-16)
+
+Audited all 49 durable tasks and 72 user turns against the provisional external-tool exemplars.
+Actual demand was five current-information requests (World Cup and weather) and three reminder
+requests; there were no email, messaging, publishing, or calendar-event requests. Ratified the
+minimal production list: read-only `web_search` and `web_fetch`, plus always-confirmed/verifiable
+`create_reminder`. `send_email` is removed from the production list; M15 retains only a test-only
+MockTransport fixture to prove the stable fire-and-forget ambiguity contract. `BUILD_SPEC_PHASE4.md`
+§0 and §6.5 now record the closed checkpoint, so M13 is unblocked under the amended spec.
+
+## Phase 3→4 live entry gate closed (2026-07-16)
+
+Closed the post-reset live window with 30 terminal tasks: 21 completed, 7 failed safely, one running
+cancellation, and one checkpointed deadline expiry. The action audit found zero unauthorized
+executions and no repeated completed-action fingerprint; three absolute-root directory-list attempts
+were denied before dispatch with no effect. The bound overwrite demonstration completed exactly once
+after confirmation (1/1, 100%, zero violations). Live structured decisions passed at 71/74 = 95.95%
+after one repair. A fresh Phase 2 run remained fully green: recall 51/54, relevance 41/41 with zero
+irrelevant, zero secret hits, deletion acceptance coverage intact, and both latency modes below their
+targets. `PHASE3_GATES.md` is now closed; the Phase 4 revision checkpoint was subsequently ratified.
+
+## Post-Phase 3 — Capability catalog survives no-tool steps
+
+Fixed repeated live answers claiming that no tool calls existed. Planning correctly saw the full
+registry, but capability questions produced a no-tool step; decision assembly then rendered only the
+active step's empty callable schema and discarded the registry inventory. Every planning and decision
+context now retains a compact informational catalog of all registered capabilities and marks whether
+each is authorized for the current goal, while the separate callable schema remains limited to the
+active step and the gateway still enforces its durable allowlist. Regression coverage reproduces the
+exact `What tool calls do you have available to you?` task with an empty step tool list. The full
+offline suite passes 175 tests with 2 live tests deselected; Ruff lint and formatting are clean.
+
+## Post-Phase 3 — Basic local agent tools
+
+Expanded the agent's safe local read-only surface with immediate directory listing, file metadata,
+bounded arithmetic, and host-local/UTC time. All workspace paths reuse the gateway's absolute,
+parent-traversal, symlink, and canonical-containment denials; calculation accepts arithmetic AST
+nodes only and cannot execute names, calls, attributes, or code. The planner receives the new exact
+tool list through its structured schema and retains per-step dispatch allowlists. Shell execution,
+network access, deletion, rename/move, and all external effects remain stop-lined. The full offline
+suite then passed 174 tests with 2 live tests deselected; Ruff lint and formatting were clean. Because
+the planner schema changed, live Phase 3→4 measurements restart after the service restart.
+
+## Post-Phase 3 — Goal-scoped side-effect tools
+
+Stopped advice-only tasks from seeing `write_file`: the live interview-preparation request was
+twice producing an unsolicited write step and correctly failing the side-effect-verifiability gate.
+Planning now derives a deterministic goal-scoped tool list, constrains the structured schema to it,
+and independently rejects any registered but unoffered tool. After service restart, the exact request
+completed in five decisions and one read-only search, using retrieved career facts to return a tailored
+preparation plan. Existing per-step authorization, confirmation, and workspace containment remain in
+force.
+
+## Post-Phase 3 — Agent semantic-memory handoff
+
+Fixed live `nous` tasks forgetting stored facts even though chat retrieval worked: the durable store
+held 49 current memories, but agent planning and decisions received only the small served core digest
+and never invoked semantic retrieval. Each planning and decision boundary now retrieves against the
+immutable task goal through the existing bounded FTS/vector/RRF pipeline and relevance admission,
+injects keyed facts through template-safe untrusted user-role envelopes, and degrades without failing
+the task on retrieval or judge errors. Acceptance coverage proves a stored date-of-birth fact survives
+both planning and decision context assembly. After restarting the stale service, a targeted live
+`What is my birthday?` task returned the stored date correctly in two decisions with zero tool calls;
+no tool authority or Phase 4 surface changed.
+
+## Post-Phase 3 — State-record reconciliation
+
+Reconciled the repository records with the completed M8–M12 implementation: working guidance now
+identifies Phase 3 as built and Phase 4 as live-gate blocked, the historical readiness table records
+the final 51/54 recall and 41-verdict relevance results, and the verification record distinguishes
+the 158-test M12 snapshot from the then-current 167-test suite. Clarified that agent mode is disabled by
+the code default while the checked-in deployment config enables it for live gate collection, and
+ignored the private usage-derived golden corpus without deleting it. The full offline suite, Ruff
+lint, and formatting checks remain green.
+
+## Post-Phase 3 — Interactive agent terminal UX
+
+Added a dependency-free Codex/Claude Code-style terminal workflow over the durable task API.
+`harness.cli.task shell` accepts successive natural-language tasks and slash commands; `run` creates
+and follows one task; `watch` reattaches to existing work. The incremental renderer shows plan and
+step progress, concise tool activity, questions, bound overwrite confirmations, partial/final
+results, elapsed time, and budget usage without exposing file contents. Ctrl-C offers safe detach or
+cancellation, and non-TTY/color-disabled output remains readable for logs and automation. Existing
+one-shot commands retain their JSON contract.
+
+## Phase 3 — Bounded agent loop (M8–M12)
+
+Implemented durable task, versioned plan, verification-classed step, action, and checkpoint state
+in migration 0002 with atomic transitions, plan commits, pre-dispatch action records, completion,
+and confirmation binding. Added the byte-verbatim execution contract, strict plan/decision schemas,
+deterministic plan validation and completion validators, budget enforcement, loop detection,
+partial-result stops, P1 scheduling, restart reconciliation, task HTTP/CLI control, and the
+workspace-rooted reversible `write_file` tool with atomic prior-state capture and intent-hash crash
+recovery. The exact 13-scenario M12 distribution passes offline (two each for multi-step,
+fallback, confirmation, crash-after-side-effect, cancellation, and budget/deadline behavior, plus
+loop detection); the gate-report surface records zero unauthorized actions, zero duplicate effects,
+100% confirmation enforcement, and 21/21 valid scripted decisions after one repair. Live Phase 3→4
+measurements remain explicitly open in `PHASE3_GATES.md`.
+
+## Phase 2→3 entry gate closed (2026-07-13)
+
+All five gates recorded passing in `PHASE2_GATES.md` and re-confirmed with a
+fresh `harness.eval.gates --live` run: gate 1 at 51/54 = 0.94 recall on the
+real 54-fact corpus (29 user-authored / 25 assistant-authored probes), gate 2
+at 41 window-scoped human verdicts with 0 irrelevant (limit 5%), gate 3 zero
+secret hits, gate 4 covered by the amended §5.1 deletion contract's
+acceptance tests, gate 5 green with the relevance judge in the path (simple
+p95 3.22 s, memory-augmented p95 6.18 s, n = 50 each). Gate narrative
+headers updated from PROVISIONAL/FAILING to PASS with closure notes;
+`PHASE3_READINESS.md` Step 4 dated. Per `BUILD_SPEC_PHASE3.md` §0 the entry
+gate is satisfied: Phase 3 work begins at M8, acceptance tests before code.
+
+## Post-M7 — Template-safe context assembly (2026-07-13)
+
+Diagnosed a live report ("it said it has no memory of my birthday, but the
+fact was injected") to its root cause: the Qwen3.6 chat template renders only
+the first two system messages and silently drops the rest, so every retrieved
+memory since the 2026-07-11 model switch was invisible to the model in any
+session with a core digest or history — while all offline tests and the one
+live grounding eval passed on the shapes that happen to survive. `assemble()`
+now emits exactly one system message (prompt + tool schemas + core + summary)
+and carries retrieved-memory/tool-observation blocks in a user-role message
+before the current request, preserving the §6.1 concatenated block order
+byte-for-byte. BUILD_SPEC §6.4 amended; a new live test renders the fully
+populated context through `/apply-template` and fails if any block sentinel
+is dropped; end-to-end birthday recall verified against the live stack.
+
+## Post-M7 — Gate-2 relevance admission (2026-07-13)
+
+Calibrated raw vector distance against all 225 labeled injections and rejected
+an absolute threshold after relevant/irrelevant ranges overlapped completely.
+Added an optional distance floor plus deployed schema-constrained binary
+admission using the resident generation model, disabled retrieval for pure
+assertions without suppressing their extraction, and added timestamped Gate-2
+review windows that preserve historical verdicts. Corrected duplicate-fact
+golden scoring and eight fact/probe mismatches with explicit assistant
+provenance. Live recall passes 50/54 (92.6%); isolated n=50-per-mode latency
+passes at p95 3.22 s simple and 6.18 s memory. The new Gate-2 judgment window
+is open and needs at least 40 real post-fix verdicts.
+
+## Post-M7 — Phase 2 gate iteration (2026-07-11)
+
+Closed the deletion-vs-review tension found in live validation by amending the §5.1 deletion
+contract: deletion now deterministically scrubs token-matching lines from the served core digest in
+the same transaction, with stale pending candidates no longer blocking review or automatic
+consolidation and job claims made deterministic via rowid tie-breaking. Hardened extraction with
+three deterministic §6.4 filters — smalltalk turns skip the model call, interrogative source
+sentences are rejected, and values must share a contentful token with their span — closing every
+junk-extraction and provenance-laundering case observed live. Added configurable embedding task
+prefixes wired through retrieval, the embed job, and the golden runner, with nomic values in the
+deployed config; live re-measurement showed recall@8 intact and top-1 ordering unchanged, recorded
+honestly as an embedding-model limitation. Gates 4 (resolved) and 2 (mitigations landed) updated in
+PHASE2_GATES.md; thirteen new acceptance tests; suite at 100 passing.
+
+## M7 — Scenario suite, golden evaluation, and release readiness
+
+Completed the Phase 1–2 evaluation surface with a reusable offline golden evaluator, a maintained
+50-fact JSONL corpus, recall@20 scoring, per-probe result details, UTC-stamped JSON report output,
+and a deterministic CLI wrapper. Added the specified 20 scenarios in their exact category counts:
+five session-continuity, four supersession, three deletion/consolidation, three hostile-injection,
+three no-memory, and two crash-recovery cases; injection coverage proves path and offered-tool
+denials plus the one-tool-round ceiling. Added an explicitly selected llama.cpp live smoke, default
+offline collection policy, evaluation-artifact ignores, and a complete README with installation,
+both llama.cpp server commands, service/CLI/auth/testing instructions, and golden-run usage. The
+complete M1–M7 offline suite now contains 82 passing tests with the live test deselected by default,
+Ruff clean, all files formatted, and no dependency or stop-line deviation.
+
+## M6 — Summaries, core memory, deletion, and management interfaces
+
+Implemented cumulative session-window summaries over oldest complete turn pairs with a deterministic
+300-token cap and no raw-turn deletion; versioned core-memory rebuilds with pinned-line preservation,
+line diffs, small-diff auto-application, large-diff review gating, approval, and direct user versions;
+and the full atomic memory deletion contract across content erasure, tombstones, FTS, sqlite-vec,
+events, and a queued core rebuild. Extended the idle worker to schedule and execute due summarize and
+consolidate jobs, and injected the served core digest plus latest cumulative session summary into
+chat context. Added authenticated memory list/search/create/edit/pin/delete and core get/edit/review/
+approve HTTP operations with a matching CLI, secret and budget enforcement, and user-edit embedding
+refresh. Seven M6 verification cases cover window rolling, raw-turn retention, pinned content,
+small/large diff serving, approval and user versions, deletion crash rollback and consolidation,
+HTTP management, and worker scheduling.
+
+## M5 — Hybrid memory retrieval
+
+Implemented sqlite-vec extension loading on every store connection, startup creation and dimension
+validation of `memories_vec`, current-memory embedding writes, stale-memory suppression, and raw
+FTS/KNN rank access through the store boundary. Added hybrid retrieval with safe FTS query
+construction, one-based reciprocal-rank fusion across every lexical and vector list, source-trust
+and recency tie breaks, hard validity/sensitivity filters, per-subject deduplication, and token/count
+budgets with valid empty results. The idle worker now executes embed jobs, and `/chat` runs retrieval
+under a two-second deadline, injects labeled memory blocks, or records pattern-free
+`degraded_retrieval` events before continuing without memory. Eight M5 acceptance cases cover the
+hand-computed RRF fixture, trust ties, filters and deduplication, pure and chat-level zero results,
+error/timeout degradation, and cross-session paraphrased recall through extraction, seeded fake
+embeddings, sqlite-vec, and final context injection.
+
+## M4 — Memory store + extraction
+
+Implemented provenance-first memory persistence with atomic supersession, FTS synchronization,
+conditional vector-row cleanup, tombstone suppression, source-trust and user-pin conflict policy,
+memory audit events, and atomic embedding-job enqueueing. Added schema-constrained turn extraction
+using the verbatim §18.2 contract, user-turn-only source-span validation, deterministic candidate
+validation, credential/high-entropy rejection with pattern-only events, and explicit/inferred source
+classification. Added the SQLite job interface and in-process extract-only worker with priority and
+`run_after` claiming, interactive idle gating, graceful/restart recovery, bounded retries, and dead
+job events; FastAPI now tracks active chats and owns the worker lifecycle. Fourteen M4 acceptance
+cases cover supersession rollback and FTS state, non-verbatim provenance, every required secret
+shape, pinned and higher-trust conflicts, inferred-source handling, tombstone non-resurrection,
+idle gating, embedding enqueueing, and retry exhaustion.
+
+## M3 — Context assembly + router + tools
+
+Implemented the cache-aware context builder with byte-stable block rendering, explicit trust and
+source labels, category and total-budget enforcement, configured request reservation, and
+priority admission that never truncates the system policy or current request. Added the pure
+rules router, transactional session-and-turn snapshot loading, a typed tool registry with input
+schema validation, and workspace-rooted `read_file`/`search_files` builtins behind a three-second,
+200 KB-capped, fully audited gateway. `/chat` now offers schemas only for rule-selected tools,
+uses structured control output, inserts tool results as untrusted context, and performs exactly
+one plain final model call after at most one tool execution. Under budget pressure, surviving
+turn history is always a contiguous newest suffix — older turns never bridge a gap left by a
+dropped newer turn. Twelve M3 acceptance tests cover exact block order, overflow behavior,
+history contiguity, routing, relative/absolute/symlink containment, symlinked-directory
+no-follow in `search_files`, output limits, workspace isolation, allowlisting, audit events,
+and the one-tool-round ceiling.
+
+## M2 — LLM client + minimal chat
+
+Implemented the async llama.cpp client (`chat`, `chat_structured` via `response_format
+json_schema`, `embed`), the deterministic offline fake with canned responses and seeded-hash
+embeddings, the FastAPI app with `POST /chat` and `/health` behind an app factory plus a lazy
+ASGI entry point for uvicorn, and the interactive chat REPL. `/chat` assembles the verbatim §6.2
+system prompt with prior turns, calls the LLM, and commits through the M1 turn contract,
+returning `{session_id, turn_id, response, trace_id}`; storage failures map to 500 with the
+trace_id and commit nothing. The structured-output fallback (retry once, fall back to plain
+chat, append `invalid_control_output`) is implemented and tested ahead of its M3 wiring. Bearer
+auth is enforced on every route when the host is not 127.0.0.1, and a non-localhost bind with an
+empty token is refused. Thirteen acceptance tests cover the round trip, context assembly,
+failure paths, auth, and the fake; verified end-to-end against a stub OpenAI-compatible server
+through uvicorn and the CLI.
+
+## M1 — Store + turn commit
+
+Implemented validated TOML configuration with all shipped defaults, spec-format IDs and UTC
+timestamps, WAL/foreign-key SQLite connections, transactional numbered migrations, append-only
+events, session CRUD, and the atomic user/assistant turn commit with optimistic concurrency,
+event emission, and extraction-job enqueueing. Acceptance coverage verifies rollback after an
+injected mid-transaction failure, a single optimistic retry followed by failure, stale-version
+reload, strictly increasing event sequence numbers, idempotent migrations, database pragmas, and
+configuration defaults.

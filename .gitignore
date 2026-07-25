@@ -26,12 +26,11 @@ harness.db*
 .DS_Store
 Thumbs.db
 
-# Environment
-.env
-.env.local
+# Environment. The glob is deliberate: a mistyped name (.env] was found in the
+# working tree on 2026-07-25) still holds a live HARNESS_TOKEN.
+.env*
 
 # Eval results
-eval/results.json
 golden-report.json
 golden.db*
 # Personal, usage-derived golden corpus (may contain private facts)

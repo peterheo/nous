@@ -671,6 +671,19 @@ The generated database and report are local evaluation artifacts and should not 
 - `GET`, `POST /ingest/source`; `POST /ingest/source/{id}/disable`
 - `GET /ingest/review`; `POST /ingest/review/{id}/resolve`
 
+### The `x-nous-tool-execution` header
+
+Every state-changing endpoint that a tool must never reach — all `/memory` and
+`/core-memory` mutations, `/task/{id}/confirm`, the partition, digest, grant,
+MCP, schedule and ingest operator surfaces — returns `403` when a request
+carries `x-nous-tool-execution`. Any component that makes an HTTP call to this
+API *on behalf of a tool execution* MUST attach the header. Nothing in
+`harness/` or `servers/` does so today: what actually keeps a tool off
+`127.0.0.1` is the egress executor's private-address denial, which now also
+pins the connection to the vetted IP. The header is defence in depth behind
+that, kept in place so the guard already exists if such a component is ever
+added.
+
 All memory, event, session, task, plan, action, external-call disclosure, checkpoint, core, and job
 state lives in one SQLite database. File tools are restricted to `[workspace].root`; all network
 access is mediated by exact-host egress policy and durable action records; only the separate

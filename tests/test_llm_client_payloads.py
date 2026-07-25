@@ -12,7 +12,7 @@ from harness.llm.client import LLMClient, StructuredOutputError, TruncatedOutput
 def captured(monkeypatch):
     calls: list[dict] = []
 
-    async def fake_post(base_url, path, payload, timeout):
+    async def fake_post(base_url, path, payload, timeout, **kwargs):
         calls.append(payload)
         return {"choices": [{"message": {"content": "{}"}}]}
 
@@ -60,7 +60,7 @@ async def test_plain_chat_keeps_server_default_temperature(captured):
 
 
 def _responder(monkeypatch, choice: dict) -> None:
-    async def fake_post(base_url, path, payload, timeout):
+    async def fake_post(base_url, path, payload, timeout, **kwargs):
         return {"choices": [choice]}
 
     monkeypatch.setattr(LLMClient, "_post", staticmethod(fake_post))

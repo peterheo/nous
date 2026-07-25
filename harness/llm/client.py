@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import random
 from typing import Any, Protocol
 
 import httpx
 
 from harness.config import EmbeddingSettings, LLMSettings
+from harness.ids import utc_now
 
 Message = dict[str, str]
 
@@ -43,9 +46,22 @@ class LLMProvider(Protocol):
 class LLMClient:
     """Structured output is requested only via ``response_format json_schema``."""
 
-    def __init__(self, llm: LLMSettings, embeddings: EmbeddingSettings) -> None:
+    def __init__(
+        self,
+        llm: LLMSettings,
+        embeddings: EmbeddingSettings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self._llm = llm
         self._embeddings = embeddings
+        self._transport = transport
+        self._clients: dict[str, httpx.AsyncClient] = {}
+        # Surfaced by /health. Reachability is never probed inline — health has
+        # to stay cheap and offline-safe — so the most recent real call is what
+        # the operator gets.
+        self.last_call_at: str | None = None
+        self.last_call_ok: bool | None = None
 
     async def chat(self, messages: list[Message]) -> str:
         payload = {
@@ -54,7 +70,11 @@ class LLMClient:
             "max_tokens": self._llm.max_output_tokens_chat,
         }
         data = await self._post(
-            self._llm.base_url, "/v1/chat/completions", payload, self._llm.timeout_s
+            self._llm.base_url,
+            "/v1/chat/completions",
+            payload,
+            self._llm.timeout_s,
+            retry_transport_error=True,
         )
         return data["choices"][0]["message"]["content"]
 
@@ -86,7 +106,11 @@ class LLMClient:
             },
         }
         data = await self._post(
-            self._llm.base_url, "/v1/chat/completions", payload, self._llm.timeout_s
+            self._llm.base_url,
+            "/v1/chat/completions",
+            payload,
+            self._llm.timeout_s,
+            retry_transport_error=True,
         )
         choice = data["choices"][0]
         content = choice["message"]["content"]
@@ -114,6 +138,8 @@ class LLMClient:
         return parsed
 
     async def embed(self, text: str) -> list[float]:
+        # Deliberately no retry: the chat path's embed call runs inside a 2 s
+        # deadline and fails fast into its degraded_retrieval handler.
         data = await self._post(
             self._embeddings.base_url,
             "/v1/embeddings",
@@ -122,11 +148,58 @@ class LLMClient:
         )
         return data["data"][0]["embedding"]
 
-    @staticmethod
+    def _client_for(self, base_url: str) -> httpx.AsyncClient:
+        """One long-lived client per server, so the TLS/TCP setup is paid once.
+
+        Previously every generation and embed call built and tore down its own
+        client — a full handshake over the tailnet per call, including the embed
+        that sits inside the chat path's 2 s retrieval deadline.
+        """
+        client = self._clients.get(base_url)
+        if client is None:
+            client = httpx.AsyncClient(base_url=base_url, transport=self._transport)
+            self._clients[base_url] = client
+        return client
+
+    async def aclose(self) -> None:
+        """Close the pooled clients; called from the API lifespan on shutdown."""
+        clients, self._clients = list(self._clients.values()), {}
+        for client in clients:
+            await client.aclose()
+
     async def _post(
-        base_url: str, path: str, payload: dict[str, Any], timeout: float
+        self,
+        base_url: str,
+        path: str,
+        payload: dict[str, Any],
+        timeout: float,
+        *,
+        retry_transport_error: bool = False,
     ) -> dict[str, Any]:
-        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
-            response = await client.post(path, json=payload)
-            response.raise_for_status()
+        client = self._client_for(base_url)
+        attempts = 2 if retry_transport_error else 1
+        for attempt in range(attempts):
+            try:
+                response = await client.post(path, json=payload, timeout=timeout)
+            except httpx.TransportError:
+                # Connect/timeout/protocol failures only — never a status code,
+                # which is the server's answer and not a blip. One retry, because
+                # interactive chat has no job-level retry behind it and the user
+                # sees the failure directly.
+                if attempt + 1 >= attempts:
+                    self._record_call(ok=False)
+                    raise
+                await asyncio.sleep(random.uniform(0.05, 0.15))
+                continue
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError:
+                self._record_call(ok=False)
+                raise
+            self._record_call(ok=True)
             return response.json()
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _record_call(self, *, ok: bool) -> None:
+        self.last_call_at = utc_now()
+        self.last_call_ok = ok

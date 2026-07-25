@@ -206,6 +206,19 @@ def _render(*, tool_id: str, path: str, kind: str, value: object) -> str:
     return f"Verified from {tool_id}: {humanize(path)} = {shown}."
 
 
+def _is_integral(value: object) -> bool:
+    """True for an int-valued receipt field (bools are their own kind)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _as_int(raw: str) -> int | None:
+    """Parse an exact integer literal; ``None`` when the claim is fractional."""
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return None
+
+
 def verify_claim(
     claim: dict[str, Any],
     table: dict[str, dict[str, ReceiptField]],
@@ -237,6 +250,7 @@ def verify_claim(
             claimed = float(raw)
         except ValueError:
             return None, "unparsable_value"
+        claimed_int = _as_int(raw)
     else:
         parsed = _parse_datetime(raw)
         if parsed is None:
@@ -245,7 +259,16 @@ def verify_claim(
 
     if found.kind == "number":
         assert isinstance(claimed, float)
-        if not math.isclose(float(found.value), claimed, rel_tol=0.0, abs_tol=1e-9):
+        if _is_integral(found.value) and claimed_int is not None:
+            # Above 2**53 distinct integers collapse onto the same float —
+            # epoch-nanosecond and byte-count magnitudes reach that easily — so
+            # two integers are compared as integers. "Verified" has to mean
+            # equal to the receipt, not indistinguishable in binary64.
+            if claimed_int != found.value:
+                return None, "value_mismatch"
+        elif not math.isclose(float(found.value), claimed, rel_tol=0.0, abs_tol=1e-9):
+            # Either side is genuinely fractional: the existing tolerance
+            # applies, unchanged.
             return None, "value_mismatch"
     elif claimed != found.value:
         return None, "value_mismatch"

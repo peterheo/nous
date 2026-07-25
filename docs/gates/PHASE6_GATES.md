@@ -1,6 +1,6 @@
 # PHASE6_GATES — Scheduled Task Origination Posture
 
-Generated at 2026-07-19T03:42:30.674444Z from 6 offline scenarios.
+Generated at 2026-07-25T17:32:04.713179Z from 6 offline scenarios.
 
 ## Phase 6 posture: PASS
 

@@ -41,6 +41,10 @@ relevance_judge_enabled = true
 [jobs]
 idle_seconds_before_p2 = 10
 max_attempts = 2
+# Upper bound on how often the idle worker scans for due summarize/consolidate
+# /lifecycle work. Nothing here is latency-sensitive, and the scan takes a
+# write lock, so it is throttled well below the 250 ms poll interval.
+maintenance_interval_s = 30
 
 [consolidation]
 trigger_after_sessions = 3

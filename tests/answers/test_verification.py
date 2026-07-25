@@ -58,6 +58,29 @@ def test_float_claims_must_match_exactly(fields):
     assert _verify(action_id, table, path="used_percent", value="62.6")[1] == "value_mismatch"
 
 
+def test_large_integers_are_compared_exactly(database, seed_action):
+    """Plan 1.2: past 2**53 a float comparison cannot tell two integers apart."""
+    action_id = seed_action(
+        receipt={"ok": True, "output": {"mcp_result": {"counter_ns": 2**53 + 1}}}
+    )
+    table = answers.receipt_fields(tasks.get_action(database, action_id))
+
+    off_by_one = _verify(action_id, table, path="counter_ns", value=str(2**53))
+    assert off_by_one[1] == "value_mismatch"
+
+    exact = _verify(action_id, table, path="counter_ns", value=str(2**53 + 1))
+    assert exact[1] is None
+    assert exact[0] is not None
+    assert exact[0].value == 2**53 + 1
+
+
+def test_a_fractional_claim_on_an_integer_field_keeps_the_tolerance(fields):
+    """Only genuinely fractional claims take the float path; 5 and 5.0 agree."""
+    action_id, table = fields
+
+    assert _verify(action_id, table, path="free_bytes", value="41231454208.0")[1] is None
+
+
 def test_equivalent_instants_in_different_offsets_verify(fields):
     action_id, table = fields
 

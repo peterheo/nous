@@ -91,6 +91,20 @@ def get(database: Database, event_id: str) -> Event:
     return _from_row(row)
 
 
+def list_by_types(database: Database, types: tuple[str, ...], *, limit: int = 200) -> list[Event]:
+    """Return the newest events of the given types, oldest first."""
+    if not types:
+        return []
+    placeholders = ",".join("?" for _ in types)
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM events WHERE type IN ({placeholders}) "  # noqa: S608 - placeholders
+            "ORDER BY event_seq DESC LIMIT ?",
+            (*types, limit),
+        ).fetchall()
+    return [_from_row(row) for row in reversed(rows)]
+
+
 def latest_for_task(database: Database, task_id: str, event_type: str) -> Event | None:
     """Return the newest event of one type for a task, if present."""
     with closing(database.connect()) as connection:

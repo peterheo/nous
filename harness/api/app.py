@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import sqlite3
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from harness.config import Settings, estimate_tokens, load
 from harness.context.assemble import ContextItem, append_tool_observation, assemble
+from harness.diagnostics import describe_error, get_logger
 from harness.grants import ledger as grant_ledger
 from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
@@ -31,6 +33,7 @@ from harness.store import contradictions as contradiction_store
 from harness.store import core, events, memories, sessions, summaries, tasks
 from harness.store import grants as grant_store
 from harness.store import ingest as ingest_store
+from harness.store import jobs as job_store
 from harness.store import mcp as mcp_store
 from harness.store import schedules as schedule_store
 from harness.store.db import Database, initialize, initialize_vector, transaction
@@ -61,6 +64,14 @@ action."""
 # 2 s deterministic-retrieval deadline and sits inside the memory-mode latency
 # budget (§7: p95 ≤ 30 s) with the final response call.
 JUDGE_DEADLINE_S = 15.0
+
+_log = get_logger("api")
+
+# Watchdog bounds for the background worker task (see ``supervise_worker``).
+WORKER_RESTART_DELAY_S = 5.0
+WORKER_MAX_RESTARTS_PER_HOUR = 12
+# A worker that has not completed an iteration in this long is not polling.
+WORKER_STALL_SECONDS = 60.0
 
 CONTROL_SCHEMA_NAME = "control"
 CONTROL_SCHEMA: dict[str, Any] = {
@@ -421,7 +432,43 @@ def create_app(
         schedule_settings=settings.schedules,
         scheduled_budget_defaults=settings.scheduled_budget_snapshot(),
         lifecycle_settings=settings.lifecycle,
+        maintenance_interval_s=settings.jobs.maintenance_interval_s,
     )
+
+    async def supervise_worker() -> None:
+        """Keep the worker loop running, and make a hard-broken loop visible.
+
+        ``Worker.run`` now survives its own iteration failures, so reaching the
+        end of it means the recovery path itself broke. Restart it, but bounded:
+        a loop that cannot stay up becomes a loud, slow restart cycle rather
+        than a hot one or a silent stop.
+        """
+        restarts: list[float] = []
+        while True:
+            try:
+                await worker.run()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                fields = describe_error(error)
+                _log.error(
+                    "worker loop raised out of its recovery path (%s): %s",
+                    fields["error_type"],
+                    fields["error_detail"],
+                )
+            else:
+                _log.error("worker loop ended unexpectedly")
+            now = time.monotonic()
+            restarts = [at for at in restarts if now - at < 3600.0]
+            if len(restarts) >= WORKER_MAX_RESTARTS_PER_HOUR:
+                _log.critical(
+                    "worker restarted %d times in the last hour; giving up until "
+                    "the process is restarted",
+                    len(restarts),
+                )
+                return
+            restarts.append(now)
+            await asyncio.sleep(WORKER_RESTART_DELAY_S)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -430,15 +477,27 @@ def create_app(
                 if server.enabled:
                     try:
                         await mcp_manager.connect(_mcp_server_config(server, settings))
-                    except Exception:
+                    except Exception as error:
+                        fields = describe_error(error)
+                        _log.warning(
+                            "MCP server %s failed to connect at startup (%s): %s",
+                            server.name,
+                            fields["error_type"],
+                            fields["error_detail"],
+                        )
                         with transaction(database) as connection:
                             events.append(
                                 connection,
                                 trace_id=new_id("trace"),
                                 event_type="mcp_server_connect_failed",
-                                payload={"name": server.name, "server_id": server.server_id},
+                                payload={
+                                    "name": server.name,
+                                    "server_id": server.server_id,
+                                    **fields,
+                                },
                             )
-        task = asyncio.create_task(worker.run())
+        task = asyncio.create_task(supervise_worker())
+        _app.state.worker_task = task
         try:
             yield
         finally:
@@ -446,6 +505,12 @@ def create_app(
             with suppress(asyncio.CancelledError):
                 await task
             await mcp_manager.shutdown()
+            # The long-lived HTTP clients outlive individual requests, so the
+            # lifespan is what closes their pools.
+            for closable in (llm, gateway.egress):
+                aclose = getattr(closable, "aclose", None)
+                if aclose is not None:
+                    await aclose()
 
     app = FastAPI(
         title="harness",
@@ -467,8 +532,54 @@ def create_app(
             activity.chat_finished()
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
+    async def health() -> dict[str, Any]:
+        """Report what is actually running, not a constant.
+
+        Deliberately cheap and offline-safe: no probe of the generation or
+        embedding server, only the timestamp of the last call the harness
+        itself made. Worker death, a stalled loop and a dead-job backlog were
+        all invisible to ``docker ps`` and to the operator before this.
+        """
+        queue = job_store.status_counts(database)
+        task = getattr(app.state, "worker_task", None)
+        stalled_for = time.monotonic() - worker.last_iteration_at
+        # No task means the lifespan never ran (tests constructing the app
+        # directly); that is not a stalled worker.
+        running = task is not None and not task.done()
+        stalled = running and stalled_for > WORKER_STALL_SECONDS
+        degraded = queue["dead"] > 0 or (task is not None and (not running or stalled))
+        report: dict[str, Any] = {
+            "status": "degraded" if degraded else "ok",
+            "worker": {
+                "alive": running,
+                "seconds_since_last_iteration": round(stalled_for, 3),
+                "crash_count": worker.crash_count,
+            },
+            "jobs": {key: queue[key] for key in ("queued", "running", "dead")},
+        }
+        last_call_at = getattr(llm, "last_call_at", None)
+        if last_call_at is not None:
+            report["llm"] = {"last_call_at": last_call_at, "last_call_ok": llm.last_call_ok}
+        return report
+
+    def _require_operator_context(http_request: Request) -> None:
+        """Refuse a request that declares itself a tool execution.
+
+        Contract for the ``x-nous-tool-execution`` header: any component that
+        makes an HTTP call to this API *on behalf of a tool execution* MUST
+        attach it. Nothing in ``harness/`` or ``servers/`` makes such a call
+        today, so the header is defence in depth behind the egress private-IP
+        denial (which is what actually keeps a tool off 127.0.0.1) — not the
+        primary control. Keep it attached to every state-changing endpoint a
+        tool context must never reach, so the guard is already in place if such
+        a component is ever added.
+        """
+        if "x-nous-tool-execution" in http_request.headers:
+            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
+
+    def require_operator_context(request: Request) -> None:
+        """Route-dependency form of the same guard."""
+        _require_operator_context(request)
 
     async def require_mcp_operator(request: Request) -> None:
         if not settings.mcp.enabled:
@@ -538,6 +649,13 @@ def create_app(
         try:
             await mcp_manager.connect(_mcp_server_config(server, settings))
         except Exception as error:
+            fields = describe_error(error)
+            _log.warning(
+                "enabling MCP server %s failed (%s): %s",
+                name,
+                fields["error_type"],
+                fields["error_detail"],
+            )
             mcp_store.set_enabled(database, name, False, trace_id=new_id("trace"))
             raise HTTPException(status_code=502, detail="MCP server connection failed") from error
         return asdict(server)
@@ -884,7 +1002,9 @@ def create_app(
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
-    @app.post("/task/{task_id}/confirm")
+    # Confirmation is *the* human act in the design: a tool execution must
+    # never be able to authorize the action it is part of.
+    @app.post("/task/{task_id}/confirm", dependencies=[Depends(require_operator_context)])
     async def confirm_task(task_id: str, request: TaskConfirm) -> dict[str, Any]:
         try:
             return asdict(
@@ -931,7 +1051,11 @@ def create_app(
             )
         ]
 
-    @app.post("/memory/{memory_id}/lifecycle", response_model=MemoryResponse)
+    @app.post(
+        "/memory/{memory_id}/lifecycle",
+        response_model=MemoryResponse,
+        dependencies=[Depends(require_operator_context)],
+    )
     async def set_memory_lifecycle(
         memory_id: str, request: LifecycleStatusRequest
     ) -> MemoryResponse:
@@ -977,10 +1101,6 @@ def create_app(
     @app.get("/lifecycle/report")
     async def lifecycle_report() -> dict[str, Any]:
         return memory_lifecycle.expiry_report(database)
-
-    def _require_operator_context(http_request: Request) -> None:
-        if "x-nous-tool-execution" in http_request.headers:
-            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
 
     def _digest_item_detail(item: contradiction_store.DigestItem) -> dict[str, Any]:
         detail: dict[str, Any] = {
@@ -1101,7 +1221,11 @@ def create_app(
             "created_at": correction.created_at,
         }
 
-    @app.post("/memory", response_model=MemoryResponse)
+    @app.post(
+        "/memory",
+        response_model=MemoryResponse,
+        dependencies=[Depends(require_operator_context)],
+    )
     async def create_memory(request: MemoryCreate) -> MemoryResponse:
         if request.type != "semantic":
             raise HTTPException(status_code=422, detail="M6 accepts semantic memories only")
@@ -1156,7 +1280,11 @@ def create_app(
             ],
         }
 
-    @app.patch("/memory/{memory_id}", response_model=MemoryResponse)
+    @app.patch(
+        "/memory/{memory_id}",
+        response_model=MemoryResponse,
+        dependencies=[Depends(require_operator_context)],
+    )
     async def patch_memory(memory_id: str, request: MemoryPatch) -> MemoryResponse:
         try:
             old = memories.get(database, memory_id)
@@ -1202,7 +1330,11 @@ def create_app(
         except LookupError as error:
             raise HTTPException(status_code=404, detail="memory not found") from error
 
-    @app.delete("/memory/{memory_id}", status_code=204)
+    @app.delete(
+        "/memory/{memory_id}",
+        status_code=204,
+        dependencies=[Depends(require_operator_context)],
+    )
     async def delete_memory(memory_id: str) -> None:
         try:
             memories.delete(database, memory_id, trace_id=new_id("trace"))
@@ -1224,7 +1356,11 @@ def create_app(
         value = core.pending(database, partition=_partition_or_422(partition))
         return _core_response(value) if value else None
 
-    @app.put("/core-memory", response_model=CoreResponse)
+    @app.put(
+        "/core-memory",
+        response_model=CoreResponse,
+        dependencies=[Depends(require_operator_context)],
+    )
     async def put_core_memory(request: CorePut, partition: str = "personal") -> CoreResponse:
         match = secrets.check(request.content)
         if match is not None:
@@ -1241,7 +1377,11 @@ def create_app(
             )
         )
 
-    @app.post("/core-memory/approve", response_model=CoreResponse)
+    @app.post(
+        "/core-memory/approve",
+        response_model=CoreResponse,
+        dependencies=[Depends(require_operator_context)],
+    )
     async def approve_core_memory(partition: str = "personal") -> CoreResponse:
         try:
             return _core_response(
@@ -1403,7 +1543,16 @@ def create_app(
                 trace_id=trace_id,
                 injected_memory_ids=[item.source_id for item in retrieved],
             )
-        except Exception:  # §6.1: any storage failure → 500 + trace_id, nothing partial
+        except Exception as error:  # §6.1: any storage failure → 500 + trace_id, nothing partial
+            # The store is the failing component here, so the event table is
+            # exactly the channel that may be unavailable: log to stderr.
+            fields = describe_error(error)
+            _log.error(
+                "turn commit failed for trace %s (%s): %s",
+                trace_id,
+                fields["error_type"],
+                fields["error_detail"],
+            )
             return JSONResponse(
                 status_code=500,
                 content={"detail": "storage failure", "trace_id": trace_id},
