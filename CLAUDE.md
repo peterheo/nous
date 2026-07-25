@@ -16,7 +16,11 @@ stop-line amendment its §0.2 names exhaustively; its M23 entry gate requires
 Phase 5 fully built first. Phase 7 (passive ingestion and memory provenance)
 was ratified, built, and posture-verified (M26–M29, 2026-07-19);
 `BUILD_SPEC_PHASE7.md` governs it with zero stop-line amendments and
-`PHASE7_GATES.md` records its green posture. Phase 8 (memory lifecycle) was
+`PHASE7_GATES.md` records its green posture. Ingestion is **live, not
+dormant**: `[ingest].enabled = true` since 2026-07-22 (commit `8587c39`), with
+two operator-registered MCP sources (`exa-documents`, `calendar-events`), each
+scoped by an exact per-tool allowlist (DECISIONS.md 2026-07-22). Phase 8
+(memory lifecycle) was
 ratified 2026-07-24 by operator waiver of its unmet entry-gate evidence
 (DECISIONS.md entry of that date), then built and posture-verified
 (M30–M33, 2026-07-24, `docs/gates/PHASE8_GATES.md`);
@@ -47,6 +51,40 @@ proposed): tool observations get in-place token redaction with a re-scan
 backstop and a >10-redaction density cutoff. Implementation and the required
 live sqlite.org/wal.html re-verification completed 2026-07-19.
 
+**Artifact memory** is the one shipped feature that belongs to no phase. Built
+2026-07-22 (commit `a616415`) from
+`docs/plans/TOOL_AND_ANSWER_MEMORY_IMPLEMENTATION_PLAN.md` — Stages A and B
+only, that plan's own §13 recommended first delivery — and recorded in
+`build_history/phase5/verification/TOOL_ACTION_MEMORY_IMPLEMENTATION_2026-07-22.md`.
+It is **live** (`[artifact_memory].enabled = true`): a successful Google
+Calendar `create_event`/`get_event`/`update_event` action inside a dispatched
+task enqueues a `distill_action` job in the same transaction as its
+`action_completed` event, and the P2 worker deterministically projects six
+receipt fields into an episodic `tool_observation` memory with
+`memory_artifact_sources` provenance. There is no model call on that path, so
+hostile calendar text is inert by construction. As of 2026-07-25 it has
+produced exactly one artifact row in production. Note that the plan is a plan,
+not a spec: it carries no normative or stop-line authority, and extending the
+feature needs a DECISIONS.md entry.
+
+**Stage D (verified answer claims)** was built 2026-07-25 by operator direction
+(DECISIONS.md that date; record in
+`build_history/plans/STAGE_D_IMPLEMENTATION_2026-07-25.md`). A completed task
+enqueues `distill_answer`; the model proposes
+`{subject_key, action_id, field_path, value}` under a schema with **no prose
+field**, code verifies the value against the normalized receipt field, and the
+memory value is rendered from that verified field — so no model-authored text
+ever enters memory. Only numbers, booleans, and timestamps are citable, which
+keeps attacker-controlled receipt strings structurally uncitable. It lands
+**dormant** (`answer_distillation_enabled = false`) with
+`answer_distillation_shadow = true`, and all its thresholds are provisional
+placeholders. Enabling is two steps: switch on with shadow left true, review
+the `answer_claim_shadow` events, then set shadow false. Do not shortcut that —
+there is no non-injectable fallback, because the `memories` CHECK in
+`0006_ingest.sql` requires `injection_allowed = 1` on every non-external row,
+making a non-injectable `assistant_claim` schema-illegal. Plan Stages C and E
+remain unbuilt.
+
 ## Repository layout
 Authored documentation lives under `docs/` (reorganized 2026-07-20):
 - `docs/specs/` — normative build specs; `docs/specs/drafts/` holds the
@@ -55,6 +93,9 @@ Authored documentation lives under `docs/` (reorganized 2026-07-20):
   `DESIGN_*` notes.
 - `docs/gates/` — generated phase-posture reports (`PHASE*_GATES.md`).
 - `docs/operations/` — operations plans (`OPERATIONS_DURABILITY.md`).
+- `docs/plans/` — implementation plans for non-phase work
+  (`TOOL_AND_ANSWER_MEMORY_IMPLEMENTATION_PLAN.md`). Plans are not specs: they
+  carry no MUST/MUST NOT authority and amend no stop line.
 - `docs/project/` — living project records (`RISKS.md`, `DECISIONS.md`,
   `PROGRESS.md`).
 - `docs/phase3/` — legacy Phase 3 records.
@@ -125,8 +166,12 @@ still in the project root pending commit of in-flight edits, then move into
   gate was satisfied by Phase 5 M18–M21 and its green posture report.
 - Phase 7 proceeds M26→M29 strictly in order per `BUILD_SPEC_PHASE7.md`.
   M26–M29 are complete. Phase 5 and Phase 6 dependency gates remain green and
-  the renewed durable-ingestion risks stay accepted. The feature remains
-  dormant: `[ingest].enabled = false`, with zero shipped source rows.
+  the renewed durable-ingestion risks stay accepted. The feature is **enabled
+  and carrying real data** — `[ingest].enabled = true` since 2026-07-22 — so
+  treat any change here as touching live behavior, not a dormant path.
+  Measured 2026-07-25: 2 sources, 18 items all extracted with none tombstoned,
+  and 41 external memories (21 `external_document`, 20 `external_calendar`).
+  Widening a source's exact tool allowlist is an operator-recorded act.
 - Phase 8 proceeds M30→M33 strictly in order per `BUILD_SPEC_PHASE8.md`.
   M30–M33 are complete and `PHASE8_GATES.md` records its green posture.
   Entry was by operator waiver (2026-07-24), so all Phase 8 thresholds are
@@ -212,9 +257,10 @@ follows semantic versioning while it is pre-1.0:
   version on their own.
 - **MINOR** (`0.x.0`): a new backward-compatible capability reaches "done" —
   completing a phase and its posture gate, shipping a new local or MCP tool,
-  or enabling a previously dormant feature (e.g. flipping `[ingest].enabled`
-  on with shipped source rows). No breaking change to the SQLite schema, the
-  HTTP API, or the three inviolable transaction contracts.
+  or enabling a previously dormant feature (as `[ingest].enabled` was on
+  2026-07-22 and `[schedules].enabled` on 2026-07-25; the remaining dormant
+  switches are `[lifecycle]` and `[grants]`). No breaking change to the SQLite
+  schema, the HTTP API, or the three inviolable transaction contracts.
 - **MAJOR** (`x.0.0`): a breaking change to a durable contract — a
   non-backward-compatible SQLite schema migration, any change to the three
   inviolable transaction contracts (turn commit, supersession, deletion), an
@@ -256,6 +302,20 @@ gate); that bump is when the full offline suite must be green.
 - Respect `BUILD_SPEC_PHASE7.md` §9 and its zero-amendment rule: ingestion
   occurs only inside dispatched task actions, external content is inert data,
   and external memory has no automatic path over human facts or into core.
+- Artifact-memory distillation stays deterministic and closed. Its eligible
+  set is a hardcoded allowlist in two places that MUST agree: the
+  `{None, "calendar_event"}` check in `harness/tools/registry.py` and the
+  tool-name tag in `harness/mcp/manager.py`. `[artifact_memory]` config narrows
+  that set; it never widens it. Adding an artifact type or an LLM-backed
+  projector is a new capability needing a DECISIONS.md entry first (as Stage D
+  got on 2026-07-25), and no tool may opt itself into memory through its own
+  output.
+- Answer claims verify values, not citations. The model may never supply prose
+  that reaches memory: the proposal schema carries no free-text field, stored
+  values are rendered by `harness/memory/answers.py` from the verified receipt
+  field, and only numbers, booleans, and timestamps are citable. Do not add a
+  string kind, a prose field, or a span-only check — each one reopens either
+  the injection path or the entailment gap the typed design exists to close.
 - Respect `BUILD_SPEC_PHASE8.md` §9 and its zero-amendment rule: no automatic
   memory deletion for any lifecycle reason, no model-initiated contradiction
   resolution, no partition context from model output or retrieved content,

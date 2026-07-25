@@ -21,7 +21,7 @@ from harness.config import ContextSettings, IngestSettings, MemorySettings
 from harness.context.assemble import ContextItem
 from harness.ids import new_id
 from harness.llm.client import LLMProvider, StructuredOutputError, TruncatedOutputError
-from harness.store import core, events, sessions, tasks
+from harness.store import core, events, jobs, sessions, tasks
 from harness.store.db import Database
 from harness.temporal import relative_calendar_year_error
 from harness.tools.gateway import ToolGateway, ToolResult
@@ -1064,12 +1064,28 @@ async def run_iteration(
                 payload=payload,
             )
             return
+
+        def enqueue_answer_distillation(connection, event) -> None:
+            # Enqueued unconditionally, like distill_action: the worker owns the
+            # enabled check, so a dormant deployment still records the intent.
+            jobs.enqueue_in_transaction(
+                connection,
+                kind="distill_answer",
+                payload={
+                    "task_id": task_id,
+                    "source_event_id": event.event_id,
+                    "trace_id": trace_id,
+                    "session_id": event.session_id,
+                },
+            )
+
         tasks.transition(
             database,
             task_id,
             "completed",
             trace_id=trace_id,
             result=decision["result"],
+            after_event=enqueue_answer_distillation,
         )
     else:
         tasks.transition(

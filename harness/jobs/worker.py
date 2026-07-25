@@ -180,6 +180,7 @@ class Worker:
             self.database,
             kinds={
                 "distill_action",
+                "distill_answer",
                 "extract",
                 "embed",
                 "summarize",
@@ -203,6 +204,19 @@ class Worker:
                     self.agent_registry,
                     settings=self.artifact_memory_settings,
                     action_id=str(job.payload["action_id"]),
+                    source_event_id=str(job.payload["source_event_id"]),
+                    trace_id=trace_id,
+                )
+            elif job.kind == "distill_answer":
+                if self.artifact_memory_settings is None:
+                    raise ValueError("artifact memory worker is not configured")
+                from harness.memory.answers import distill_answer
+
+                await distill_answer(
+                    self.database,
+                    self.llm,
+                    settings=self.artifact_memory_settings,
+                    task_id=str(job.payload["task_id"]),
                     source_event_id=str(job.payload["source_event_id"]),
                     trace_id=trace_id,
                 )

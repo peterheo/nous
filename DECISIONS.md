@@ -1,5 +1,78 @@
 # Decisions
 
+## Stage D built with typed verification instead of span support (2026-07-25)
+
+Peter directed implementation of Stage D (supported answer memory) from
+`docs/plans/TOOL_AND_ANSWER_MEMORY_IMPLEMENTATION_PLAN.md`. This entry is the
+record the `CLAUDE.md` artifact-memory rule requires before an LLM-backed
+projector may be written, and it is the authority for the deviations below.
+The plan is a plan, not a spec; nothing here amends a stop line.
+
+**The design deviates from plan §6.2 and §6.3 on how support is checked.** The
+plan verifies that a model-cited source span appears verbatim in the receipt.
+That proves the quote is real; it does not prove the quote *supports* the
+claim, so a model may cite a genuine field and attach a wrong assertion to it —
+cite `start=...T09:00:00-04:00` and claim "your appointment is at 10am."
+Instead the claim itself is typed. The model emits
+`{subject_key, action_id, field_path, value}` and no prose; code parses the
+value by the field's kind and compares it against the normalized receipt field.
+Dates compare as instants, so `2026-07-01T08:00:00-04:00` verifies against
+`12:00:00Z` while a different instant does not. The stored memory value is then
+*rendered from the verified field* by `_render`, and its label is derived from
+the field path by `humanize`. The model therefore chooses which fact is worth
+keeping and how to key it, and never what the fact says. No model-authored free
+text reaches memory, which is what makes an `assistant_claim` row safe to
+inject at all.
+
+**Only numbers, booleans, and ISO-8601 timestamps are citable.** Strings are
+excluded outright. Search and fetch receipts carry attacker-controlled text,
+and a citable string field would let that text into memory carrying a
+verifier's blessing. The narrowing is deliberate and costs real recall: it
+cannot capture "you have three meetings Thursday" unless a receipt states the
+count as a number. Accepted for v1.
+
+**Shadow mode replaces the plan's non-injectable fallback, because that
+fallback is schema-illegal.** Plan §4.1 stores unsupported claims with
+`injection_allowed = false`, but the `memories` CHECK added in
+`0006_ingest.sql` requires `injection_allowed = 1` on every non-external row.
+A non-injectable `assistant_claim` cannot exist. Every written claim is
+therefore injectable, verification is the only gate, and the §12 precision
+review is served instead by `answer_distillation_shadow` (default true): claims
+are proposed, verified, and recorded as `answer_claim_shadow` events with no
+memory write. Enablement is two steps — switch on, review shadow events, then
+turn shadow off.
+
+**Stage C was skipped.** The plan is ordered A→E and Stage C (reminder
+projection and the adapter registry) remains unbuilt. Stage D needed none of
+it: answer distillation is per-task and generic over receipts, so it touches
+neither `memory_distillation` nor the registry's closed
+`{None, "calendar_event"}` set, which stays shut.
+
+**Plan §13's measurement gate is unmet and waived by this direction.** §13 says
+to add answer distillation "only after Calendar behavior has been measured in
+real use"; Stage B has produced exactly one production artifact row. Recorded
+as accepted rather than satisfied. The feature lands dormant
+(`answer_distillation_enabled = false`) and every threshold —
+`answer_max_claims = 5`, `answer_retention_days = 90` (plan §7),
+`answer_max_output_tokens = 600` — is a provisional placeholder pending real
+shadow-mode data.
+
+**Migration 13 rebuilds `memory_artifacts`** to widen its `artifact_type` CHECK
+to `('calendar_event','answer_claim')`, since SQLite cannot alter a CHECK. The
+widening is backward compatible — existing rows stay valid, existing queries
+keep working — so this is a MINOR-level schema change, not MAJOR. A test seeds
+a calendar artifact at version 12 and asserts it survives with its indexes.
+
+**`tasks.transition` gained an additive `after_event` hook** so the enqueue can
+cite the transition event's id from inside the transition's own transaction.
+The existing `after_update` hook runs before that event exists. No caller
+changed, and the turn/supersession/deletion contracts are untouched.
+
+Confirmation (`POST /memory/{id}/confirm`) promotes a claim to `user_statement`
+with `confidence = "confirmed"` and a `confirmation` provenance link. It is
+operator-only and returns 403 to a tool-execution context: the assistant
+confirming its own claim would make the trust ordering meaningless.
+
 ## Test-run scope by change type, and a version-update definition (2026-07-21)
 
 Workflow change, ratified by Peter. Day-to-day work — an ordinary feature change,

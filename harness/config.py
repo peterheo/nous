@@ -175,7 +175,16 @@ class ArtifactMemorySettings(_Config):
     calendar_enabled: bool = True
     calendar_retention_days: int = Field(default=30, ge=0, le=3650)
     calendar_tool_prefixes: tuple[str, ...] = ("mcp.gcal.",)
+    # Stage D. `answer_distillation_shadow` defaults true so the first
+    # enablement verifies claims and records them as events without writing
+    # memory — the plan's §12 precision review, which cannot be done through
+    # `injection_allowed` because the memories CHECK forbids a non-injectable
+    # non-external row.
     answer_distillation_enabled: bool = False
+    answer_distillation_shadow: bool = True
+    answer_max_claims: int = Field(default=5, gt=0, le=20)
+    answer_retention_days: int = Field(default=90, ge=1, le=3650)
+    answer_max_output_tokens: int = Field(default=600, gt=0)
 
 
 class Settings(_Config):

@@ -22,8 +22,8 @@ from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
 from harness.mcp.manager import MCPManager, ServerConfig
+from harness.memory import answers, retrieval, secrets
 from harness.memory import lifecycle as memory_lifecycle
-from harness.memory import retrieval, secrets
 from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import decide
 from harness.store import artifacts as artifact_store
@@ -1125,6 +1125,19 @@ def create_app(
         if result.status == "conflict" or result.memory is None:
             raise HTTPException(status_code=409, detail=result.status)
         return _memory_response(result.memory)
+
+    @app.post("/memory/{memory_id}/confirm")
+    async def confirm_memory_claim(memory_id: str, http_request: Request) -> MemoryResponse:
+        _require_operator_context(http_request)
+        try:
+            promoted = answers.confirm_claim(database, memory_id, trace_id=new_id("trace"))
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+        except answers.NotConfirmableError as error:
+            raise HTTPException(
+                status_code=409, detail="only a live assistant claim can be confirmed"
+            ) from error
+        return _memory_response(promoted)
 
     @app.get("/memory/{memory_id}/provenance")
     async def memory_provenance(memory_id: str) -> dict[str, Any]:

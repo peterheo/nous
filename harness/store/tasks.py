@@ -21,6 +21,9 @@ from harness.store.db import Database, transaction
 
 Json = dict[str, Any]
 InjectionHook = Callable[[sqlite3.Connection], None]
+# Runs after the transition event exists, so a hook can cite its id while
+# staying inside the transition's own transaction.
+TransitionEventHook = Callable[[sqlite3.Connection, events.Event], None]
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 WAITING_STATUSES = frozenset({"waiting_for_user", "waiting_for_external_condition", "paused"})
@@ -409,6 +412,7 @@ def _transition_once(
     result: str | None,
     checkpoint_reason: str | None,
     after_update: InjectionHook | None,
+    after_event: TransitionEventHook | None = None,
 ) -> Task:
     now = utc_now()
     with transaction(database) as connection:
@@ -436,7 +440,7 @@ def _transition_once(
             raise VersionConflict(task_id)
         if after_update is not None:
             after_update(connection)
-        events.append(
+        transition_event = events.append(
             connection,
             trace_id=trace_id,
             session_id=row["session_id"],
@@ -444,6 +448,8 @@ def _transition_once(
             event_type="task_transition",
             payload={"from": current, "to": to_status},
         )
+        if after_event is not None:
+            after_event(connection, transition_event)
         if checkpoint_reason is not None:
             _write_checkpoint(
                 connection,
@@ -468,6 +474,7 @@ def transition(
     result: str | None = None,
     checkpoint_reason: str | None = None,
     after_update: InjectionHook | None = None,
+    after_event: TransitionEventHook | None = None,
 ) -> Task:
     version = get(database, task_id).version if expected_version is None else expected_version
     for attempt in range(2):
@@ -482,6 +489,7 @@ def transition(
                 result=result,
                 checkpoint_reason=checkpoint_reason,
                 after_update=after_update,
+                after_event=after_event,
             )
         except VersionConflict:
             if attempt:

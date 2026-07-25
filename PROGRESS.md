@@ -1,5 +1,24 @@
 # Progress
 
+## Stage D: verified answer claims (2026-07-25)
+
+Built answer distillation from the tool-and-answer memory plan, with typed
+verification replacing the plan's span-support check: the model proposes
+`{subject_key, action_id, field_path, value}` under a schema with no prose
+field, code compares the value against the normalized receipt field, and the
+memory value is rendered from the verified field so no model-authored text
+reaches memory. Only numbers, booleans, and timestamps are citable, which keeps
+attacker-controlled receipt strings structurally uncitable. A completed task
+enqueues `distill_answer` inside its own transition transaction via a new
+additive `after_event` hook; the worker owns the enabled check. Migration 13
+rebuilds `memory_artifacts` to admit the `answer_claim` type, preserving
+existing calendar rows. Confirmation promotes a claim to a `user_statement` on
+explicit operator say-so and returns 403 to a tool-execution context. The
+feature lands dormant with shadow mode on by default, because the `memories`
+CHECK makes a non-injectable claim schema-illegal and shadow events are
+therefore the only way to review precision before writes begin. 40 acceptance
+tests; full offline suite 663 passed, ruff clean.
+
 ## Corrected: the gate item 2 schedule now fires an ungated template (2026-07-25)
 
 Caught before the first fire. The `status-check` schedule could never have
