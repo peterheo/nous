@@ -2191,3 +2191,57 @@ argument shapes live — so the §6.2 declared-envelope change recorded above is
 now the whole of the plan for making that evidence countable, not a refinement
 of it. The 2026-08-08 corrections re-arm date is unaffected: it depends on
 elapsed days since M35, not on fires.
+
+## Heartbeat template raised to 6 steps after an off-clock measurement; schedule swapped (2026-07-25)
+
+The `heartbeat` template registered earlier today would have failed every fire
+on its step budget, for a reason independent of the planner defect that killed
+the 09:00Z fire. Measured before the 21:00Z fire rather than discovered by it.
+
+**The measurement.** `task_af4d4db8` (09:00Z, the only fire so far) died at
+`plan rejected: P2_EVIDENCE_REQUIRED` with `max_plan_revisions = 1` — one
+rejection, no revision left. The repair-prompt fix for that rejection is in
+`harness/agent/plan.py:190-206` and is live in the running image, so the goal
+was re-run off-clock as an ordinary `origin=api` task (`task_fb8541a3`) to see
+what it costs when the planner succeeds. It completed — result "The current UTC
+time is 2026-07-25T18:14:55.779722Z on Saturday.", 0 revisions, 1 tool call —
+and spent **5 steps** against the template's `max_steps = 4`.
+
+**Why five.** The planner splits the goal's two clauses into two plan steps
+(`step_12aac655` calls the tool, `step_b0eb6354` states the result). The cycles
+are: dispatch `get_current_time`; complete step 1; a `decision_refused` cycle
+(`asserted_criteria_require_complete_step`) where the model tries to finish
+before step 2 is complete; complete step 2; finish. Enforcement is
+`spent.steps >= max_steps` at `harness/agent/loop.py:113`, so a 4-step budget
+kills the task on the fifth cycle, before the finish decision. The 09:00Z fire
+never reached this because it died in planning.
+
+**Disposition.** `template_21d339f8` (`heartbeat-v2`) replaces
+`template_13902146`, same goal text, budgets `max_steps = 6`,
+`max_plan_revisions = 2`, `max_tool_calls = 2` (only 1 was used). Six leaves one
+refusal cycle of margin; two revisions leave one planner slip of margin.
+`schedule_22d4668e` removed, `schedule_206e5ea8` registered on the v2 template
+at the same `0 9,21 * * *`, enabled, overlap `skip`, next fire
+`2026-07-25T21:00:00Z`. Templates have no edit-in-place, so this is add-and-swap
+rather than an edit; `template_13902146` is soft-disabled and `status-check`
+stays retained-unscheduled as recorded above.
+
+**What was not done, and why.** The goal was not collapsed to a single clause to
+fit the 4-step budget. That would tune the goal to the budget rather than the
+reverse, and the second step — stating the result — is the part that proves the
+fire produced an answer rather than merely dispatched a tool. Nothing about the
+template's authority changed: the tool allowlist, the prohibitions on web
+search, URL fetch, and file access, and `get_current_time`'s
+`side_effect_level = "none"` / `confirmation_policy = "not_required"` posture are
+all untouched. Raising a step cap changes how long an unattended task may think,
+never what it may touch.
+
+**Caveat on the method, recorded so the number is not over-read.** `POST /task`
+applies the global `[agent]` budgets (`max_steps = 20`, `max_plan_revisions = 3`),
+not template overrides — which is exactly why the off-clock run completed and
+the step count was observable at all. It establishes that the goal costs 5 steps
+under this model; it does not exercise the v2 caps. The 21:00Z fire is the first
+test of those.
+
+**Gate item 2 stands at 0 of 30 clean fires.** The numerator begins at the first
+fire that completes, not at this entry.
