@@ -50,7 +50,9 @@ _OBSERVATION_GUIDANCE = (
     "of latest. Any tool whose ID begins with mcp. returns its payload one level deeper, under "
     "output.mcp_result, so use latest.output.mcp_result.<field> for those — for example "
     "latest.output.mcp_result.results. An evidence path that does not resolve can never be "
-    "satisfied, however often the tool succeeds."
+    "satisfied, however often the tool succeeds. Each criterion carries exactly one path: "
+    'never join two with "and" or a comma. To verify two fields, write a separate criterion '
+    "for each."
 )
 _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "\nInformation sufficiency rule: A successful lookup or search receipt proves tool execution, "
@@ -186,7 +188,22 @@ def validate_plan(
             ):
                 raise PlanRejected("P2_VALIDATOR_REGISTERED")
             if verification == "observational" and not isinstance(criterion.get("evidence"), str):
-                raise PlanRejected("P2_EVIDENCE_REQUIRED")
+                # An empty detail left the repair prompt reading "rejected by
+                # P2_EVIDENCE_REQUIRED: {}", so a planner that had just had its
+                # evidence rejected dropped the field instead of correcting it
+                # (live: task_af4d4db8, 2026-07-25).
+                raise PlanRejected(
+                    "P2_EVIDENCE_REQUIRED",
+                    {
+                        "requirement": (
+                            "An observational criterion needs an evidence string naming one "
+                            "receipt path — latest.ok for tool success, or "
+                            "latest.output.<field> for returned tool data. Keep the criterion "
+                            "and correct its evidence rather than removing evidence; use "
+                            "asserted verification only where no receipt can show the result."
+                        )
+                    },
+                )
             if verification == "observational":
                 evidence = criterion["evidence"]
                 action_id, separator, path = evidence.partition(".")
@@ -203,7 +220,10 @@ def validate_plan(
                             "invalid_evidence": evidence,
                             "requirement": (
                                 "Use latest.ok for tool success or latest.output.<field> for "
-                                "returned tool data."
+                                "returned tool data. A criterion holds exactly one path: do "
+                                'not join two with "and" or a comma — put the second fact in '
+                                "a separate criterion. Keep the criterion and correct its "
+                                "evidence rather than removing evidence."
                             ),
                             "receipt_fields": sorted(_RECEIPT_FIELDS),
                         },
