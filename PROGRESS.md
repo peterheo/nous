@@ -1,5 +1,21 @@
 # Progress
 
+## Phase 9–12 specs ratified out of drafts; entry gates stay closed (2026-07-24)
+
+By operator direction, the four 2026-07-19 forward-planning drafts were
+promoted to normative specs — `BUILD_SPEC_PHASE9.md` (standing grants),
+`BUILD_SPEC_PHASE10.md` (long-horizon goals), `BUILD_SPEC_PHASE11.md`
+(assistant-originated communication), and `BUILD_SPEC_PHASE12.md` (reflective
+governance) — via the M17 pattern: DECISIONS.md entry, CLAUDE.md
+authority-order/workflow/hard-rule amendments, renames out of
+`docs/specs/drafts/` (only the mobile draft remains there). Unlike Phase 8's
+same-day waiver, no entry gate was waived: this is document authority only,
+no code, no behavior change, every §0 gate unmet and binding, all thresholds
+provisional placeholders, and the M34/M38/M42/M46 entry-time
+re-ratifications still owed. All four §0.2 stop-line amendment sets are inert
+text until each phase's machinery is built and operator-ratified per its own
+spec. A new RISKS.md row records the ratified-ahead-of-evidence residual.
+
 ## M33 — Partitions, scenarios, posture (2026-07-24)
 
 Closed Phase 8, tests first (38 M33 acceptance tests; full suite 566 passed

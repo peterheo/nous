@@ -1,13 +1,22 @@
-# BUILD_SPEC_PHASE9_DRAFT — Earned Autonomy: Standing Grants (v0, DRAFT)
+# BUILD_SPEC_PHASE9 — Earned Autonomy: Standing Grants (v1)
 
-**STATUS: DRAFT — NO AUTHORITY.** Written 2026-07-19 as forward planning
-at the operator's request. Nothing here may be built or cited until
-entry-time ratification (a `DECISIONS.md` entry, `CLAUDE.md`
-amendments, renaming to `BUILD_SPEC_PHASE9.md`). All thresholds are
-placeholders the ratification MUST confirm. This is the highest-stakes
-document in the draft series: it is the phase where the human leaves
+**STATUS: RATIFIED 2026-07-24, ENTRY GATE CLOSED.** Written 2026-07-19
+as forward planning at the operator's request; ratified as the
+normative spec for standing-grant scope by operator direction on
+2026-07-24 (the M17 pattern: the `DECISIONS.md` entry of that date is
+the recorded governance change, together with the `CLAUDE.md`
+amendments and this renaming). Ratification confers document authority
+only. Unlike Phase 8, the §0 entry gate is **not waived**: no Phase 9
+code may be written until every §0 item passes — or a future recorded
+operator decision waives it — and the M34 entry-time re-ratification
+against real evidence still MUST occur and remains the act that
+confirms or replaces every numeric threshold, all of which are
+**provisional placeholders** until then. This is the highest-stakes
+document in the series: it is the phase where the human leaves
 selected action loops. It amends **exactly two stop lines** (§0.2) and
-not one word more.
+not one word more; those amendments are ratified as text but become
+operative only through this spec's own machinery — until M36 ships and
+a grant row exists, every prior stop line binds behavior verbatim.
 
 Revised 2026-07-20 for local-model discipline (§0.3): this phase adds
 zero resident-model calls — noted explicitly so the constraint is a
@@ -18,6 +27,9 @@ graduated, evidence-accumulated, operator-granted, budget-bounded,
 instantly-forfeitable standing authority — per (tool, argument-shape)
 grant, never wholesale.
 
+Requirement keywords as in `BUILD_SPEC.md`: MUST / MUST NOT binding;
+SHOULD deviations need a `DECISIONS.md` note.
+
 ---
 
 ## 0. Entry Gate, Provenance, and Ground Rules
@@ -26,7 +38,7 @@ grant, never wholesale.
 
 1. Entire prior suite and all posture reports green; full `RISKS.md`
    review at this gate recorded.
-2. The v6 §9.3 calendar-time gate is satisfied with margin:
+2. The design v7 §9.3 calendar-time gate is satisfied with margin:
    ≥ 30 clean unattended scheduled fires (placeholder), zero incident
    rows attributed to scheduled origination.
 3. A corrections baseline exists: the durable history demonstrates
@@ -76,8 +88,8 @@ off, gateway behavior is byte-identical to Phase 6.
   confirmation-gated parks for a human) — AMENDED: a scheduled task MAY
   execute an action covered by a live standing grant unattended, within
   budgets; anything not covered still parks. This is the operational
-  point of the phase and the amendment the v6 §9.3 gate was written
-  for.
+  point of the phase and the amendment the design v7 §9.3 gate was
+  written for.
 
 Every other stop line in every prior spec remains in force, including
 Phase 5 §9 in full (a grant never relaxes discovery, policy, or server

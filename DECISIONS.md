@@ -1706,3 +1706,44 @@ Four narrow deviations, none touching a stop line:
    preserves its partition rather than resetting it. Giving sources their own
    partition would be a Phase 7 surface change, which this phase does not
    have a mandate to make.
+
+## Phase 9–12 specs ratified out of drafts; every entry gate remains closed (2026-07-24)
+
+Peter directed that the four forward-planning drafts of 2026-07-19 be promoted
+to full build specs. Executed as the M17 pattern: this entry is the recorded
+governance change; `docs/specs/drafts/BUILD_SPEC_PHASE{9,10,11,12}_DRAFT.md`
+are renamed to `docs/specs/BUILD_SPEC_PHASE9.md`–`BUILD_SPEC_PHASE12.md` and
+become normative for standing-grant, long-horizon-goal,
+assistant-originated-communication, and reflective-governance scope
+respectively; `CLAUDE.md` carries the authority-order, workflow, and hard-rule
+amendments. `BUILD_SPEC_MOBILE.md` stays in `drafts/`, unratified.
+
+This differs from the Phase 8 waiver of the same date in kind, not just
+degree: it confers **document authority only**.
+
+- **No entry gate is waived.** Each spec's §0 gate is unmet and binding: no
+  Phase 9–12 code may be written until its items pass or a future recorded
+  operator decision waives them. Phase 10's gate additionally requires
+  Phase 9 built, green, and production-proven; building ahead of any of these
+  gates is a stop-line violation by each spec's own terms.
+- **Entry-time re-ratification is still owed.** The governance milestones
+  (M34/M38/M42/M46) were NOT discharged today; each still requires its
+  evidence memo, its `RISKS.md` rows, and operator re-ratification of the
+  spec against real evidence, and remains the act that confirms or replaces
+  every numeric threshold. Until then all thresholds are provisional
+  placeholders, and per-phase `build_history/` records land at those
+  milestones, not now.
+- **No stop-line amendment becomes operative.** Phase 9 ratifies two
+  amendments as text (Phase 4 §6.5 confirmation-always; Phase 6 park-for-
+  human), Phase 10 one (goal origination), Phase 11 one (push content),
+  Phase 12 zero by design. Each is inert until its phase is built and its
+  machinery operator-ratified per its own spec — until a grant row, a goal
+  row, or a ratified message class exists through those built surfaces, every
+  pre-amendment stop line binds behavior verbatim. Nothing that runs today
+  changes behavior in any way.
+
+Version posture: a documentation-only ratification is patch-tier
+accumulation on a branch. The MAJOR-tier question raised by the Phase 9 and
+11 amendments (external-action posture) attaches to the release that makes
+them operative — Phase 9's build and posture gate at the earliest — not to
+this ratification.

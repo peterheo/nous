@@ -23,7 +23,17 @@ ratified 2026-07-24 by operator waiver of its unmet entry-gate evidence
 `BUILD_SPEC_PHASE8.md` governs it with zero
 stop-line amendments, every numeric threshold is a provisional placeholder,
 the feature lands dormant (`[lifecycle].enabled = false`), and the waived
-evidence must be re-measured before that switch may ever flip true. `DESIGN_PHASE7_INGESTION.md`
+evidence must be re-measured before that switch may ever flip true. Phases
+9–12 (standing grants, long-horizon goals, assistant-originated
+communication, reflective governance) were ratified 2026-07-24 as normative
+specs by operator direction (DECISIONS.md entry of that date), **unbuilt and
+entry-gate closed**: `BUILD_SPEC_PHASE9.md`–`BUILD_SPEC_PHASE12.md` carry
+document authority only, no Phase 9–12 code may be written until each spec's
+§0 entry gate passes (or a future recorded waiver), every numeric threshold
+is a provisional placeholder pending each phase's entry-time re-ratification,
+and the Phase 9/10/11 stop-line amendments are ratified as text but operative
+only through each spec's own built-and-ratified machinery.
+`DESIGN_PHASE7_INGESTION.md`
 remains the superseded draft;
 `OPERATIONS_DURABILITY.md` remains non-normative: Workstreams A and B
 have been executed and verified, while Workstream C is unstarted.
@@ -35,8 +45,8 @@ live sqlite.org/wal.html re-verification completed 2026-07-19.
 
 ## Repository layout
 Authored documentation lives under `docs/` (reorganized 2026-07-20):
-- `docs/specs/` — normative build specs; `docs/specs/drafts/` holds unratified
-  Phase 9–12 and mobile drafts.
+- `docs/specs/` — normative build specs; `docs/specs/drafts/` holds the
+  unratified mobile draft (Phase 9–12 were ratified out of drafts 2026-07-24).
 - `docs/design/` — rationale docs (`cognitive_agent_harness_design_v*`) and
   `DESIGN_*` notes.
 - `docs/gates/` — generated phase-posture reports (`PHASE*_GATES.md`).
@@ -71,13 +81,29 @@ still in the project root pending commit of in-flight edits, then move into
    only; it amends no prior stop line. Its §0 entry gate was waived by
    recorded operator decision (DECISIONS.md 2026-07-24); the waiver's binding
    re-validation duty attaches to any future `[lifecycle].enabled = true`.
-8. `cognitive_agent_harness_design_v7.md` (project root, pending move to
+8. `docs/specs/BUILD_SPEC_PHASE9.md` — normative for standing-grant scope
+   only; ratified 2026-07-24 with its §0 entry gate closed and NOT waived: no
+   Phase 9 code before that gate passes and its M34 entry-time
+   re-ratification occurs. Its two §0.2 stop-line amendments are text-only
+   until then — every prior stop line binds behavior verbatim meanwhile.
+9. `docs/specs/BUILD_SPEC_PHASE10.md` — normative for long-horizon-goal scope
+   only; same posture: ratified 2026-07-24, §0 entry gate closed and NOT
+   waived (it additionally requires Phase 9 built and production-proven), one
+   §0.2 amendment that is text-only until built per the spec.
+10. `docs/specs/BUILD_SPEC_PHASE11.md` — normative for
+    assistant-originated-communication scope only; same posture: ratified
+    2026-07-24, §0 entry gate closed and NOT waived, one §0.2 amendment that
+    is text-only until a message class is operator-ratified per the spec.
+11. `docs/specs/BUILD_SPEC_PHASE12.md` — normative for reflective-governance
+    scope only; same posture: ratified 2026-07-24, §0 entry gate closed and
+    NOT waived; it amends zero stop lines by design.
+12. `cognitive_agent_harness_design_v7.md` (project root, pending move to
    `docs/design/`) — rationale and background only. Supersedes v6
    (`docs/design/cognitive_agent_harness_design_v6.md`), retained unchanged as
    the Phase 1–7 closeout snapshot; v5
    (`docs/design/cognitive_agent_harness_design_v5.md`) remains the predictive
    record.
-9. This file — working conventions.
+13. This file — working conventions.
 
 ## Workflow
 - Follow BUILD_SPEC milestones M1→M7 and BUILD_SPEC_PHASE3 milestones
@@ -101,6 +127,14 @@ still in the project root pending commit of in-flight edits, then move into
   (`[lifecycle].enabled = false`); re-measuring the waived evidence and
   confirming every placeholder in `DECISIONS.md` is a hard precondition of
   enablement.
+- Phases 9–12 are ratified but NOT started. Their milestone ranges are
+  reserved: Phase 9 M34→M37, Phase 10 M38→M41, Phase 11 M42→M45, Phase 12
+  M46→M48, each strictly in order per its spec. No code for any of them may
+  be written until that phase's §0 entry gate passes (or a recorded operator
+  waiver) and its governance milestone (M34/M38/M42/M46) performs the
+  entry-time re-ratification against real evidence — those milestones were
+  NOT discharged by the 2026-07-24 document ratification. Phase 10's gate
+  additionally requires Phase 9 built, green, and production-proven.
 - Before writing code for a milestone, write its acceptance tests first.
 - Test scope by change type (recorded 2026-07-21, see `DECISIONS.md`):
   - For an ordinary feature change, bug fix, or refactor, run only the tests
@@ -206,6 +240,14 @@ gate); that bump is when the full offline suite must be green.
   resolution, no partition context from model output or retrieved content,
   digests are pull-only, and no ranking change while
   `[lifecycle].enabled = false`.
+- Respect the Phase 9–12 stop lines (`BUILD_SPEC_PHASE9.md`–
+  `BUILD_SPEC_PHASE12.md`, each §9) even though those phases are unbuilt, and
+  treat their §0.2 amendments as inoperative text: until a phase is built and
+  its machinery operator-ratified per its own spec, external mutations keep
+  `confirmation_policy: "always"`, scheduled confirmation-gated actions park,
+  push notices carry template name and status only, and tasks originate only
+  from explicit requests or ratified schedules. Building any Phase 9–12 item
+  before its entry gate passes is itself a stop-line violation.
 - Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
   default suite.
 
