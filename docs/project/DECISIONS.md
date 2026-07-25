@@ -155,6 +155,27 @@ with `confidence = "confirmed"` and a `confirmation` provenance link. It is
 operator-only and returns 403 to a tool-execution context: the assistant
 confirming its own claim would make the trust ordering meaningless.
 
+## API binds the tailnet interface so the shell can run on the MacBook (2026-07-25)
+
+The operator runs the `nous` shell on the MacBook while every piece of
+infrastructure — harness container, llama.cpp generation and embedding servers,
+SQLite database, reminders stack, credentials — stays on peter-sys. The shell is
+a pure HTTP client (it renders `[workspace].root` as a banner string and never
+reads it), so this splits the client from the deployment without moving state.
+
+`[server].host` becomes `peter-sys.tail8078de.ts.net`. That field is dual-use:
+the CLIs dial it, and `create_app` treats any value other than `127.0.0.1` as
+"bound beyond localhost". The consequence is deliberate and is the reason this
+is recorded: the API is no longer loopback-only, and a bearer token is now
+mandatory — `create_app` refuses to start without `HARNESS_TOKEN`, and the
+app-level dependency enforces it on every route, `/health` included.
+
+Exposure is confined to the tailnet, not widened to the LAN: `docker-compose.yml`
+overrides the image CMD to bind peter-sys's Tailscale address rather than
+`0.0.0.0`, and the Dockerfile default stays loopback-only. BUILD_SPEC §5 already
+provides for this ("bind localhost only; bearer token required if changed"), so
+this amends no spec, gate, or stop line, and no external-action posture changes.
+
 ## Test-run scope by change type, and a version-update definition (2026-07-21)
 
 Workflow change, ratified by Peter. Day-to-day work — an ordinary feature change,

@@ -31,7 +31,8 @@ ENV HOME=/data
 
 EXPOSE 8321
 
-# Binds 127.0.0.1:8321, matching config.toml's [server].host — with
-# network_mode: host in compose this is reachable only from the Docker host,
-# same as running uvicorn directly on the host.
+# Safe default: loopback only, reachable from the Docker host alone. The
+# peter-sys deployment overrides this in docker-compose.yml to bind that
+# host's Tailscale address so the MacBook shell can reach the API; the
+# override must stay in step with config.toml's [server].host.
 CMD ["uvicorn", "harness.api.app:app", "--host", "127.0.0.1", "--port", "8321"]

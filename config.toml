@@ -1,5 +1,11 @@
 [server]
-host = "127.0.0.1"
+# Dual-purpose: the API's advertised address and the address every CLI
+# (`nous`, memory, task, mcp, schedule) dials. The harness itself runs in the
+# nous container on peter-sys; the shell runs on the MacBook and reaches it
+# over the tailnet, so this is the tailnet name rather than a loopback
+# address. Because it is not 127.0.0.1, a bearer token is mandatory: export
+# HARNESS_TOKEN on both machines (never store it here).
+host = "peter-sys.tail8078de.ts.net"
 port = 8321
 bearer_token_env = "HARNESS_TOKEN"
 

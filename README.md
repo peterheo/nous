@@ -59,6 +59,29 @@ export HARNESS_TOKEN='choose-a-local-secret'
 
 Never put the token itself in `config.toml`.
 
+### Split client/server deployment
+
+The committed configuration runs this way: the harness container, both llama.cpp
+servers, and all state live on peter-sys, while the `nous` shell runs on the
+MacBook and reaches the API over the tailnet. `[server].host` is the tailnet name
+of peter-sys, so `docker-compose.yml` binds uvicorn to that host's Tailscale
+address (overriding the image's loopback default) and `HARNESS_TOKEN` must be
+exported on both machines — on peter-sys before `docker compose up -d`, and on
+the MacBook before running any CLI. The CLIs need only this repository, its
+virtualenv, and `config.toml`; no database or workspace is read locally.
+
+On the MacBook the `nous` command is a small launcher on `PATH`
+(`~/.local/bin/nous`) that execs the virtualenv's entry point with `NOUS_CONFIG`
+pointed at this repository's `config.toml` — so it runs from any directory — and
+loads `HARNESS_TOKEN` from the login keychain item `nous-harness/api-bearer`
+rather than a shell rc, keeping the token out of every process's environment. An
+already-exported `HARNESS_TOKEN` takes precedence. Copy that same value to
+peter-sys once:
+
+```bash
+security find-generic-password -s "nous-harness/api-bearer" -w | pbcopy
+```
+
 ## Use the CLIs
 
 Interactive chat:
