@@ -139,7 +139,9 @@ def process(content: str) -> HarvestOutcome:
     """Run §3 steps 2-4 on one example's content. Fail-closed: drop on any gate."""
     category = sensitive_tier(content)
     if category is not None:
-        return HarvestOutcome(kept=False, reason=f"sensitive:{category}", content="", abstractions=0)
+        return HarvestOutcome(
+            kept=False, reason=f"sensitive:{category}", content="", abstractions=0
+        )
     match = secrets.check(content)
     if match is not None:
         return HarvestOutcome(

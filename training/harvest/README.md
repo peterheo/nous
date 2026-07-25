@@ -7,20 +7,32 @@ harness never imports this.
 
 ## Status
 
-- **`redact.py` — built and tested** (`tests/test_redact.py`, 11 cases). The §3
-  pipeline core: two hard gates plus the entity-abstraction floor.
-- **`reader.py` — built and tested** (`tests/test_reader.py`, 3 cases). Opt-in
-  session reader; consent by construction (only named session IDs are read).
-- **`capture.py` — built and tested** (`tests/test_capture.py`, 8 cases).
-  Real-assembly capture for the **extraction** and **relevance** call sites:
-  redact-then-assemble through the harness's own `build_extraction_messages` /
-  `build_relevance_messages`, so inputs are byte-identical to inference.
-  Relevance redacts each query and each candidate's `subject_key`/`value` (ids
-  and labels preserved), fail-closed if any part is sensitive/secret. `control`,
-  `plan`, `decision` are staged.
-- **Everything else — staged, not built** (see below). The harvester as a whole
-  is **ratified but unbuilt**; it ships (MAJOR-tier) only when the parent doc's
-  §5 acceptance gate passes.
+Parts A–F in `BUILD_PLAN.md` are implemented:
+
+- `capture.py` uses the real extraction, relevance, control, planner, and
+  decision assemblers. All user-derived and untrusted fields are processed
+  before assembly; one rejected field drops the whole example.
+- `labeling.py` owns deterministic, hand-gold, and stronger-labeler targets and
+  offline failure mining. A production failure is never copied into a target.
+- `exclusions.py`, `rebuild.py`, and `cli.py` provide the append-only id store,
+  deletion-event synchronization, direct operator exclusions, and current-DB
+  corpus rebuild.
+- `writer.py` is the only publication path for synthetic and harvested
+  examples: exclusion, real schema, final secret scan, near-dedup, provenance,
+  and deterministic train/validation split.
+- `ner.py` adds loopback-only structured NER. Invalid output or downtime logs a
+  warning and falls back to the deterministic floor.
+- `source.py` reconstructs extraction, relevance, control, plan, and decision
+  inputs from current rows belonging only to explicitly named, currently
+  opted-in sessions.
+- `consent.py` owns an append-only, id-only consent ledger. Missing state is
+  opt-out; grant and revoke transitions are explicit and durable.
+- `pipeline.py` runs the detached production model, applies corrected labels,
+  mines every failure plus a stable success sample, and writes an id-only audit
+  manifest alongside the corpus.
+
+Implementation does not mean shipment: the harvester and adapter remain
+MAJOR-tier gated by the parent design's §5 acceptance procedure.
 
 ## The §3 pipeline (`redact.py`)
 
@@ -40,23 +52,76 @@ One **best-effort floor**:
    accepted the abstracted-residual risk only *alongside* detachability and
    rebuild-and-exclude (amendment §2), not on the strength of this floor.
 
-## Staged (build next, in order)
+## Operator commands
 
-Documented in full in **`BUILD_PLAN.md`** (input taxonomies, fail-closed rules,
-acceptance tests, and governance checkpoints per part):
+For the normal interactive workflow, use the wrapper once per harvest batch:
 
-- **Part A** — `control` capture through the real `assemble()` (already pure;
-  no harness refactor needed).
-- **Part B** — `plan`/`decision` capture through `assemble_agent_context()`
-  (also pure).
-- **Part C** — corrected-target labeling (deterministic / hand-gold / stronger
-  labeler; targets computed *after* abstraction; failure-mining loop).
-- **Part D** — exclusion set + operator-run rebuild, sourced read-only from the
-  store's existing `memory_deleted` events (zero harness change).
-- **Part E** — one validated writer for synthetic + harvested paths (exclusion →
-  schema → secrets re-scan → dedup → provenance tag → val split).
-- **Part F** — NER hardening of the abstraction floor (may only add
-  abstractions; degrade to floor, never below).
+```bash
+training/harvest/run_live_harvest.sh \
+  --database /path/to/harness.db \
+  --session-id sess_...
+```
+
+Pass every consenting session that should be represented in the rebuilt
+corpus, repeating `--session-id`. The script grants consent, builds the
+abstracted queue, opens the queue and corrected-label file in `$EDITOR`,
+verifies the served model and live LoRA state, then publishes the corpus and
+audit manifest. Use `--skip-editor` only when the corrected-label file is
+already complete. The output is a current rebuild, so omitting a previously
+included session removes its examples from that output.
+
+The equivalent individual commands are:
+
+```bash
+# Consent is default-off. Grant it before a session can be read.
+python -m training.harvest.cli consent --database harness.db \
+  --session-id sess_... --grant
+
+python -m training.harvest.cli exclude --session-id sess_... --reason user_request
+python -m training.harvest.cli sync-deletions --database harness.db
+
+# 1. Create an abstracted operator-labeling queue. NER is required by default.
+python -m training.harvest.cli build-queue --database harness.db \
+  --output training/harvest/work/label_queue.jsonl \
+  --session-id sess_... \
+  --ner-url http://127.0.0.1:11235 \
+  --ner-model Qwen3.6-27B-UD-Q4_K_XL.gguf
+
+# 2. Add corrected label rows to corrected_labels.jsonl.
+# 3. Point --production-url at the local server with adapter scale 0.
+python -m training.harvest.cli harvest --database harness.db \
+  --labels corrected_labels.jsonl \
+  --output training/data/harvested.jsonl \
+  --audit training/data/harvested.audit.jsonl \
+  --session-id sess_... \
+  --ner-url http://127.0.0.1:11235 \
+  --ner-model Qwen3.6-27B-UD-Q4_K_XL.gguf \
+  --production-url http://127.0.0.1:11235 \
+  --production-model Qwen3.6-27B-UD-Q4_K_XL.gguf \
+  --production-scale-zero-confirmed
+```
+
+Use the same consent command with `--revoke` to prevent that session from
+entering later queue builds or corpus rebuilds. Consent revocation is
+reversible; a deletion request should additionally use `exclude`, whose ledger
+is intentionally append-only. Both ledgers contain opaque IDs and timestamps,
+never session content. Custom ledger paths use the global `--consents` and
+`--exclusions` options before the subcommand.
+
+The label file has one JSON object per queue id. `tier` is `deterministic`,
+`hand_gold`, or `stronger_labeler`; hand-gold rows require
+`"human_reviewed":true`. Copy the queue's `input_sha256` into each label row;
+harvest refuses stale labels when current rebuilt input has changed.
+Deterministic extraction rows contain
+`target.memories`; unambiguous relevance rows use
+`"kind":"single_supplier"` and `supplier_id`; temporal control rows use
+`"kind":"temporal"`. A stronger-labeler row can omit `target` when a distinct
+local stronger endpoint is supplied to `harvest`.
+
+Both commands re-read current rows. They synchronize deletion events first and
+apply session, memory, and event exclusions before labeling or production
+evaluation. `--allow-ner-fallback` exists for development diagnostics; trusted
+real corpus generation should retain the strict default.
 
 ## Hardening
 
@@ -65,14 +130,15 @@ acceptance tests, and governance checkpoints per part):
   `harness.memory.sensitivity.contains_sensitive_topic` (authoritative
   catch-all, reason `"harness"`). The harvester can no longer keep a turn the
   harness treats as sensitive.
-- **Entity abstraction — still a floor.** The remaining, larger safety item: the
-  deterministic abstractor (`abstract_entities`) misses identifiers in free
-  text. A model-based NER pass is the intended enhancement before real harvests
-  are trusted; the accepted-residual argument (amendment §2) leans on
-  detachability + rebuild-and-exclude, not on this floor.
+- **Entity abstraction — hardened locally.** `LocalNERClient` accepts only a
+  loopback endpoint and requests exact spans under a JSON schema. The
+  deterministic abstractor remains the floor and owns overlapping matches.
+  Operator queue and harvest commands fail closed on NER downtime by default.
 
 ## Tests
 
 ```
 .venv/bin/python -m pytest training/harvest/tests -q
+.venv/bin/ruff check training/harvest training/datagen
+.venv/bin/ruff format --check training/harvest training/datagen
 ```

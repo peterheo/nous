@@ -1,6 +1,6 @@
 # training/ — LoRA output-shape adapter (sibling tool)
 
-**Status: stub. Ratified but unbuilt** — see
+**Status: harvester built; GPU training remains a stub** — see
 `../docs/design/DESIGN_LORA_ADAPTER_TUNING.md` and the DECISIONS.md entry of
 2026-07-23.
 
@@ -20,8 +20,10 @@ untouched base generation model on `peter-sys`. Scale `0.0` = fully detached.
 1. **Shape, not knowledge.** Tune only for schema fidelity
    (`response_format json_schema`, `strict: true`), house tone, and the
    temporal-grounding discipline. No user facts, ever.
-2. **Synthetic / format-only dataset.** No example is harvested from stored
-   turns or memory. See `data/README.md`.
+2. **Shape-only dataset.** Synthetic examples and explicitly opted-in live
+   examples may be used. Live examples must pass the mandatory pipeline in
+   `harvest/`: sensitive and secret drop, entity abstraction, corrected target,
+   exclusion, real-schema validation, final secret scan, and dedup.
 3. **Never merge.** Keep the adapter separate from the base. Merging is
    irreversible and hits llama.cpp Issue #7062 (random training-data loss).
 4. **Serving-layer ownership.** systemd (`llama-gen.service`) owns the live
@@ -29,11 +31,14 @@ untouched base generation model on `peter-sys`. Scale `0.0` = fully detached.
 
 ## Pipeline
 
-1. `pip install -r requirements.txt` (in an isolated GPU environment — **not**
+1. Build a writer-validated synthetic/harvested corpus. `train_adapter.py` now
+   validates provenance, schema metadata, exclusions, secrets, and the
+   deterministic train/validation split while loading.
+2. `pip install -r requirements.txt` (in an isolated GPU environment — **not**
    the harness venv).
-2. `python train_adapter.py` → PEFT adapter (`adapter_model.safetensors` +
+3. `python train_adapter.py` → PEFT adapter (`adapter_model.safetensors` +
    `adapter_config.json`) under `out/`.
-3. Convert + serve: see `convert_and_serve.md`.
+4. Convert + serve: see `convert_and_serve.md`.
 
 ## Acceptance gate (from design §5)
 

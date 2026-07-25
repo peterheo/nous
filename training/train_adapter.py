@@ -7,12 +7,16 @@ imported from harness/, and its dependencies live only in this sibling tool.
 
 Fill in the TODOs against the isolated GPU environment in requirements.txt.
 Tune for output SHAPE only (schema fidelity, house tone, temporal discipline).
-NEVER train on user knowledge, and NEVER merge the adapter into the base.
+Live examples require the mandatory harvest pipeline; never train on verbatim
+user knowledge, and NEVER merge the adapter into the base.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+from training.harvest.writer import validate_published_record
 
 # Base model must match the GGUF that llama-gen.service serves on peter-sys,
 # so the adapter overlays the exact base it was trained against.
@@ -48,15 +52,36 @@ TARGET_MODULES = [
 
 
 def load_shape_dataset(path: Path) -> object:
-    """Load the synthetic/format-only dataset.
-
-    HARD RULE: examples are synthetic or hand-curated demonstrations of the
-    JSON schemas, house tone, and temporal-grounding discipline. No example is
-    harvested from stored turns or memory. If any example ever derives from
-    real turns, it must first pass a redaction pass at least as strict as
-    harness/memory/secrets.py — at which point the deletion question reopens.
-    """
-    raise NotImplementedError("TODO: load synthetic/format-only examples from data/")
+    """Load writer-validated synthetic and privacy-gated harvested examples."""
+    train: list[dict] = []
+    validation: list[dict] = []
+    seen: set[str] = set()
+    sources = {
+        *path.glob("shape_*.jsonl"),
+        *(
+            source
+            for source in path.glob("harvested*.jsonl")
+            if not source.name.endswith(".audit.jsonl")
+        ),
+    }
+    for source in sorted(sources):
+        for number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+                validate_published_record(record)
+            except (json.JSONDecodeError, TypeError, ValueError) as error:
+                raise ValueError(f"{source}:{number}: invalid training record: {error}") from error
+            example_id = str(record.get("id", ""))
+            if not example_id or example_id in seen:
+                raise ValueError(f"{source}:{number}: missing or duplicate example id")
+            seen.add(example_id)
+            destination = validation if record["split"] == "validation" else train
+            destination.append(record)
+    if not train or not validation:
+        raise ValueError("dataset must contain non-empty train and validation splits")
+    return {"train": train, "validation": validation}
 
 
 def train() -> None:

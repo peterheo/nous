@@ -6,14 +6,25 @@ Run from repo root: .venv/bin/python -m pytest training/harvest/tests -q
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
+from harness.agent.schema import EXECUTION_CONTRACT
+from harness.config import ContextSettings
+from harness.context.assemble import ContextItem
 from harness.memory.extraction import (
     EXTRACTION_GUIDANCE,
     EXTRACTION_PROMPT,
     build_extraction_messages,
 )
 from harness.memory.retrieval import RELEVANCE_PROMPT
-from training.harvest.capture import capture_extraction, capture_relevance
+from harness.store.tasks import PlanStep, Task, canonical_json
+from harness.temporal import grounding_block
+from training.harvest.capture import (
+    capture_control,
+    capture_extraction,
+    capture_plan,
+    capture_relevance,
+)
 
 
 def _candidate(memory_id, subject_key, value):
@@ -35,9 +46,7 @@ def test_capture_uses_authentic_harness_assembly():
     assert result.messages[0]["content"] == f"{EXTRACTION_PROMPT}\n\n{EXTRACTION_GUIDANCE}"
     # And the user message matches the real builder shape for the abstracted text.
     expected = build_extraction_messages(
-        result.messages[1]["content"]
-        .split("]\n", 1)[1]
-        .rsplit("\n[END", 1)[0],
+        result.messages[1]["content"].split("]\n", 1)[1].rsplit("\n[END", 1)[0],
         source_kind="session",
     )
     assert result.messages[1]["content"] == expected[1]["content"]
@@ -108,3 +117,153 @@ def test_capture_relevance_drops_sensitive_query():
     )
     assert not result.kept
     assert result.reason.startswith("sensitive")
+
+
+def _task(goal: str) -> Task:
+    return Task(
+        task_id="task_1",
+        goal=goal,
+        status="running",
+        session_id="sess_1",
+        plan_id="plan_1",
+        pending_action_id=None,
+        checkpoint_id=None,
+        budgets={"max_steps": 5, "max_tool_calls": 5, "max_plan_revisions": 2},
+        spent={"steps": 0, "tool_calls": 0, "revisions": 0},
+        result=None,
+        deadline_at="2026-07-24T00:00:00Z",
+        created_at="2026-07-23T00:00:00Z",
+        updated_at="2026-07-23T00:00:00Z",
+        version=1,
+        origin="api",
+    )
+
+
+def _step(description: str, criterion: str) -> PlanStep:
+    return PlanStep(
+        step_id="step_1",
+        plan_id="plan_1",
+        seq=1,
+        description=description,
+        tools=["files.read"],
+        status="pending",
+        completion_criteria=[
+            {
+                "text": criterion,
+                "verification": "observational",
+                "evidence": "latest.output.content",
+            }
+        ],
+    )
+
+
+def test_control_capture_uses_real_assembly_and_regenerated_grounding():
+    settings = ContextSettings()
+    tools = [{"type": "function", "function": {"name": "files.read"}}]
+    result = capture_control(
+        settings=settings,
+        current_request="What does Maria Gomez prefer?",
+        tool_schemas=tools,
+        retrieved_memories=[
+            ContextItem("retrieved_memory", "mem_opaque", "Maria Gomez likes tea.")
+        ],
+    )
+    assert result.kept
+    assert result.messages is not None
+    system = result.messages[0]["content"]
+    assert grounding_block().splitlines()[0] in system
+    assert json.dumps(tools, separators=(",", ":"), sort_keys=True) in system
+    rendered = "\n".join(message["content"] for message in result.messages)
+    assert "Maria Gomez" not in rendered
+    assert "source_id=mem_opaque" in rendered
+
+
+def test_control_capture_drops_whole_example_for_recent_sensitive_turn_or_observation_secret():
+    sensitive = capture_control(
+        settings=ContextSettings(),
+        current_request="Help me plan my day.",
+        recent_turns=[{"role": "user", "content": "My insulin dose changed."}],
+    )
+    assert not sensitive.kept
+    assert sensitive.reason.startswith("sensitive:")
+    secret = capture_control(
+        settings=ContextSettings(),
+        current_request="Summarize the tool result.",
+        tool_observations=[
+            ContextItem(
+                "tool_observation",
+                "evt_opaque",
+                "Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456",
+            )
+        ],
+    )
+    assert not secret.kept
+    assert secret.reason.startswith("secret:")
+
+
+def test_control_capture_minimal_optionals():
+    result = capture_control(settings=ContextSettings(), current_request="What is 2 + 2?")
+    assert result.kept
+    assert result.messages is not None
+    assert [message["role"] for message in result.messages] == ["system", "user"]
+
+
+def test_plan_capture_redacts_derived_text_and_preserves_contract_and_evidence():
+    instruction = "Produce a bounded, verifiable plan for the task."
+    result = capture_plan(
+        settings=ContextSettings(),
+        task=_task("Prepare a note for Maria Gomez."),
+        steps=[_step("Read Maria Gomez's draft.", "The Maria Gomez draft is available.")],
+        tool_schemas=[],
+        capability_catalog=[],
+        core_memory=None,
+        retrieved_memories=None,
+        observations=[],
+        instruction=instruction,
+    )
+    assert result.kept
+    assert result.messages is not None
+    rendered = "\n".join(message["content"] for message in result.messages)
+    assert EXECUTION_CONTRACT in result.messages[0]["content"]
+    assert "Maria Gomez" not in rendered
+    assert "latest.output.content" in rendered
+    assert result.messages[-1]["content"] == instruction
+
+
+def test_plan_rejection_detail_is_redacted_without_changing_template():
+    detail = {"reason": "Maria Gomez was not included"}
+    instruction = (
+        "Produce a bounded plan.\nThe previous plan was rejected: "
+        f"{canonical_json(detail)}. Return a corrected plan."
+    )
+    result = capture_plan(
+        settings=ContextSettings(),
+        task=_task("Draft a short note."),
+        steps=[],
+        tool_schemas=[],
+        capability_catalog=[],
+        core_memory=None,
+        retrieved_memories=None,
+        observations=[],
+        instruction=instruction,
+        rejection_detail=detail,
+    )
+    assert result.kept
+    assert "Maria Gomez" not in result.messages[-1]["content"]
+    assert result.messages[-1]["content"].startswith("Produce a bounded plan.")
+
+
+def test_agent_capture_drops_user_derived_field_whole():
+    result = capture_plan(
+        settings=ContextSettings(),
+        task=replace(_task("Draft a note."), goal="Summarize my therapy plan."),
+        steps=[],
+        tool_schemas=[],
+        capability_catalog=[],
+        core_memory=None,
+        retrieved_memories=None,
+        observations=[],
+        instruction="Produce a plan.",
+    )
+    assert not result.kept
+    assert result.reason.startswith("sensitive:")

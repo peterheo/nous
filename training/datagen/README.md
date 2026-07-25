@@ -8,12 +8,14 @@ these deterministic, schema-validated generators.
 ## Regenerate
 
 ```
-.venv/bin/python training/datagen/gen_shape_v0.py   # -> training/data/shape_v0.jsonl (18)
-.venv/bin/python training/datagen/gen_shape_v1.py   # -> training/data/shape_v1.jsonl (81)
+.venv/bin/python training/datagen/gen_shape_v0.py
+.venv/bin/python training/datagen/gen_shape_v1.py
 ```
 
 Run from the repo root with the project venv (they import `harness/` for the
 **real** schemas and fail closed on any nonconformant payload or duplicate id).
+Both use `training.harvest.writer`, so synthetic and harvested examples pass
+the same secret, near-duplicate, provenance, and deterministic split gates.
 
 ## What they encode
 

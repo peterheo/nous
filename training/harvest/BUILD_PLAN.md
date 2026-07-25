@@ -1,4 +1,4 @@
-# Harvest build plan — the remaining parts
+# Harvest build plan — implementation record
 
 Documentation for the staged work listed in `README.md`, in build order.
 Governed by `../../docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md` (ratified
@@ -6,11 +6,15 @@ Governed by `../../docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md` (ratified
 House discipline applies to every part: acceptance tests first, harness imported
 read-only, `ruff` clean, no live session read outside the opt-in reader.
 
-Status of the pattern so far: **extraction** and **relevance** capture are done.
-Both are "discrete-input" call sites — the user-derived text arrives as separate
-arguments that can be redacted *before* the harness's own builder assembles
-them. The remaining call sites are not like that, which is why they get their
-own part below.
+Implementation status: Parts A–F are built. The current-DB source and offline
+failure-mining workflow live in `source.py` and `pipeline.py`; the operator
+entry points are `build-queue` and `harvest` in `cli.py`. The sections below
+remain the normative acceptance record.
+
+Consent is enforced independently of a supplied session ID: `consent.py`
+reconstructs current state from an append-only, id-only grant/revoke ledger,
+with missing state defaulting to opt-out. Every reader, queue, harvest, and
+legacy rebuild path requires that current grant.
 
 ---
 
@@ -47,9 +51,12 @@ classified once, here, and the code must follow it):
 
 ## Part B — capture for `plan` and `decision` (agent loop)
 
-**Assembly:** `harness.agent.context.assemble_agent_context(...)` — also
-already pure; no harness refactor. One function likely covers both call sites
-(they differ in `instruction` and downstream schema, not assembly shape).
+**Assembly:** `harness.agent.context.assemble_agent_context(...)` remains the
+shared pure assembler. The inline production instruction construction was
+extracted, without changing its text, into `build_plan_instruction(...)` and
+`build_decision_instruction(...)`. Production and harvest now call those same
+builders, so all five call sites share their real message and instruction
+construction rather than copied templates.
 
 **Input taxonomy:**
 
@@ -147,10 +154,10 @@ runs before it and may only **add** abstractions, never remove or weaken one.
 Local-first: the resident model (or any local model) does NER via
 `response_format json_schema` (entity spans out, nothing else), so no content
 leaves the machine. Acceptance: floor-only output is a subset of
-floor-plus-NER output on every test case; NER downtime degrades to the floor
-plus a logged warning, never to unabstracted text. **Real harvests should not
-be trusted at scale before this part lands** — the README says this and it
-remains true.
+floor-plus-NER output on every test case. The reusable processor can degrade to
+the floor with a warning, but the operator `build-queue` and `harvest` commands
+fail closed by default; fallback requires the explicit
+`--allow-ner-fallback` flag.
 
 ---
 
