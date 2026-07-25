@@ -92,7 +92,12 @@ def register_external_tools(
     registry.register(
         ToolSpec(
             tool_id="web_fetch",
-            description="Fetch one HTTPS source from the configured exact-host allowlist.",
+            description=(
+                "Fetch one HTTPS source from the exact-host allowlist: "
+                f"{', '.join(allowed)}. It cannot fetch any other host, so it never works "
+                "for arbitrary pages such as search-result URLs; plan a registered "
+                "content-fetch tool for those."
+            ),
             input_schema={
                 "type": "object",
                 "required": ["url"],

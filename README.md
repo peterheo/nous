@@ -96,6 +96,20 @@ retention window, and deleting the memory disables recreation from later observa
 assistant answers and unknown tool output remain in operational history and are not promoted into
 trusted memory. Inspect the complete action/event links with the `provenance` command above.
 
+A completed task's answer can also yield verified claims when
+`[artifact_memory].answer_distillation_enabled = true` (off by default). The model proposes a subject
+key plus a citation — an action, a receipt field path, and that field's value — under a schema with
+no free-text field; the harness parses the claimed value by the field's type, compares it against the
+normalized receipt field, and renders the stored memory from the verified field rather than from
+anything the model wrote. Dates compare as instants, so an equivalent offset verifies and a different
+one does not. Only numbers, booleans, and timestamps are citable, so attacker-controlled strings in a
+search or fetch receipt cannot ride a claim into memory. Claims are stored as `assistant_claim`, the
+lowest trust rank, and can never supersede a user statement or tool observation. While
+`answer_distillation_shadow` stays true the pipeline verifies and records `answer_claim_shadow`
+events without writing memory, which is how precision is reviewed before enabling writes. An operator
+can promote a claim to a user statement with `POST /memory/{memory_id}/confirm`; that surface refuses
+tool-execution contexts, so the assistant cannot confirm its own claim.
+
 Bounded agent tasks are disabled by the code default. This repository's deployment `config.toml`
 currently enables them for the live Phase 3→4 measurement window; otherwise set
 `agent.enabled = true`, restart the service, and open the interactive agent shell:

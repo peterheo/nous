@@ -6,7 +6,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any
 
-from harness.config import IngestSettings
+from harness.config import IngestSettings, LifecycleSettings
 from harness.ingest import adapters
 from harness.ingest.containment import contain_response
 from harness.llm.client import LLMProvider
@@ -124,6 +124,7 @@ async def run_for_action(
     settings: IngestSettings,
     trace_id: str,
     after_stage: ingest_store.StageHook | None = None,
+    lifecycle: LifecycleSettings | None = None,
 ) -> PipelineResult:
     """Ingest only content already returned by one completed task action."""
     if not settings.enabled:
@@ -232,6 +233,13 @@ async def run_for_action(
         counts["memories_written"] += written
         counts["contradictions"] += committed.contradictions
         counts["reviews_created"] += committed.review_count
+
+    # Phase 8 §6.3: contradiction detection rides the containment pass. It
+    # runs after every candidate is contained and is inert while disabled.
+    if lifecycle is not None and lifecycle.enabled:
+        from harness.memory.contradiction import detect_and_digest
+
+        await detect_and_digest(database, llm, settings=lifecycle, trace_id=trace_id)
 
     return PipelineResult(
         source_id=source.source_id,

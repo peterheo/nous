@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 
-from harness.config import estimate_tokens
+from harness.config import LifecycleSettings, estimate_tokens
 from harness.llm.client import LLMProvider, Message
 from harness.memory import secrets
 from harness.store import core, events, memories
@@ -56,10 +56,12 @@ async def run(
     token_budget: int,
     large_diff_fraction: float,
     trace_id: str,
+    lifecycle: LifecycleSettings | None = None,
+    partition: str = "personal",
 ) -> core.CoreMemory:
     # External memories have no automatic path to core. Promotion is a human
     # review resolution owned by Phase 7, never consolidation input.
-    current_memories = memories.list_core_eligible(database)
+    current_memories = memories.list_core_eligible(database, partition=partition)
     pinned = [memory.value for memory in current_memories if memory.pinned_by_user]
     facts = (
         "\n".join(f"- [{memory.subject_key}] {memory.value}" for memory in current_memories)
@@ -95,7 +97,13 @@ async def run(
                 payload={"pattern": match.pattern},
             )
         raise ValueError("core memory rejected by secret policy")
-    previous = core.served(database)
+    # Phase 8 §6.3: contradiction detection rides the existing consolidation
+    # pass. It never touches the core rebuild and is inert while disabled.
+    if lifecycle is not None and lifecycle.enabled:
+        from harness.memory.contradiction import detect_and_digest
+
+        await detect_and_digest(database, llm, settings=lifecycle, trace_id=trace_id)
+    previous = core.served(database, partition=partition)
     old_content = previous.content if previous else ""
     fraction = changed_fraction(old_content, content)
     pending_review = previous is not None and fraction > large_diff_fraction
@@ -106,4 +114,5 @@ async def run(
         created_by="consolidation",
         pending_review=pending_review,
         trace_id=trace_id,
+        partition=partition,
     )

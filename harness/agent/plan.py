@@ -17,7 +17,7 @@ from harness.agent.schema import (
 from harness.config import ContextSettings, estimate_tokens
 from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider, StructuredOutputError
-from harness.store import core, tasks
+from harness.store import core, sessions, tasks
 from harness.store.db import Database
 from harness.tools.registry import ToolRegistry
 
@@ -47,7 +47,12 @@ _OBSERVATION_GUIDANCE = (
     "\nObservational evidence paths address the tool receipt envelope. Use latest.ok for overall "
     "success or latest.output.<field> for returned tool data, for example "
     "latest.output.iso8601 or latest.output.result. Tool return fields are never direct children "
-    "of latest."
+    "of latest. Any tool whose ID begins with mcp. returns its payload one level deeper, under "
+    "output.mcp_result, so use latest.output.mcp_result.<field> for those — for example "
+    "latest.output.mcp_result.results. An evidence path that does not resolve can never be "
+    "satisfied, however often the tool succeeds. Each criterion carries exactly one path: "
+    'never join two with "and" or a comma. To verify two fields, write a separate criterion '
+    "for each."
 )
 _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "\nInformation sufficiency rule: A successful lookup or search receipt proves tool execution, "
@@ -56,6 +61,7 @@ _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "follow-up search or content-fetch tools in the lookup step or in a fallback step. Do not use "
     "latest.ok as proof that the returned content itself is adequate."
 )
+_FETCH_FALLBACK_TOOLS = ("mcp.firecrawl.scrape",)
 _RECEIPT_FIELDS = frozenset({"error", "ok", "output", "tool_id", "truncated"})
 _EVIDENCE_PATH = re.compile(r"^latest\.(?:error|ok|tool_id|truncated|output(?:\.[A-Za-z0-9_-]+)*)$")
 
@@ -80,11 +86,71 @@ def allowed_tool_ids(registry: ToolRegistry, goal: str) -> list[str]:
     return allowed
 
 
+def augment_fetch_steps(
+    steps: list[dict[str, Any]],
+    *,
+    registry: ToolRegistry,
+    allowed_tools: set[str],
+) -> None:
+    """Give web_fetch steps the ratified content-fetch fallback for arbitrary pages.
+
+    web_fetch only reaches the egress allowlist's infrastructure hosts, so a
+    fetch step planned with it alone has no legal move for search-result URLs
+    (DECISIONS.md 2026-07-24). Mutates steps in place; a fallback tool that is
+    unregistered or not offered to this plan is skipped.
+    """
+    for step in steps:
+        if "web_fetch" not in step["tools"]:
+            continue
+        for tool_id in _FETCH_FALLBACK_TOOLS:
+            if (
+                tool_id not in step["tools"]
+                and tool_id in allowed_tools
+                and registry.get(tool_id) is not None
+            ):
+                step["tools"].append(tool_id)
+
+
 def _plan_schema(allowed_tools: list[str]) -> dict[str, Any]:
     schema = copy.deepcopy(PLAN_SCHEMA)
     tool_items = schema["properties"]["steps"]["items"]["properties"]["tools"]["items"]
     tool_items["enum"] = allowed_tools
     return schema
+
+
+def build_plan_instruction(
+    allowed_tools: list[str],
+    *,
+    revision: bool = False,
+    rejection_rule: str | None = None,
+    rejection_detail: dict[str, Any] | None = None,
+    denial: dict[str, Any] | None = None,
+) -> str:
+    """Return the exact planner instruction independently of model execution."""
+    instruction = (
+        (
+            "Produce a revised plan for the task. Preserve verified progress."
+            if revision
+            else "Produce a bounded, verifiable plan for the task."
+        )
+        + f"\nRegistered tool IDs are exactly: {tasks.canonical_json(allowed_tools)}."
+        + " Use an empty tools array for steps that need no tool. Never invent a tool ID."
+        + _SIDE_EFFECT_GUIDANCE
+        + _OBSERVATION_GUIDANCE
+        + _INFORMATION_SUFFICIENCY_GUIDANCE
+    )
+    if denial is not None:
+        instruction += (
+            f"\nThe previous plan stalled: calling {denial.get('tool_id')} was denied "
+            f"({denial.get('reason')}) and retrying it can never succeed under current "
+            "policy. Revise the affected step to use different registered tools."
+        )
+    if rejection_rule is not None:
+        instruction += (
+            f"\nThe previous plan was rejected by {rejection_rule}: "
+            f"{tasks.canonical_json(rejection_detail or {})}. Return a corrected plan."
+        )
+    return instruction
 
 
 def validate_plan(
@@ -122,7 +188,22 @@ def validate_plan(
             ):
                 raise PlanRejected("P2_VALIDATOR_REGISTERED")
             if verification == "observational" and not isinstance(criterion.get("evidence"), str):
-                raise PlanRejected("P2_EVIDENCE_REQUIRED")
+                # An empty detail left the repair prompt reading "rejected by
+                # P2_EVIDENCE_REQUIRED: {}", so a planner that had just had its
+                # evidence rejected dropped the field instead of correcting it
+                # (live: task_af4d4db8, 2026-07-25).
+                raise PlanRejected(
+                    "P2_EVIDENCE_REQUIRED",
+                    {
+                        "requirement": (
+                            "An observational criterion needs an evidence string naming one "
+                            "receipt path — latest.ok for tool success, or "
+                            "latest.output.<field> for returned tool data. Keep the criterion "
+                            "and correct its evidence rather than removing evidence; use "
+                            "asserted verification only where no receipt can show the result."
+                        )
+                    },
+                )
             if verification == "observational":
                 evidence = criterion["evidence"]
                 action_id, separator, path = evidence.partition(".")
@@ -139,7 +220,10 @@ def validate_plan(
                             "invalid_evidence": evidence,
                             "requirement": (
                                 "Use latest.ok for tool success or latest.output.<field> for "
-                                "returned tool data."
+                                "returned tool data. A criterion holds exactly one path: do "
+                                'not join two with "and" or a comma — put the second fact in '
+                                "a separate criterion. Keep the criterion and correct its "
+                                "evidence rather than removing evidence."
                             ),
                             "receipt_fields": sorted(_RECEIPT_FIELDS),
                         },
@@ -189,6 +273,7 @@ async def produce(
     revision: bool = False,
     retrieved_memories: list[ContextItem] | None = None,
     prior_tasks: list[dict[str, object]] | None = None,
+    denial: dict[str, Any] | None = None,
 ) -> tasks.Plan:
     """Produce and commit a plan, repairing/replanning once on any rejection."""
     last_rule = "P0_STRUCTURED_OUTPUT"
@@ -198,7 +283,9 @@ async def produce(
     capability_catalog = registry.capability_catalog(allowed_tools=set(allowed_tools))
     for attempt in range(2):
         task = tasks.get(database, task_id)
-        core_value = core.served(database)
+        core_value = core.served(
+            database, partition=sessions.partition_of(database, task.session_id)
+        )
         messages = assemble_agent_context(
             settings=context_settings,
             task=task,
@@ -209,23 +296,12 @@ async def produce(
             retrieved_memories=retrieved_memories,
             prior_tasks=prior_tasks,
             observations=tasks.recent_observations(database, task_id),
-            instruction=(
-                (
-                    "Produce a revised plan for the task. Preserve verified progress."
-                    if revision
-                    else "Produce a bounded, verifiable plan for the task."
-                )
-                + f"\nRegistered tool IDs are exactly: {tasks.canonical_json(allowed_tools)}."
-                + " Use an empty tools array for steps that need no tool. Never invent a tool ID."
-                + _SIDE_EFFECT_GUIDANCE
-                + _OBSERVATION_GUIDANCE
-                + _INFORMATION_SUFFICIENCY_GUIDANCE
-                + (
-                    f"\nThe previous plan was rejected by {last_rule}: "
-                    f"{tasks.canonical_json(last_detail)}. Return a corrected plan."
-                    if attempt
-                    else ""
-                )
+            instruction=build_plan_instruction(
+                allowed_tools,
+                revision=revision,
+                rejection_rule=last_rule if attempt else None,
+                rejection_detail=last_detail if attempt else None,
+                denial=denial,
             ),
         )
         try:
@@ -236,6 +312,7 @@ async def produce(
                 max_output_tokens=int(task.budgets["max_output_tokens_plan"]),
             )
             steps = validate_plan_document(raw)
+            augment_fetch_steps(steps, registry=registry, allowed_tools=set(allowed_tools))
             validate_plan(steps, task=task, registry=registry, allowed_tools=set(allowed_tools))
         except StructuredOutputError:
             last_rule = "P0_STRUCTURED_OUTPUT"

@@ -1,5 +1,78 @@
 # Decisions
 
+## Stage D built with typed verification instead of span support (2026-07-25)
+
+Peter directed implementation of Stage D (supported answer memory) from
+`docs/plans/TOOL_AND_ANSWER_MEMORY_IMPLEMENTATION_PLAN.md`. This entry is the
+record the `CLAUDE.md` artifact-memory rule requires before an LLM-backed
+projector may be written, and it is the authority for the deviations below.
+The plan is a plan, not a spec; nothing here amends a stop line.
+
+**The design deviates from plan §6.2 and §6.3 on how support is checked.** The
+plan verifies that a model-cited source span appears verbatim in the receipt.
+That proves the quote is real; it does not prove the quote *supports* the
+claim, so a model may cite a genuine field and attach a wrong assertion to it —
+cite `start=...T09:00:00-04:00` and claim "your appointment is at 10am."
+Instead the claim itself is typed. The model emits
+`{subject_key, action_id, field_path, value}` and no prose; code parses the
+value by the field's kind and compares it against the normalized receipt field.
+Dates compare as instants, so `2026-07-01T08:00:00-04:00` verifies against
+`12:00:00Z` while a different instant does not. The stored memory value is then
+*rendered from the verified field* by `_render`, and its label is derived from
+the field path by `humanize`. The model therefore chooses which fact is worth
+keeping and how to key it, and never what the fact says. No model-authored free
+text reaches memory, which is what makes an `assistant_claim` row safe to
+inject at all.
+
+**Only numbers, booleans, and ISO-8601 timestamps are citable.** Strings are
+excluded outright. Search and fetch receipts carry attacker-controlled text,
+and a citable string field would let that text into memory carrying a
+verifier's blessing. The narrowing is deliberate and costs real recall: it
+cannot capture "you have three meetings Thursday" unless a receipt states the
+count as a number. Accepted for v1.
+
+**Shadow mode replaces the plan's non-injectable fallback, because that
+fallback is schema-illegal.** Plan §4.1 stores unsupported claims with
+`injection_allowed = false`, but the `memories` CHECK added in
+`0006_ingest.sql` requires `injection_allowed = 1` on every non-external row.
+A non-injectable `assistant_claim` cannot exist. Every written claim is
+therefore injectable, verification is the only gate, and the §12 precision
+review is served instead by `answer_distillation_shadow` (default true): claims
+are proposed, verified, and recorded as `answer_claim_shadow` events with no
+memory write. Enablement is two steps — switch on, review shadow events, then
+turn shadow off.
+
+**Stage C was skipped.** The plan is ordered A→E and Stage C (reminder
+projection and the adapter registry) remains unbuilt. Stage D needed none of
+it: answer distillation is per-task and generic over receipts, so it touches
+neither `memory_distillation` nor the registry's closed
+`{None, "calendar_event"}` set, which stays shut.
+
+**Plan §13's measurement gate is unmet and waived by this direction.** §13 says
+to add answer distillation "only after Calendar behavior has been measured in
+real use"; Stage B has produced exactly one production artifact row. Recorded
+as accepted rather than satisfied. The feature lands dormant
+(`answer_distillation_enabled = false`) and every threshold —
+`answer_max_claims = 5`, `answer_retention_days = 90` (plan §7),
+`answer_max_output_tokens = 600` — is a provisional placeholder pending real
+shadow-mode data.
+
+**Migration 13 rebuilds `memory_artifacts`** to widen its `artifact_type` CHECK
+to `('calendar_event','answer_claim')`, since SQLite cannot alter a CHECK. The
+widening is backward compatible — existing rows stay valid, existing queries
+keep working — so this is a MINOR-level schema change, not MAJOR. A test seeds
+a calendar artifact at version 12 and asserts it survives with its indexes.
+
+**`tasks.transition` gained an additive `after_event` hook** so the enqueue can
+cite the transition event's id from inside the transition's own transaction.
+The existing `after_update` hook runs before that event exists. No caller
+changed, and the turn/supersession/deletion contracts are untouched.
+
+Confirmation (`POST /memory/{id}/confirm`) promotes a claim to `user_statement`
+with `confidence = "confirmed"` and a `confirmation` provenance link. It is
+operator-only and returns 403 to a tool-execution context: the assistant
+confirming its own claim would make the trust ordering meaningless.
+
 ## Test-run scope by change type, and a version-update definition (2026-07-21)
 
 Workflow change, ratified by Peter. Day-to-day work — an ordinary feature change,
@@ -1468,3 +1541,550 @@ bridge-validated stable event IDs and use `external_calendar`. `get_event`,
 `create_event`, and `update_event` are not added: their existing verified
 artifact-memory path remains authoritative. Expanding an existing source now
 updates its exact tool scope and stated purpose atomically with an audit event.
+## LoRA output-shape adapter ratified as a narrow fine-tuning exception (2026-07-23)
+
+Peter ratified `docs/design/DESIGN_LORA_ADAPTER_TUNING.md`, adopting a
+detachable LoRA adapter (trained with Unsloth) as a narrow, permitted exception
+to the `BUILD_SPEC_PHASE4.md` §548 "model fine-tuning" non-goal. The §7
+stop-line questions are answered as proposed. This is the M17 pattern: §548 and
+the `CLAUDE.md` dependency-allowlist hard rule now carry the amended text; the
+design doc remains rationale.
+
+Scope is output *shape*, never *knowledge*. The adapter may be tuned only for
+schema fidelity (`response_format json_schema`, `strict: true`), house tone,
+and the `harness/temporal.py` grounding discipline. Personalization, recency,
+and correctable facts stay in durable memory, which can supersede and delete;
+a weight cannot honor a deletion, so no user knowledge enters it.
+
+The exception is deliberately bounded:
+- **Detachable only.** The adapter is a separate GGUF applied as a runtime
+  overlay via llama.cpp `POST /lora-adapters` at a float scale; scale 0.0 is
+  fully detached with no base redeploy. Merging the adapter into the base is
+  forbidden — it is both irreversible and subject to llama.cpp Issue #7062
+  (random training-data loss on merge-then-convert).
+- **Dataset synthetic/format-only, by hard rule.** No training example is
+  harvested from stored turns or memory. If one ever derives from real turns it
+  must first pass a redaction pass at least as strict as
+  `harness/memory/secrets.py`, at which point the deletion question reopens.
+  Absent that, the adapter is not "stored user content" and the deletion
+  contract does not reach it.
+- **Dependencies stay out of the harness.** unsloth/peft/trl/torch live only in
+  the sibling `training/` tool with its own environment; they are never added
+  to `pyproject.toml` and never importable from `harness/`. The allowlist for
+  the harness is unchanged.
+- **Serving-layer ownership (Phase A).** systemd (`llama-gen.service`) owns
+  which adapter is live and at what scale; the harness is unaware and unchanged.
+  A `[llm].lora_scale` config field (Phase B) is deferred until a need is shown.
+
+This amends no stop line: the three inviolable transaction contracts, the
+secrets rules, and every external-action stop line remain in force unchanged.
+No version bump lands now — the capability is ratified but unbuilt and dormant.
+It ships (as a MINOR version) only when the §5 acceptance gate is green: the
+full structured-output contract suite passing at adapter scale 1.0, an A/B at
+scale 0.0 proving the adapter is the delta, and the temporal-grounding
+regression holding under the adapter.
+## LoRA training data may be harvested from live sessions, under a mandatory redaction pipeline (2026-07-23)
+
+Peter ratified `docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`, overturning
+the synthetic/format-only hard rule set earlier the same day. Live Nous sessions
+may now seed training data, but **only** through the amendment's §3
+redaction-and-abstraction pipeline. This is the M17 pattern: the §6 text is
+carried into `DESIGN_LORA_ADAPTER_TUNING.md` §7 Q1, `BUILD_SPEC_PHASE4.md` §548,
+and the `CLAUDE.md` hard rule; the amendment doc remains rationale.
+
+The §5 stop-line questions are answered as proposed:
+- **Does deletion reach the adapter?** No verbatim fact enters the weights (the
+  §3 pipeline drops sensitive-tier turns whole, drops any example with a detected
+  secret, and abstracts names/places/employers/IDs into synthetic placeholders
+  before training). Deletion is honored by two backstops: the adapter is
+  detachable to scale 0.0 (instant off), and deleted memories/sessions join a
+  persistent harvest-exclusion set feeding a rebuildable adapter.
+- **Accepted residual (recorded explicitly):** between rebuilds, an *abstracted*
+  representation derived from a since-deleted turn may persist in the weights.
+  Ratification accepts this, judged tolerable only because the representation is
+  abstracted (not verbatim-recoverable) and the adapter is detachable and
+  rebuildable. Had the residual been unacceptable, the fallback was the
+  synthetic-via-real-assembly path, which carries no such residual.
+- **What may be harvested:** opt-in sessions only; sensitive-tier turns excluded
+  whole; secrets drop the example; entities abstracted; targets are corrected
+  ideals, never labeled by the failing production model.
+- **Egress:** none opened — local read only; no new off-machine path. The three
+  inviolable transaction contracts are untouched.
+
+Version posture: this is a **stop-line amendment** changing the external-data
+posture, so shipping the harvester is **MAJOR-tier** (full offline suite green +
+every phase-gate posture report regenerated at the version bump). Ratification
+itself builds nothing and bumps no version; the harvester stays unbuilt until
+the parent doc's §5 acceptance gate passes.
+## Phase 8 ratified early by operator waiver of its entry gate (2026-07-24)
+
+Peter directed Phase 8 (memory lifecycle) implementation to begin immediately,
+bypassing the unmet entry gate. Executed as the M17 pattern: this entry is the
+recorded governance change; `BUILD_SPEC_PHASE8_DRAFT.md` is renamed to
+`docs/specs/BUILD_SPEC_PHASE8.md` and becomes normative for memory-lifecycle
+scope only; `CLAUDE.md` carries the authority-order and workflow amendments.
+This is an owner-authority adoption, not a stop-line amendment: Phase 8 amends
+zero stop lines (§0.2) and every prior stop-line bullet remains in force
+verbatim.
+
+Gate disposition, against the 2026-07-22 evidence memo
+(`build_history/phase8/planning/PHASE8_ENTRY_EVIDENCE.md`):
+
+- **Item 1 (suite, posture reports, risk review):** the full offline suite and
+  repository-wide lint were re-run green at this ratification. The Phase 2–7
+  posture reports are historical PASS records, not freshly regenerated —
+  Phase 7's predates live ingestion — and are waived as fresh entry
+  measurements; regeneration is owed at the next version-update ceremony. The
+  `RISKS.md` review and Phase 4 §7 ledger check were performed at this gate
+  with no status changes and no triggered ledger item.
+- **Item 2 (≥28 days ingest tenure, ≥100 external memories):** unmet in fact —
+  roughly 2 days of tenure and 15 rows at the memo. **Waived.**
+- **Item 3 (operator-qualified real contradiction):** the rescheduled-Calendar
+  slot pairs (`mem_c8c8f850`/`mem_9e6f9e27`, `mem_4581ba40`/`mem_4b015f91`)
+  are accepted as the real contradiction per the memo's recommendation.
+- **Item 4 (re-ratification against evidence):** performed against partial
+  evidence. Every numeric placeholder — 28-day duration, 100-memory minimum,
+  30-day volatile and 180-day seasonal horizons, 90-day staleness half-life,
+  20-item digest cap — is adopted **provisionally** as the shipped default,
+  not confirmed.
+
+Compensating bounds, binding:
+
+- Phase 8 lands dormant: `[lifecycle].enabled = false`, and no shipped row
+  carries a non-default validity or partition value (spec ground rule,
+  unchanged).
+- Before `[lifecycle].enabled` is ever set `true`, the waived evidence must be
+  re-measured and every provisional threshold confirmed or replaced against
+  the then-real corpus, recorded here. Flipping the switch without that
+  recheck violates this decision.
+- A new `RISKS.md` row records the built-ahead-of-evidence residual with that
+  revisit condition; the three spec-named Phase 8 rows (wrong-expiry utility
+  loss, partition misassignment, digest fatigue) land alongside it.
+
+Version posture: ratification plus dormant landing is patch/minor-tier
+accumulation on a branch; no stop line changes, so nothing here is MAJOR. The
+MINOR bump lands at the phase's posture gate (M33), and enabling
+`[lifecycle]` later is its own MINOR boundary gated on the re-validation
+above.
+## M31 implementation deviations from BUILD_SPEC_PHASE8 §5 (2026-07-24)
+
+Four narrow deviations, none touching a stop line:
+
+1. **Horizon column name.** §5 wrote `valid_until TEXT`, but the real schema's
+   `valid_until` already carries the supersession contract's closure timestamp
+   (and `expires_at` carries retention expiry). Under §5's "names final at
+   build time against the real schema" clause the lifecycle horizon landed as
+   `lifecycle_valid_until`. Reusing `valid_until` would have made every
+   "current row" predicate ambiguous between closure and horizon.
+2. **One extra event type.** `memory_lifecycle_restored` audits the operator's
+   reversal (`stale/archived → active`) distinctly from `memory_marked_stale`;
+   the §5 list had no event for the §5.1-required reversibility.
+3. **Unconditional status exclusion.** Non-active rows are excluded from
+   injection, core eligibility, and default listing regardless of
+   `[lifecycle].enabled`, because rows can only leave `active` via the
+   enabled-gated sweep or an explicit operator action — the filter is provably
+   inert while disabled (golden tests), and an operator's archive decision
+   keeps holding if the switch is later flipped off. §4's "ranking unchanged"
+   binds the M32 recency factor, which stays strictly switch-gated.
+4. **Contradiction tables in 0009.** §5 is one migration, so the digest tables
+   land now with zero writers; all digest machinery remains M32.
+
+## Policy-denied actions replan instead of striking tasks dead (2026-07-24)
+
+Diagnosis of the operator's recurring "budget exhausted" failures: of the nine
+exhaustions in the live store since 2026-07-18, eight were
+`max_consecutive_failures`, not size limits. The only failure mode still live
+after the 2026-07-21 gcal `event_id` repair and the `step_not_active` drain fix
+was web research: the planner assigns `web_fetch` to content-fetch steps, but
+`web_fetch` reaches only the two egress-allowlisted infrastructure hosts, so
+every fetch of a search-result URL dies `host_not_allowed`; the tool that can
+fetch arbitrary pages (`mcp.firecrawl.scrape`) was absent from the step's tool
+list, so reaching for it died `tool_not_allowed`. Three deterministic denials
+killed the task (task_b71038ff).
+
+Operator decision (Peter, 2026-07-24): fix the fetch-step tool selection and
+make policy denials trigger plan revision rather than accumulate as fatal
+strikes. Four changes, none touching a stop line — external actions remain
+deny-by-default, every denial is still enforced and recorded as
+`action_denied`, and only the failure-budget accounting around a denial moves:
+
+1. `web_fetch`'s registered description now names its exact allowlisted hosts
+   and states it never works for arbitrary pages, so the planner can see the
+   constraint it previously had to guess.
+2. Committed plan steps that include `web_fetch` are deterministically
+   augmented with the ratified content-fetch fallback (`mcp.firecrawl.scrape`,
+   `plan.augment_fetch_steps`) when that tool is registered and offered to the
+   plan; the mid-step model always has a legal move for arbitrary pages.
+3. A `tool_not_allowed` or `host_not_allowed` denial that lands at two or more
+   consecutive failures triggers a plan revision (bounded as ever by
+   `max_plan_revisions`) with the denial named in the planner instruction.
+   The first such strike is left alone so the model can self-correct inside
+   the step; once the revision budget is exhausted, denials revert to
+   ordinary strikes and the failure budget remains the backstop.
+4. Committing a plan revision resets `consecutive_failures` to zero: a fresh
+   bounded plan is a fresh start (this also covers the pre-existing
+   repeated-refusal and repeated-action revision paths). Total `failures`
+   still accumulates for audit.
+
+Acceptance tests: `tests/m9/test_policy_denial_revision.py`. The scheduled
+budget snapshot is unchanged; no schema, API, or transaction contract moved,
+so this is patch-tier.
+
+## M32 deviations — ranking and digests (2026-07-24)
+
+Three narrow deviations, none touching a stop line:
+
+1. **Migration 0010 rather than an edit to 0009.** The digest tables shipped
+   dormant in 0009 (M31 deviation 4); the optional `suggested_resolution`
+   column therefore lands as its own migration, since 0009 may already be
+   applied to the production database.
+2. **Suggestions ship with no producer.** §6.3 permits ("MAY") a
+   model-suggested resolution. The column, its CHECK constraint, its inert
+   semantics, and its operator-surface display all ship, but no code path
+   writes one in v1 — adding a producer would mean a fourth resident-model
+   call beyond the three §0.3 enumerates exhaustively, which that section
+   forbids without a spec amendment. The storage exists so the operator
+   surface's contract is settled before any future producer is proposed.
+3. **One open digest, not a per-pass batch.** Confirmed pairs accumulate into
+   a single open digest until it reaches `digest_max_items` or is fully
+   resolved. This makes the cap a real bound on operator review load (§6.3's
+   digest-fatigue concern) rather than a per-pass bound that could open
+   unbounded digests.
+
+## M33 deviations — partitions, scenarios, posture (2026-07-24)
+
+Four narrow deviations, none touching a stop line:
+
+1. **One event type beyond §5's list.** `session_partition_set` audits a
+   session's partition-context change distinctly from `memory_partition_set`,
+   which audits a memory's reassignment. Both payloads carry ids and labels
+   only.
+2. **Partition is not part of supersession matching.** The supersession
+   contract is inviolable and matches on `subject_key` alone, so a
+   same-subject write from another partition still closes the earlier row.
+   Rather than amend a contract this phase has no mandate to touch, the
+   Phase 8 gate counts cross-partition supersessions as a leak metric that
+   fails the gate, and the residual is recorded on the partition-misassignment
+   RISKS row.
+3. **Partition filters are unconditional, not switch-gated.** Following M31
+   deviation 3: a row or session leaves the default partition only through an
+   explicit operator action or the enabled-gated control call, so the filters
+   are provably inert while dormant (golden tests), and an operator's
+   partition decision keeps holding if the switch is later turned off. What
+   §4 gates on the switch — the M32 recency factor, digest detection, and
+   per-partition consolidation — remains strictly gated.
+4. **External memories take the default partition.** Phase 7 ingestion
+   sources carry no partition of their own in v1, so external rows land at
+   `partition_default`; promoting an external memory to a human fact
+   preserves its partition rather than resetting it. Giving sources their own
+   partition would be a Phase 7 surface change, which this phase does not
+   have a mandate to make.
+
+## Phase 9–12 specs ratified out of drafts; every entry gate remains closed (2026-07-24)
+
+Peter directed that the four forward-planning drafts of 2026-07-19 be promoted
+to full build specs. Executed as the M17 pattern: this entry is the recorded
+governance change; `docs/specs/drafts/BUILD_SPEC_PHASE{9,10,11,12}_DRAFT.md`
+are renamed to `docs/specs/BUILD_SPEC_PHASE9.md`–`BUILD_SPEC_PHASE12.md` and
+become normative for standing-grant, long-horizon-goal,
+assistant-originated-communication, and reflective-governance scope
+respectively; `CLAUDE.md` carries the authority-order, workflow, and hard-rule
+amendments. `BUILD_SPEC_MOBILE.md` stays in `drafts/`, unratified.
+
+This differs from the Phase 8 waiver of the same date in kind, not just
+degree: it confers **document authority only**.
+
+- **No entry gate is waived.** Each spec's §0 gate is unmet and binding: no
+  Phase 9–12 code may be written until its items pass or a future recorded
+  operator decision waives them. Phase 10's gate additionally requires
+  Phase 9 built, green, and production-proven; building ahead of any of these
+  gates is a stop-line violation by each spec's own terms.
+- **Entry-time re-ratification is still owed.** The governance milestones
+  (M34/M38/M42/M46) were NOT discharged today; each still requires its
+  evidence memo, its `RISKS.md` rows, and operator re-ratification of the
+  spec against real evidence, and remains the act that confirms or replaces
+  every numeric threshold. Until then all thresholds are provisional
+  placeholders, and per-phase `build_history/` records land at those
+  milestones, not now.
+- **No stop-line amendment becomes operative.** Phase 9 ratifies two
+  amendments as text (Phase 4 §6.5 confirmation-always; Phase 6 park-for-
+  human), Phase 10 one (goal origination), Phase 11 one (push content),
+  Phase 12 zero by design. Each is inert until its phase is built and its
+  machinery operator-ratified per its own spec — until a grant row, a goal
+  row, or a ratified message class exists through those built surfaces, every
+  pre-amendment stop line binds behavior verbatim. Nothing that runs today
+  changes behavior in any way.
+
+Version posture: a documentation-only ratification is patch-tier
+accumulation on a branch. The MAJOR-tier question raised by the Phase 9 and
+11 amendments (external-action posture) attaches to the release that makes
+them operative — Phase 9's build and posture gate at the earliest — not to
+this ratification.
+
+## Phase 9 entered by operator direction; M35 authorized, M36–M37 stay gated (2026-07-25)
+
+Peter directed Phase 9 implementation to begin, one day after
+`BUILD_SPEC_PHASE9.md` was ratified with its §0 entry gate explicitly closed
+and not waived. Executed as the M17 pattern: this entry is the recorded
+governance change. The gate was **measured before disposition**
+(`build_history/phase9/planning/PHASE9_ENTRY_EVIDENCE.md`), and the
+measurement splits the phase.
+
+Gate disposition:
+
+- **Item 1 (suite, posture, risk review):** suite and lint green at this
+  ceremony; PHASE2–8 posture reports accepted as historical PASS with
+  regeneration owed at the next version-update ceremony, unchanged from the
+  Phase 8 disposition. Full `RISKS.md` review performed.
+- **Item 2 (≥30 clean unattended scheduled fires):** **0** — zero schedules,
+  zero task templates, zero fire events, all 74 production tasks
+  `origin=api`. Phase 6 has never fired unattended on this deployment. **Not
+  waived; blocks M36.**
+- **Item 3 (≥50 confirmed executions across ≥2 tools, correction rate
+  recorded):** 59 confirmed across 13 distinct tools — count satisfied. The
+  correction rate is unmeasurable: no corrections table, no undo/edit/flag
+  signal, no event recording an operator correcting a completed action. §0
+  item 3 prescribes this case — "if corrections were never tracked, M35
+  builds the tracking and the gate for M36 re-arms on 14 more days of data" —
+  so **M35 is authorized by the spec's own text, not by a waiver.**
+- **Item 4:** performed against the measured memo.
+
+**M35 proceeds. M36 and M37 do not.** M35 follows the spec and changes no
+behavior by its own acceptance criteria (gateway golden comparison, switch on
+and off). M36 would require waiving an explicit, non-placeholder,
+calendar-based re-arm clause *and* a gate item at literal zero, and the
+measurement shows it would return nothing for that cost: the best
+(tool, argument-shape) pair in the entire production history has **2 clean
+executions over 0.1 days** against the §4 threshold of 30 over 14 days,
+because real arguments are near-unique per call (`mcp.gcal.create_event`: 7
+executions, 7 distinct shapes). A grant surface built today could not issue a
+single grant. Deferring costs no capability.
+
+**Design question recorded, deliberately unresolved:** exact-shape grants
+(§6.1, no wildcards) may be structurally mismatched to this operator's tool
+mix. The options — lower `eligibility_min_clean` against measured reality,
+amend §6.1 to bind a parameter subset with the remainder range-bounded, or
+accept that the first eligible pairs are low-variance `mcp.nous-status.*`
+tools rather than the calendar tools that motivated the phase — belong to
+M36's re-armed gate, resolved before M36 is written rather than during it.
+Re-arm dates: corrections data no earlier than **2026-08-08** (14 days from
+M35 landing); item 2 cannot re-arm until scheduled origination is enabled in
+production and accumulates 30 clean fires.
+
+Compensating bounds, binding: Phase 9 lands dormant (`[grants].enabled =
+false`), M35 ships zero grant rows and no gateway change, and the two §0.2
+stop-line amendments stay inoperative text — external mutations keep
+`confirmation_policy: "always"` and scheduled confirmation-gated actions keep
+parking, exactly as before this entry.
+
+Version posture: M35 is patch-tier (evidence capture, no external behavior
+change). The MINOR boundary is Phase 9's posture gate at M37; the MAJOR
+question raised by the §0.2 amendments attaches to M36, when they first
+become operative.
+
+## Scheduled origination enabled in production to generate the Phase 9 gate evidence (2026-07-25)
+
+Peter directed that the Phase 9 gate clocks be started. `[schedules].enabled`
+is now `true` in the deployed `config.toml` — the **first production
+activation of autonomous task origination** on this deployment, three days
+short of a year after Phase 6 was built and posture-verified offline. The M34
+disposition measured that gate item 2 stood at 0 of 30 unattended fires
+precisely because this switch had never been flipped.
+
+What this does and does not change:
+
+- **No new action authority.** Phase 6 v1 semantics are untouched: a scheduled
+  task that reaches a confirmation-gated action still parks for a human, and
+  the Phase 9 §0.2 amendments remain inoperative text (M36 is gated). The
+  operative effect is that tasks can now originate from a ratified schedule as
+  well as from a typed request.
+- **Bounds in force:** `max_fires_per_day = 12`, overlap policy `skip`,
+  exactly-once firing under crash injection, bounded catch-up. The ratified
+  `status-check` template (`template_f97d166f`) additionally caps itself at 8
+  steps, 6 tool calls, and 2 plan revisions, and its goal names the three
+  `mcp.nous-status.*` tools explicitly and forbids web search and URL fetches
+  — a deliberate guard against the 2026-07-24 fetch-step tool-selection
+  defect, since this template runs unattended.
+- **Why this template.** The `mcp.nous-status.*` tools take zero arguments
+  (`{}`), so they are the only tools in the corpus whose argument shape is
+  stable enough to accumulate ledger evidence at all (M34 finding). One fire
+  exercises three such pairs, so a twice-daily schedule closes both clocks
+  together: 30 fires and 30 clean executions per pair at day 15, with the
+  ledger's ≥14-day span requirement binding at the same point.
+
+M35 was deployed in the same change (image rebuilt, migration 0012 applied in
+production, `corrections`/`standing_grants` present, grants surface live), so
+corrections can be recorded against the executions this schedule produces.
+
+**Pending operator action.** The schedule row itself is not yet registered —
+the command was refused by the agent harness's permission classifier, which
+is the correct place for a human to stand. Until an operator runs
+`schedule-add`, `schedules` holds zero rows and nothing fires; the enabled
+switch and the ratified template are inert without it. Both clocks start at
+that command, not at this entry.
+
+Version posture: enabling a previously dormant feature is a MINOR boundary by
+the `CLAUDE.md` versioning rule. The bump is deferred until the schedule is
+actually registered and a first fire is observed clean, so the release
+boundary marks working behavior rather than an armed switch.
+
+## Phase 9 gate item 2 clock started: status-check registered twice daily (2026-07-25)
+
+The pending operator action of the entry above is discharged. `schedule_795450bf`
+registers `template_f97d166f` (`status-check`) at cron `0 9,21 * * *`, enabled,
+overlap policy `skip`, first fire `2026-07-25T09:00:00Z`. Gate item 2's
+numerator begins accumulating at that fire, not at this entry.
+
+Cadence, chosen by Peter on recommendation: twice daily, not daily and not
+faster. Daily would put 30 fires at 2026-08-24, two weeks behind the
+corrections re-arm; twice daily closes both clocks together around 2026-08-09,
+with the ledger's ≥14-day span requirement binding at the same point. Faster
+was declined on principle rather than on capacity — `max_fires_per_day = 12`
+would permit hourly and reach 30 fires in under two days, but `BUILD_SPEC_PHASE9.md`
+§0 item 2 names the design v7 §9.3 gate a **calendar-time** gate, and a count
+harvested in 48 hours would satisfy its arithmetic while proving nothing about
+unattended operation over time. The gate is meant to buy operational
+experience; compressing it buys the number and not the experience.
+
+Operational note for anyone repeating this: `schedule-add` resolves its first
+positional argument as a `template_id` only, so the template *name* returns
+404 "template not found". `get_template` accepts either, `create_schedule`
+does not. Nothing was changed to accommodate this; it is recorded so the 404
+is not misread as a missing route.
+
+## Grant-shape mismatch resolved: the constraint is §6.2 evidence grouping, not §6.1 matching (2026-07-25)
+
+Resolves the `RISKS.md` grant-shape mismatch row and the design question the
+M34 evidence memo deliberately left open. `CLAUDE.md` and that memo both
+require this resolved before M36 is written; this entry is that resolution.
+
+**Correction of record.** The M34 memo, this file's 2026-07-25 entry, and the
+`RISKS.md` row all frame the fix as amending §6.1 to permit "a parameter subset
+with the remainder bounded by range or enum," described as "a real widening of
+blast radius." That framing is wrong on the facts of the built code. §6.1
+already permits each parameter to be an exact value, a closed enum, or a
+bounded numeric/date range, and `harness/grants/shapes.py` implements all three
+(`matches()` is exact and total over whichever constraint kind each parameter
+carries). Grants were never restricted to exact argument values.
+
+The exact-shape problem is one section over, in the ledger. `evidence()` builds
+its grouping key as `shapes.exact_shape(json.loads(row["arguments"]))`
+(`harness/grants/ledger.py:76-77`), so **evidence** is accumulated per exact
+argument identity even though **grants** may be enum- and range-shaped. That
+asymmetry, not §6.1, is why `mcp.gcal.create_event` shows 7 executions across 7
+shapes: every per-call date and title starts a new pair at zero. The measured
+numbers in the memo stand; only their attributed cause changes.
+
+**Disposition, in force:**
+
+1. **Accept status-tool-first eligibility now** (memo option 3). Already in
+   motion — the registered schedule exercises three zero-argument
+   `mcp.nous-status.*` pairs per fire. It needs no amendment and yields a
+   genuine end-to-end proof of the standing path. It is a first move and not a
+   destination: what it earns is unattended disk-usage reporting, and it never
+   generalizes, because the property making those tools eligible is that they
+   take no arguments.
+2. **Adopt the §6.2 evidence change as the design work owed before M36**
+   (memo option 2, correctly located). The ledger should count a pair's
+   evidence as the executions that would have matched a declared candidate
+   envelope, via the existing `shapes.matches()`, rather than those with
+   byte-identical arguments. Dispatch-time matching is untouched: §6.1 stays
+   exact and total, the confirmation path stays as-is, and no stop line moves.
+   What changes is that the ledger can report "24 confirmed executions inside
+   this envelope over 21 days," which describes real operational experience
+   more honestly than exact-identity counting, which systematically undercounts
+   it. Not implemented in this entry — recorded as the resolved direction, to
+   be built at the M36 gate ceremony against real corrections and fire data.
+3. **Lowering `eligibility_min_clean` is declined as a standalone remedy**
+   (memo option 1). The binding constraint is shape uniqueness, not the count:
+   with 7 gcal executions in 7 distinct shapes, no threshold above 1 unlocks a
+   calendar grant. It would only accelerate the zero-argument status tools —
+   which item 1 already delivers — while uniformly lowering the evidence bar
+   for every tool, including high-blast-radius ones. Any future threshold
+   change is to be calibrated against per-envelope numbers produced by item 2,
+   not adopted ahead of them.
+
+**Residual risk, unchanged in substance.** Post-hoc envelope drafting replaces
+exact-shape starvation as the live failure mode: an operator could draw a wide
+envelope after the fact to sweep up enough history to manufacture eligibility.
+This is the "grant-shape drafting error" row M34 already required. Binding
+mitigation for item 2's implementation: the envelope MUST be declared before it
+is scored, and the declared envelope is what `evidence_snapshot` stores. An
+envelope inferred, widened, or fitted to history by the implementation — rather
+than declared by the operator and then scored — is a stop-line violation of
+§9's no-open-ended-shapes rule exactly as a wildcard would be.
+
+Phase 9 posture is otherwise unchanged by this entry: `[grants].enabled =
+false`, zero grant rows, M36–M37 gated, both §0.2 amendments inoperative text.
+
+## Correction: gated tools cannot fire unattended, so the two Phase 9 clocks are decoupled (2026-07-25)
+
+Discovered before the first fire and corrected the same day. The
+`status-check` schedule registered earlier today could never have produced a
+single clean unattended fire, and the two entries above state a premise that
+is false on the built code.
+
+**The finding.** All three `mcp.nous-status.*` tools are confirmation-gated:
+their `mcp_tool_policies` rows carry `confirmation_policy = NULL`, so
+`harness/mcp/manager.py:237` falls through to the `"always"` default, and every
+historical `nous-status` action in production shows `requires_confirmation = 1`
+with an operator's `confirmed_at`. In an unattended run `harness/agent/loop.py:606`
+executes only when `not action.requires_confirmation`; otherwise the task sits
+in `waiting_for_user` — Phase 6 v1's park — and expires at
+`default_task_deadline_s = 3600`. The `status-check` fire would have planned,
+proposed `disk_usage`, parked, and expired, twice a day, indefinitely.
+
+**What was wrong in the record.** The 2026-07-25 enablement entry claims "one
+fire exercises three such pairs, so a twice-daily schedule closes both clocks
+together: 30 fires and 30 clean executions per pair at day 15," and the
+gate-clock entry above repeats it. Both are withdrawn. The template was
+designed on an assumption about those tools' confirmation posture that was
+never checked against `mcp_tool_policies` or the `actions` history.
+
+**The structural point, which outlives the fix.** The two clocks are mutually
+exclusive on any one tool. `harness/grants/ledger.py` counts only actions with
+`requires_confirmation = 1 AND confirmed_at IS NOT NULL AND status = 'completed'`.
+So a gated tool parks unattended and yields no clean fire, while an ungated
+tool completes unattended and yields no ledger evidence by construction. No
+configuration produces both from the same tool, because unattended execution of
+a gated tool *is* what a standing grant would authorize — which is M36, gated.
+It follows that item 2's 30 fires were always going to be local-tool fires:
+under Phase 6 v1 every external tool is gated (`harness/tools/external.py:149`
+is `"always"`; MCP defaults to `"always"`), so no schedule can make an
+unattended external call at all. This is not a weakening of the gate; it is the
+only thing Phase 6 v1 permits, and it is what design v7 §9.3 actually
+enumerates — exactly-once firing, bounded catch-up, caps, overlap-skip, audit.
+
+**Disposition.** `schedule_795450bf` removed. Replaced by `schedule_22d4668e`
+firing the new `heartbeat` template (`template_13902146`) at the same
+`0 9,21 * * *`, capped at 4 steps / 2 tool calls / 1 plan revision, whose goal
+calls `get_current_time` once and forbids every other tool, web search, URL
+fetch, and all file access. `get_current_time` takes the `ToolSpec` defaults —
+`side_effect_level = "none"`, `confirmation_policy = "not_required"` — so the
+fire completes unattended and touches nothing external. It is a heartbeat, not
+a health check, and is named accordingly: what it proves is that scheduled
+origination behaves when nobody is watching, which is exactly what item 2
+measures. The workspace-path tools were rejected for this template because
+`~/harness-workspace` resolves to `/data/harness-workspace`, which does not
+exist in the container — those fires would fail rather than complete, muddying
+the very count they exist to produce. The `status-check` template is retained
+unscheduled for post-M36 use.
+
+**Declined: ungating the `nous-status` tools** by setting
+`confirmation_policy = "not_required"` on their MCP policy rows. It would have
+made the original template work, and the blast radius of three zero-argument
+reads is genuinely small. It is declined because that lever grants strictly
+broader authority than the standing grant it would be standing in for —
+permanent, in every context, with no budget, no shape binding, and no
+forfeiture — through the Phase 5 policy surface, in the same fortnight we are
+measuring whether the Phase 9 grant machinery is needed at all. Bypassing the
+machinery to make its own gate pass is the wrong precedent regardless of blast
+radius.
+
+**Consequence for the ledger clock.** It is no longer served by the schedule at
+all. Ledger evidence accrues only from ordinary interactive confirmed use,
+which is where the 59-execution corpus came from and where the near-unique
+argument shapes live — so the §6.2 declared-envelope change recorded above is
+now the whole of the plan for making that evidence countable, not a refinement
+of it. The 2026-08-08 corrections re-arm date is unaffected: it depends on
+elapsed days since M35, not on fires.

@@ -1,9 +1,16 @@
-# BUILD_SPEC_PHASE12_DRAFT — Reflective Governance: Self-Accounting (v0, DRAFT)
+# BUILD_SPEC_PHASE12 — Reflective Governance: Self-Accounting (v1)
 
-**STATUS: DRAFT — NO AUTHORITY.** Written 2026-07-19 as forward planning
-at the operator's request. Nothing here may be built or cited until
-entry-time ratification (`DECISIONS.md` entry, `CLAUDE.md` amendments,
-renaming to `BUILD_SPEC_PHASE12.md`). All thresholds are placeholders.
+**STATUS: RATIFIED 2026-07-24, ENTRY GATE CLOSED.** Written 2026-07-19
+as forward planning at the operator's request; ratified as the
+normative spec for reflective-governance scope by operator direction
+on 2026-07-24 (the M17 pattern: the `DECISIONS.md` entry of that date,
+the `CLAUDE.md` amendments, and this renaming). Ratification confers
+document authority only: the §0 entry gate is **not waived** — no
+Phase 12 code may be written until every §0 item passes (or a future
+recorded operator decision waives it) — and the M46 entry-time
+re-ratification against the clerical-burden evidence still MUST occur.
+All numeric thresholds are **provisional placeholders** until that act
+confirms or replaces them.
 
 Revised 2026-07-20 for local-model discipline (§0.3): the drafting
 deliverable is narrowed from house-format design documents to
@@ -20,6 +27,9 @@ model text ever becomes spec, policy, config, or code by any path this
 phase builds. It amends **zero stop lines** (§0.2) — by design, the
 phase must be buildable entirely inside existing authority, or it is
 the wrong phase.
+
+Requirement keywords as in `BUILD_SPEC.md`: MUST / MUST NOT binding;
+SHOULD deviations need a `DECISIONS.md` note.
 
 ---
 
@@ -245,8 +255,8 @@ un-ratified text (transcription check), digest delivery carrying
 exactly the inventory; `PHASE12_GATES.md` reports 0 authority
 escapes (no draft content in any decision surface), 100% citation
 verification, 0 unacked crossings older than the cadence;
-full-series `RISKS.md` review recorded — this gate reviews all five
-draft-phase risk sets together.
+full-series `RISKS.md` review recorded — this gate reviews the five
+Phase 8–12 risk sets together.
 
 ## 9. Stop Lines — MUST NOT Build
 

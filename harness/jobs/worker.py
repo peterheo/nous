@@ -9,6 +9,7 @@ from harness.config import (
     ArtifactMemorySettings,
     ContextSettings,
     IngestSettings,
+    LifecycleSettings,
     MemorySettings,
     ScheduleSettings,
 )
@@ -71,6 +72,7 @@ class Worker:
         schedule_settings: ScheduleSettings | None = None,
         scheduled_budget_defaults: dict[str, int] | None = None,
         schedule_clock=None,
+        lifecycle_settings: LifecycleSettings | None = None,
     ) -> None:
         self.database = database
         self.llm = llm
@@ -94,6 +96,7 @@ class Worker:
         self.schedule_settings = schedule_settings
         self.scheduled_budget_defaults = scheduled_budget_defaults
         self.schedule_clock = schedule_clock
+        self.lifecycle_settings = lifecycle_settings
 
     async def run_once(self) -> bool:
         """Run at most one supported job; return whether a job was claimed."""
@@ -169,10 +172,21 @@ class Worker:
                 self.database,
                 recent_turn_budget=self.recent_turn_budget,
                 consolidation_trigger_sessions=self.consolidation_trigger_sessions,
+                lifecycle_enabled=(
+                    self.lifecycle_settings is not None and self.lifecycle_settings.enabled
+                ),
             )
         job = jobs.claim_next(
             self.database,
-            kinds={"distill_action", "extract", "embed", "summarize", "consolidate"},
+            kinds={
+                "distill_action",
+                "distill_answer",
+                "extract",
+                "embed",
+                "summarize",
+                "consolidate",
+                "lifecycle_sweep",
+            },
         )
         if job is None:
             return False
@@ -193,13 +207,34 @@ class Worker:
                     source_event_id=str(job.payload["source_event_id"]),
                     trace_id=trace_id,
                 )
+            elif job.kind == "distill_answer":
+                if self.artifact_memory_settings is None:
+                    raise ValueError("artifact memory worker is not configured")
+                from harness.memory.answers import distill_answer
+
+                await distill_answer(
+                    self.database,
+                    self.llm,
+                    settings=self.artifact_memory_settings,
+                    task_id=str(job.payload["task_id"]),
+                    source_event_id=str(job.payload["source_event_id"]),
+                    trace_id=trace_id,
+                )
             elif job.kind == "extract":
                 await extract_job(
                     self.database,
                     self.llm,
                     payload=job.payload,
                     trace_id=trace_id,
+                    lifecycle=self.lifecycle_settings,
                 )
+            elif job.kind == "lifecycle_sweep":
+                # A leftover queued sweep after the operator disables the
+                # lifecycle completes as a no-op: no transitions while off.
+                if self.lifecycle_settings is not None and self.lifecycle_settings.enabled:
+                    from harness.memory.lifecycle import sweep
+
+                    sweep(self.database, trace_id=trace_id)
             elif job.kind == "embed":
                 memory_id = str(job.payload["memory_id"])
                 memory = memories.get(self.database, memory_id)
@@ -221,13 +256,24 @@ class Worker:
                     trace_id=trace_id,
                 )
             else:
-                await consolidate.run(
-                    self.database,
-                    self.llm,
-                    token_budget=self.core_memory_budget,
-                    large_diff_fraction=self.large_diff_fraction,
-                    trace_id=trace_id,
+                # Core blocks are partitioned like the memories they summarize
+                # (Phase 8 §6.4). With the lifecycle disabled only the default
+                # partition exists, so this is one rebuild exactly as before.
+                partitions = (
+                    memories.PARTITIONS
+                    if self.lifecycle_settings is not None and self.lifecycle_settings.enabled
+                    else ("personal",)
                 )
+                for partition in partitions:
+                    await consolidate.run(
+                        self.database,
+                        self.llm,
+                        token_budget=self.core_memory_budget,
+                        large_diff_fraction=self.large_diff_fraction,
+                        trace_id=trace_id,
+                        lifecycle=self.lifecycle_settings,
+                        partition=partition,
+                    )
         except asyncio.CancelledError:
             jobs.release(self.database, job.job_id)
             raise

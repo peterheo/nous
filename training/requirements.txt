@@ -1,0 +1,11 @@
+# Isolated environment for the LoRA training sibling tool ONLY.
+# NEVER install these into the harness venv / pyproject.toml.
+# NEVER import any of these from harness/.
+# Pin exact versions at build time; these are the intended stack, unpinned
+# while the tool is a stub.
+unsloth
+peft
+trl
+torch
+transformers
+datasets

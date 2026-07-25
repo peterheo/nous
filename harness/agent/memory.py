@@ -9,7 +9,7 @@ from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider
 from harness.memory import retrieval
 from harness.memory.sensitivity import contains_sensitive_topic
-from harness.store import tasks
+from harness.store import sessions, tasks
 from harness.store.db import Database
 
 DETERMINISTIC_RETRIEVAL_DEADLINE_S = 2.0
@@ -64,6 +64,9 @@ async def retrieve_for_task(
                     if contains_sensitive_topic(task.goal)
                     else None
                 ),
+                # §6.4: an agent task inherits its originating session's
+                # operator-set partition context.
+                partition=sessions.partition_of(database, task.session_id),
             ),
             timeout=DETERMINISTIC_RETRIEVAL_DEADLINE_S,
         )

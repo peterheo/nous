@@ -79,6 +79,11 @@ class AgentSettings(_Config):
     task_deadline_s: int = Field(default=1800, gt=0)
     max_output_tokens_plan: int = Field(default=900, gt=0)
     max_output_tokens_decision: int = Field(default=400, gt=0)
+    # The finish decision is the only one whose payload is prose for the user
+    # rather than a small control object, so it is budgeted like chat. Sized at
+    # the decision cap it truncated real answers mid-string: a 37-event weekly
+    # summary needed 856 completion tokens against 400 (live, 2026-07-25).
+    max_output_tokens_finish: int = Field(default=2048, gt=0)
     checkpoint_every_read_steps: int = Field(default=5, gt=0)
     write_file_max_bytes: int = Field(default=262144, gt=0)
 
@@ -92,6 +97,7 @@ class AgentSettings(_Config):
             "task_deadline_s": self.task_deadline_s,
             "max_output_tokens_plan": self.max_output_tokens_plan,
             "max_output_tokens_decision": self.max_output_tokens_decision,
+            "max_output_tokens_finish": self.max_output_tokens_finish,
             "checkpoint_every_read_steps": self.checkpoint_every_read_steps,
             "write_file_max_bytes": self.write_file_max_bytes,
         }
@@ -137,12 +143,48 @@ class IngestSettings(_Config):
     default_sensitivity: str = Field(default="personal", pattern="^(public|personal|sensitive)$")
 
 
+class LifecycleSettings(_Config):
+    # Every numeric value here is a provisional placeholder adopted by the
+    # 2026-07-24 entry-gate waiver (DECISIONS.md); each must be confirmed or
+    # replaced against the real corpus before `enabled` may ever be true.
+    enabled: bool = False
+    default_validity_class: str = Field(default="durable", pattern="^(durable|seasonal|volatile)$")
+    volatile_horizon_days: int = Field(default=30, gt=0)
+    seasonal_horizon_days: int = Field(default=180, gt=0)
+    staleness_halflife_days: int = Field(default=90, gt=0)
+    digest_max_items: int = Field(default=20, gt=0)
+    partition_default: str = Field(default="personal", pattern="^(personal|work)$")
+
+
+class GrantsSettings(_Config):
+    # Phase 9 §4. Every numeric value is a provisional placeholder: the M34
+    # entry disposition (DECISIONS.md 2026-07-25) measured 0 of 30 unattended
+    # scheduled fires and could not measure a correction rate at all, so these
+    # are shipped defaults only. `enabled` gates the M36 standing path, which
+    # does not exist yet; in M35 the switch is inert by construction.
+    enabled: bool = False
+    eligibility_min_clean: int = Field(default=30, gt=0)
+    eligibility_min_days: int = Field(default=14, gt=0)
+    eligibility_max_corrections: int = Field(default=0, ge=0)
+    default_daily_budget: int = Field(default=5, gt=0)
+    global_daily_standing_cap: int = Field(default=20, gt=0)
+
+
 class ArtifactMemorySettings(_Config):
     enabled: bool = False
     calendar_enabled: bool = True
     calendar_retention_days: int = Field(default=30, ge=0, le=3650)
     calendar_tool_prefixes: tuple[str, ...] = ("mcp.gcal.",)
+    # Stage D. `answer_distillation_shadow` defaults true so the first
+    # enablement verifies claims and records them as events without writing
+    # memory — the plan's §12 precision review, which cannot be done through
+    # `injection_allowed` because the memories CHECK forbids a non-injectable
+    # non-external row.
     answer_distillation_enabled: bool = False
+    answer_distillation_shadow: bool = True
+    answer_max_claims: int = Field(default=5, gt=0, le=20)
+    answer_retention_days: int = Field(default=90, ge=1, le=3650)
+    answer_max_output_tokens: int = Field(default=600, gt=0)
 
 
 class Settings(_Config):
@@ -161,6 +203,8 @@ class Settings(_Config):
     mcp: MCPSettings = MCPSettings()
     schedules: ScheduleSettings = ScheduleSettings()
     ingest: IngestSettings = IngestSettings()
+    lifecycle: LifecycleSettings = LifecycleSettings()
+    grants: GrantsSettings = GrantsSettings()
     artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:

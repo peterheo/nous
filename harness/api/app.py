@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -17,15 +17,19 @@ from pydantic import BaseModel, Field
 
 from harness.config import Settings, estimate_tokens, load
 from harness.context.assemble import ContextItem, append_tool_observation, assemble
+from harness.grants import ledger as grant_ledger
 from harness.ids import new_id
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.client import LLMClient, LLMProvider, Message, StructuredOutputError
 from harness.mcp.manager import MCPManager, ServerConfig
-from harness.memory import retrieval, secrets
+from harness.memory import answers, retrieval, secrets
+from harness.memory import lifecycle as memory_lifecycle
 from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import decide
 from harness.store import artifacts as artifact_store
+from harness.store import contradictions as contradiction_store
 from harness.store import core, events, memories, sessions, summaries, tasks
+from harness.store import grants as grant_store
 from harness.store import ingest as ingest_store
 from harness.store import mcp as mcp_store
 from harness.store import schedules as schedule_store
@@ -128,6 +132,10 @@ async def generate_response(
 
 class ChatRequest(BaseModel):
     session_id: str | None = None
+    # §6.4 operator surface: the CLI's --partition flag rides this field. It
+    # is the request envelope, never message content, and a tool-execution
+    # context may not set it (§9).
+    partition: Literal["personal", "work"] | None = None
     message: str
 
 
@@ -150,6 +158,25 @@ class MemoryPatch(BaseModel):
     pinned_by_user: bool | None = None
 
 
+class LifecycleStatusRequest(BaseModel):
+    status: Literal["active", "stale", "archived"]
+
+
+class PartitionRequest(BaseModel):
+    partition: Literal["personal", "work"]
+
+
+class DigestResolveRequest(BaseModel):
+    memory_id_a: str
+    memory_id_b: str
+    resolution: Literal["superseded_a", "superseded_b", "kept_both"]
+
+
+class CorrectionCreate(BaseModel):
+    action_id: str
+    kind: Literal["undo", "edit", "flag", "revoke_context"]
+
+
 class MemoryResponse(BaseModel):
     memory_id: str
     type: str
@@ -170,6 +197,10 @@ class MemoryResponse(BaseModel):
     retention_policy: str
     tombstoned: bool
     created_at: str
+    validity_class: str
+    lifecycle_valid_until: str | None
+    lifecycle_status: str
+    partition: str
 
 
 class CorePut(BaseModel):
@@ -389,6 +420,7 @@ def create_app(
         workspace=settings.workspace.root,
         schedule_settings=settings.schedules,
         scheduled_budget_defaults=settings.scheduled_budget_snapshot(),
+        lifecycle_settings=settings.lifecycle,
     )
 
     @asynccontextmanager
@@ -883,8 +915,191 @@ def create_app(
         return asdict(value)
 
     @app.get("/memory", response_model=list[MemoryResponse])
-    async def list_memory(q: str | None = None) -> list[MemoryResponse]:
-        return [_memory_response(memory) for memory in memories.search_current(database, q)]
+    async def list_memory(
+        q: str | None = None, lifecycle: str = "active", partition: str | None = None
+    ) -> list[MemoryResponse]:
+        if lifecycle not in {"active", "stale", "archived", "all"}:
+            raise HTTPException(status_code=422, detail="unknown lifecycle filter")
+        if partition is not None and partition not in memories.PARTITIONS:
+            raise HTTPException(status_code=422, detail="unknown partition filter")
+        # The operator surface is the one place §6.4 allows cross-partition
+        # visibility; it defaults to every partition and filters on request.
+        return [
+            _memory_response(memory)
+            for memory in memories.search_current(
+                database, q, lifecycle_status=lifecycle, partition=partition
+            )
+        ]
+
+    @app.post("/memory/{memory_id}/lifecycle", response_model=MemoryResponse)
+    async def set_memory_lifecycle(
+        memory_id: str, request: LifecycleStatusRequest
+    ) -> MemoryResponse:
+        try:
+            memory = memory_lifecycle.set_status(
+                database, memory_id, request.status, trace_id=new_id("trace")
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+        return _memory_response(memory)
+
+    @app.post("/memory/{memory_id}/partition", response_model=MemoryResponse)
+    async def set_memory_partition(
+        memory_id: str, request: PartitionRequest, http_request: Request
+    ) -> MemoryResponse:
+        # §6.4/§9: partition assignment is corrected by the operator only. A
+        # tool execution is never the operator.
+        _require_operator_context(http_request)
+        try:
+            memory = memory_lifecycle.set_partition(
+                database, memory_id, request.partition, trace_id=new_id("trace")
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+        return _memory_response(memory)
+
+    @app.post("/session/{session_id}/partition")
+    async def set_session_partition(
+        session_id: str, request: PartitionRequest, http_request: Request
+    ) -> dict[str, Any]:
+        # §9: session partition context is set here and by the CLI flag that
+        # calls here — never from model output, retrieved memory, or a tool
+        # observation.
+        _require_operator_context(http_request)
+        try:
+            session = sessions.set_partition(
+                database, session_id, request.partition, trace_id=new_id("trace")
+            )
+        except sessions.SessionNotFound as error:
+            raise HTTPException(status_code=404, detail="unknown session") from error
+        return {"session_id": session.session_id, "partition": session.partition}
+
+    @app.get("/lifecycle/report")
+    async def lifecycle_report() -> dict[str, Any]:
+        return memory_lifecycle.expiry_report(database)
+
+    def _require_operator_context(http_request: Request) -> None:
+        if "x-nous-tool-execution" in http_request.headers:
+            raise HTTPException(status_code=403, detail="tool execution context is forbidden")
+
+    def _digest_item_detail(item: contradiction_store.DigestItem) -> dict[str, Any]:
+        detail: dict[str, Any] = {
+            "memory_id_a": item.memory_id_a,
+            "memory_id_b": item.memory_id_b,
+            "detected_at": item.detected_at,
+            "resolution": item.resolution,
+            "suggested_resolution": item.suggested_resolution,
+        }
+        # The operator surface shows both contents — §9 requires the operator
+        # to see them when a human-stated fact is involved.
+        for side, memory_id in (("a", item.memory_id_a), ("b", item.memory_id_b)):
+            try:
+                memory = memories.get(database, memory_id)
+            except LookupError:
+                continue
+            detail[f"subject_key_{side}"] = memory.subject_key
+            detail[f"value_{side}"] = memory.value
+            detail[f"source_type_{side}"] = memory.source_type
+        return detail
+
+    @app.get("/lifecycle/digests")
+    async def list_contradiction_digests(status: str | None = None) -> list[dict[str, Any]]:
+        if status is not None and status not in {"open", "reviewed"}:
+            raise HTTPException(status_code=422, detail="unknown digest status")
+        return [
+            {
+                "digest_id": digest.digest_id,
+                "created_at": digest.created_at,
+                "status": digest.status,
+                "reviewed_at": digest.reviewed_at,
+                "items": [
+                    _digest_item_detail(item)
+                    for item in contradiction_store.list_items(database, digest.digest_id)
+                ],
+            }
+            for digest in contradiction_store.list_digests(database, status=status)
+        ]
+
+    @app.post("/lifecycle/digest/{digest_id}/resolve")
+    async def resolve_contradiction(
+        digest_id: str, request: DigestResolveRequest, http_request: Request
+    ) -> dict[str, Any]:
+        _require_operator_context(http_request)
+        try:
+            item = contradiction_store.resolve(
+                database,
+                digest_id,
+                memory_id_a=request.memory_id_a,
+                memory_id_b=request.memory_id_b,
+                resolution=request.resolution,
+                trace_id=new_id("trace"),
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="digest item not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return _digest_item_detail(item)
+
+    # Phase 9 §6.2/§6.5 — operator surface only. The ledger is never reachable
+    # from a tool-execution context, never named in model context, and grants
+    # nothing: eligibility only makes a pair visible here.
+    @app.get("/grants/eligibility")
+    async def grant_eligibility(
+        http_request: Request, eligible_only: bool = False
+    ) -> dict[str, Any]:
+        _require_operator_context(http_request)
+        rows = grant_ledger.evidence(
+            database,
+            min_clean=settings.grants.eligibility_min_clean,
+            min_days=settings.grants.eligibility_min_days,
+            max_corrections=settings.grants.eligibility_max_corrections,
+        )
+        if eligible_only:
+            rows = [row for row in rows if row.eligible]
+        return {
+            "thresholds": {
+                "min_clean": settings.grants.eligibility_min_clean,
+                "min_days": settings.grants.eligibility_min_days,
+                "max_corrections": settings.grants.eligibility_max_corrections,
+            },
+            # Argument values never leave the store through this surface; the
+            # shape digest is the operator's handle on a pair.
+            "pairs": [
+                {
+                    "tool_id": row.tool_id,
+                    "shape_sha256": row.shape_sha256,
+                    "clean": row.clean,
+                    "corrections": row.corrections,
+                    "first_at": row.first_at,
+                    "last_at": row.last_at,
+                    "span_days": round(row.span_days, 3),
+                    "reset_at": row.reset_at,
+                    "eligible": row.eligible,
+                }
+                for row in rows
+            ],
+        }
+
+    @app.post("/grants/corrections")
+    async def record_correction(request: CorrectionCreate, http_request: Request) -> dict[str, Any]:
+        _require_operator_context(http_request)
+        try:
+            correction = grant_store.record_correction(
+                database,
+                action_id=request.action_id,
+                kind=request.kind,
+                trace_id=new_id("trace"),
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="unknown action") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return {
+            "correction_id": correction.correction_id,
+            "action_id": correction.action_id,
+            "kind": correction.kind,
+            "created_at": correction.created_at,
+        }
 
     @app.post("/memory", response_model=MemoryResponse)
     async def create_memory(request: MemoryCreate) -> MemoryResponse:
@@ -910,6 +1125,19 @@ def create_app(
         if result.status == "conflict" or result.memory is None:
             raise HTTPException(status_code=409, detail=result.status)
         return _memory_response(result.memory)
+
+    @app.post("/memory/{memory_id}/confirm")
+    async def confirm_memory_claim(memory_id: str, http_request: Request) -> MemoryResponse:
+        _require_operator_context(http_request)
+        try:
+            promoted = answers.confirm_claim(database, memory_id, trace_id=new_id("trace"))
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="memory not found") from error
+        except answers.NotConfirmableError as error:
+            raise HTTPException(
+                status_code=409, detail="only a live assistant claim can be confirmed"
+            ) from error
+        return _memory_response(promoted)
 
     @app.get("/memory/{memory_id}/provenance")
     async def memory_provenance(memory_id: str) -> dict[str, Any]:
@@ -955,6 +1183,8 @@ def create_app(
                     ),
                     allow_pinned_supersession=True,
                     expected_current_id=memory_id,
+                    # An edit rewrites content, never partition membership.
+                    partition=old.partition,
                 )
                 if result.memory is None:
                     raise HTTPException(status_code=409, detail=result.status)
@@ -979,38 +1209,56 @@ def create_app(
         except LookupError as error:
             raise HTTPException(status_code=404, detail="memory not found") from error
 
+    def _partition_or_422(partition: str) -> str:
+        if partition not in memories.PARTITIONS:
+            raise HTTPException(status_code=422, detail="unknown partition")
+        return partition
+
     @app.get("/core-memory", response_model=CoreResponse | None)
-    async def get_core_memory() -> CoreResponse | None:
-        value = core.served(database)
+    async def get_core_memory(partition: str = "personal") -> CoreResponse | None:
+        value = core.served(database, partition=_partition_or_422(partition))
         return _core_response(value) if value else None
 
     @app.get("/core-memory/pending", response_model=CoreResponse | None)
-    async def get_pending_core_memory() -> CoreResponse | None:
-        value = core.pending(database)
+    async def get_pending_core_memory(partition: str = "personal") -> CoreResponse | None:
+        value = core.pending(database, partition=_partition_or_422(partition))
         return _core_response(value) if value else None
 
     @app.put("/core-memory", response_model=CoreResponse)
-    async def put_core_memory(request: CorePut) -> CoreResponse:
+    async def put_core_memory(request: CorePut, partition: str = "personal") -> CoreResponse:
         match = secrets.check(request.content)
         if match is not None:
             _record_secret_rejection(database, match.pattern)
             raise HTTPException(status_code=400, detail="core memory rejected by secret policy")
         if estimate_tokens(request.content) > settings.context.core_memory:
             raise HTTPException(status_code=422, detail="core memory exceeds token budget")
-        return _core_response(core.user_edit(database, request.content, trace_id=new_id("trace")))
+        return _core_response(
+            core.user_edit(
+                database,
+                request.content,
+                trace_id=new_id("trace"),
+                partition=_partition_or_422(partition),
+            )
+        )
 
     @app.post("/core-memory/approve", response_model=CoreResponse)
-    async def approve_core_memory() -> CoreResponse:
+    async def approve_core_memory(partition: str = "personal") -> CoreResponse:
         try:
-            return _core_response(core.approve(database, trace_id=new_id("trace")))
+            return _core_response(
+                core.approve(
+                    database, trace_id=new_id("trace"), partition=_partition_or_422(partition)
+                )
+            )
         except LookupError as error:
             raise HTTPException(status_code=404, detail="no pending core memory") from error
 
     @app.post("/chat", response_model=ChatResponse)
-    async def chat(request: ChatRequest):
+    async def chat(request: ChatRequest, http_request: Request):
         trace_id = new_id("trace")
+        if request.partition is not None:
+            _require_operator_context(http_request)
         if request.session_id is None:
-            created = sessions.create(database)
+            created = sessions.create(database, partition=request.partition or "personal")
             session, turns = sessions.load_with_turns(database, created.session_id)
         else:
             try:
@@ -1019,9 +1267,14 @@ def create_app(
                 raise HTTPException(
                     status_code=404, detail=f"unknown session: {request.session_id}"
                 ) from error
+            if request.partition is not None and request.partition != session.partition:
+                session = sessions.set_partition(
+                    database, session.session_id, request.partition, trace_id=trace_id
+                )
 
         route = decide(request.message, session)
-        core_value = core.served(database)
+        # Every context block below is scoped to the session's partition.
+        core_value = core.served(database, partition=session.partition)
         summary_value = summaries.latest(database, session.session_id)
         retrieved: list[ContextItem] = []
         if route.use_retrieval:
@@ -1047,6 +1300,8 @@ def create_app(
                             if contains_sensitive_topic(*route.retrieval_queries)
                             else None
                         ),
+                        lifecycle=settings.lifecycle,
+                        partition=session.partition,
                     ),
                     timeout=2.0,
                 )

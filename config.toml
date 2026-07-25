@@ -60,6 +60,9 @@ max_plan_revisions = 3
 task_deadline_s = 1800
 max_output_tokens_plan = 900
 max_output_tokens_decision = 400
+# The finish decision carries the user-facing answer, so it is budgeted like
+# chat rather than like a control object.
+max_output_tokens_finish = 2048
 checkpoint_every_read_steps = 5
 write_file_max_bytes = 262144
 
@@ -91,7 +94,12 @@ description_max_chars = 500
 schema_max_bytes = 16384
 
 [schedules]
-enabled = false
+# Enabled 2026-07-25 (DECISIONS.md) — the first production activation of
+# scheduled origination on this deployment. It exists to generate the Phase 9
+# §0 item 2 evidence (30 clean unattended fires), which measured 0 at the M34
+# entry disposition. Phase 6 v1 semantics are unchanged: scheduling grants no
+# new action authority and every confirmation-gated action still parks.
+enabled = true
 max_fires_per_day = 12
 catch_up_grace_s = 3600
 default_task_deadline_s = 3600
@@ -107,4 +115,42 @@ enabled = true
 calendar_enabled = true
 calendar_retention_days = 30
 calendar_tool_prefixes = ["mcp.gcal."]
+# Stage D (2026-07-25, DECISIONS.md). Lands dormant: the master switch is off,
+# and the first enablement should flip only `answer_distillation_enabled`,
+# leaving shadow mode on so claims are verified and logged as
+# `answer_claim_shadow` events without writing memory. Review that precision
+# before setting `answer_distillation_shadow = false`; there is no
+# non-injectable fallback, because the memories CHECK forbids
+# `injection_allowed = 0` on a non-external row.
 answer_distillation_enabled = false
+answer_distillation_shadow = true
+answer_max_claims = 5
+answer_retention_days = 90
+
+[lifecycle]
+# Phase 8 lands dormant. Every numeric below is a PROVISIONAL PLACEHOLDER
+# adopted by the 2026-07-24 entry-gate waiver: before `enabled` may ever be
+# set true, the waived evidence must be re-measured and every threshold
+# confirmed or replaced, recorded in DECISIONS.md.
+enabled = false
+default_validity_class = "durable"
+volatile_horizon_days = 30
+seasonal_horizon_days = 180
+staleness_halflife_days = 90
+digest_max_items = 20
+partition_default = "personal"
+
+[grants]
+# Phase 9 lands dormant. M35 (corrections capture and the trust ledger) is
+# built; M36's standing path does not exist, so `enabled` gates nothing yet
+# and flipping it changes no behavior. Every threshold below is a PROVISIONAL
+# PLACEHOLDER: the 2026-07-25 entry disposition measured 0 of 30 unattended
+# scheduled fires and could not measure a correction rate at all. M36 stays
+# gated until item 2 re-arms and 14 days of corrections data exist
+# (DECISIONS.md 2026-07-25).
+enabled = false
+eligibility_min_clean = 30
+eligibility_min_days = 14
+eligibility_max_corrections = 0
+default_daily_budget = 5
+global_daily_standing_cap = 20

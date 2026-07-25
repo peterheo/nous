@@ -31,6 +31,9 @@ _SCRUB_STOPWORDS = {
 }
 
 
+PARTITIONS = ("personal", "work")
+
+
 @dataclass(frozen=True, slots=True)
 class CoreMemory:
     version: int
@@ -39,6 +42,7 @@ class CoreMemory:
     created_by: str
     pending_review: bool
     created_at: str
+    partition: str = "personal"
 
 
 def _from_row(row: sqlite3.Row) -> CoreMemory:
@@ -49,13 +53,21 @@ def _from_row(row: sqlite3.Row) -> CoreMemory:
         created_by=row["created_by"],
         pending_review=bool(row["pending_review"]),
         created_at=row["created_at"],
+        partition=row["partition"],
     )
 
 
-def served(database: Database) -> CoreMemory | None:
+def served(database: Database, *, partition: str = "personal") -> CoreMemory | None:
+    """The served block for one partition (BUILD_SPEC_PHASE8 §6.4).
+
+    Core blocks are partitioned exactly like the memories they summarize. With
+    every shipped row at the default partition this is the pre-Phase-8 query.
+    """
     with closing(database.connect()) as connection:
         row = connection.execute(
-            "SELECT * FROM core_memory WHERE pending_review = 0 ORDER BY version DESC LIMIT 1"
+            "SELECT * FROM core_memory WHERE pending_review = 0 AND partition = ? "
+            "ORDER BY version DESC LIMIT 1",
+            (partition,),
         ).fetchone()
     return _from_row(row) if row is not None else None
 
@@ -63,15 +75,16 @@ def served(database: Database) -> CoreMemory | None:
 # A pending candidate is meaningful only while it is newer than what is
 # served; a later auto-apply or user edit makes an older candidate stale.
 _PENDING_SQL = (
-    "SELECT * FROM core_memory WHERE pending_review = 1 AND version > "
-    "(SELECT COALESCE(MAX(version), 0) FROM core_memory WHERE pending_review = 0) "
+    "SELECT * FROM core_memory WHERE pending_review = 1 AND partition = :partition "
+    "AND version > (SELECT COALESCE(MAX(version), 0) FROM core_memory "
+    "WHERE pending_review = 0 AND partition = :partition) "
     "ORDER BY version DESC LIMIT 1"
 )
 
 
-def pending(database: Database) -> CoreMemory | None:
+def pending(database: Database, *, partition: str = "personal") -> CoreMemory | None:
     with closing(database.connect()) as connection:
-        row = connection.execute(_PENDING_SQL).fetchone()
+        row = connection.execute(_PENDING_SQL, {"partition": partition}).fetchone()
     return _from_row(row) if row is not None else None
 
 
@@ -81,16 +94,21 @@ def scrub_for_deletion_in_transaction(
     deleted_value: str,
     subject_key: str,
     trace_id: str,
+    partition: str = "personal",
 ) -> int | None:
     """Drop served-digest lines derived from a deleted memory, model-free.
 
     Part of the §5.1 deletion contract: runs inside the deletion
     transaction. Over-removal is acceptable by design; the queued rebuild
     restores anything scrubbed too eagerly. Event payloads carry counts
-    only — never the removed content.
+    only — never the removed content. Only the deleted memory's own
+    partition can contain lines derived from it, so only that block is
+    scrubbed.
     """
     row = connection.execute(
-        "SELECT * FROM core_memory WHERE pending_review = 0 ORDER BY version DESC LIMIT 1"
+        "SELECT * FROM core_memory WHERE pending_review = 0 AND partition = ? "
+        "ORDER BY version DESC LIMIT 1",
+        (partition,),
     ).fetchone()
     if row is None:
         return None
@@ -110,11 +128,13 @@ def scrub_for_deletion_in_transaction(
         "SELECT COALESCE(MAX(version), 0) + 1 FROM core_memory"
     ).fetchone()[0]
     connection.execute(
-        "INSERT INTO core_memory(version, content, diff, created_by, pending_review, created_at) "
-        "VALUES (?, ?, NULL, 'consolidation', 0, ?)",
-        (version, "\n".join(kept), utc_now()),
+        "INSERT INTO core_memory(version, content, diff, created_by, pending_review, created_at, "
+        "partition) VALUES (?, ?, NULL, 'consolidation', 0, ?, ?)",
+        (version, "\n".join(kept), utc_now(), partition),
     )
-    connection.execute("UPDATE sessions SET core_memory_version = ?", (version,))
+    connection.execute(
+        "UPDATE sessions SET core_memory_version = ? WHERE partition = ?", (version, partition)
+    )
     events.append(
         connection,
         trace_id=trace_id,
@@ -132,19 +152,26 @@ def write(
     created_by: str,
     pending_review: bool,
     trace_id: str,
+    partition: str = "personal",
 ) -> CoreMemory:
+    if partition not in PARTITIONS:
+        raise ValueError(f"unknown partition: {partition}")
     now = utc_now()
     with transaction(database) as connection:
+        # Versions stay globally monotonic; serving is scoped per partition.
         version = connection.execute(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM core_memory"
         ).fetchone()[0]
         connection.execute(
             "INSERT INTO core_memory(version, content, diff, created_by, pending_review, "
-            "created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (version, content, diff, created_by, int(pending_review), now),
+            "created_at, partition) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (version, content, diff, created_by, int(pending_review), now, partition),
         )
         if not pending_review:
-            connection.execute("UPDATE sessions SET core_memory_version = ?", (version,))
+            connection.execute(
+                "UPDATE sessions SET core_memory_version = ? WHERE partition = ?",
+                (version, partition),
+            )
         events.append(
             connection,
             trace_id=trace_id,
@@ -153,12 +180,15 @@ def write(
                 "version": version,
                 "created_by": created_by,
                 "pending_review": pending_review,
+                "partition": partition,
             },
         )
-    return CoreMemory(version, content, diff, created_by, pending_review, now)
+    return CoreMemory(version, content, diff, created_by, pending_review, now, partition)
 
 
-def user_edit(database: Database, content: str, *, trace_id: str) -> CoreMemory:
+def user_edit(
+    database: Database, content: str, *, trace_id: str, partition: str = "personal"
+) -> CoreMemory:
     return write(
         database,
         content=content,
@@ -166,18 +196,22 @@ def user_edit(database: Database, content: str, *, trace_id: str) -> CoreMemory:
         created_by="user",
         pending_review=False,
         trace_id=trace_id,
+        partition=partition,
     )
 
 
-def approve(database: Database, *, trace_id: str) -> CoreMemory:
+def approve(database: Database, *, trace_id: str, partition: str = "personal") -> CoreMemory:
     with transaction(database) as connection:
-        row = connection.execute(_PENDING_SQL).fetchone()
+        row = connection.execute(_PENDING_SQL, {"partition": partition}).fetchone()
         if row is None:
             raise LookupError("no pending core memory")
         connection.execute(
             "UPDATE core_memory SET pending_review = 0 WHERE version = ?", (row["version"],)
         )
-        connection.execute("UPDATE sessions SET core_memory_version = ?", (row["version"],))
+        connection.execute(
+            "UPDATE sessions SET core_memory_version = ? WHERE partition = ?",
+            (row["version"], partition),
+        )
         events.append(
             connection,
             trace_id=trace_id,

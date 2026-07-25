@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from harness.ids import new_id, utc_now
@@ -96,10 +97,26 @@ def schedule_maintenance(
     *,
     recent_turn_budget: int,
     consolidation_trigger_sessions: int,
+    lifecycle_enabled: bool = False,
+    lifecycle_sweep_interval_s: int = 86_400,
 ) -> int:
-    """Enqueue due summarize/consolidate work without creating duplicates."""
+    """Enqueue due summarize/consolidate/lifecycle work without creating duplicates."""
     scheduled = 0
     with transaction(database) as connection:
+        if lifecycle_enabled:
+            cutoff = (
+                (datetime.now(UTC) - timedelta(seconds=lifecycle_sweep_interval_s))
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+            recent_sweep = connection.execute(
+                "SELECT 1 FROM jobs WHERE kind = 'lifecycle_sweep' AND "
+                "(status IN ('queued', 'running') OR updated_at > ?) LIMIT 1",
+                (cutoff,),
+            ).fetchone()
+            if recent_sweep is None:
+                enqueue_in_transaction(connection, kind="lifecycle_sweep", payload={})
+                scheduled += 1
         active_rows = connection.execute(
             "SELECT kind, payload FROM jobs WHERE status IN ('queued', 'running') "
             "AND kind IN ('summarize', 'consolidate')"

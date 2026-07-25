@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
-from harness.config import MemorySettings, estimate_tokens
-from harness.llm.client import LLMProvider
+from harness.config import LifecycleSettings, MemorySettings, estimate_tokens
+from harness.llm.client import LLMProvider, Message
+from harness.memory.lifecycle import age_days, staleness_factor
 from harness.store import artifacts as artifact_store
 from harness.store import ingest as ingest_store
 from harness.store import memories
@@ -111,6 +112,36 @@ _QUERY_STOPWORDS = {
 
 RELEVANCE_SCHEMA_NAME = "memory_relevance"
 
+RELEVANCE_PROMPT = (
+    "Select memories for the user's current request. For a personal recall question "
+    "(who/what/where/when/why/how about me, my people, preferences, history, or "
+    "plans), include every candidate that plausibly supplies the requested answer; "
+    "terse values such as 'Capital One', 'wife', or 'good food' are valid answers, "
+    "and recall should favor inclusion when uncertain. For advice, recommendations, "
+    "or general questions, include only facts that materially constrain or "
+    "personalize the answer, not facts merely about the same person or broad topic. "
+    "If the user only states or corrects facts without asking for help, select "
+    "nothing. Examples: 'Where do I work?' selects 'Capital One'; 'Why did I build "
+    "you?' selects 'to help manage my life'; 'Where should I travel from Falls "
+    "Church?' selects 'Lives in Falls Church' but not 'Wife is named Sarah'; 'I work "
+    "at Capital One' selects nothing. An empty list is correct when no memory is "
+    "needed. Return only the required JSON object."
+)
+
+
+def build_relevance_messages(payload: dict) -> list[Message]:
+    """Assemble the exact messages ``judge_relevance`` sends to ``chat_structured``.
+
+    Exposed as a pure builder so the LoRA harvest tool can capture
+    byte-identical relevance inputs (see
+    ``docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`` §3). ``judge_relevance``
+    is its only runtime caller.
+    """
+    return [
+        {"role": "system", "content": RELEVANCE_PROMPT},
+        {"role": "user", "content": json.dumps(payload, separators=(",", ":"))},
+    ]
+
 
 def _relevance_schema(memory_ids: list[str]) -> dict[str, object]:
     return {
@@ -133,10 +164,14 @@ async def judge_relevance(
     queries: list[str],
     candidates: list[ScoredMemory],
     database: Database | None = None,
+    lifecycle: LifecycleSettings | None = None,
+    now: datetime | None = None,
 ) -> list[ScoredMemory]:
     """Use the resident model as a binary admission gate; preserve fused order."""
     if not candidates:
         return []
+    lifecycle_enabled = lifecycle is not None and lifecycle.enabled
+    instant = now or datetime.now(UTC)
     memory_ids = [item.memory.memory_id for item in candidates]
     payload = {
         "queries": queries,
@@ -147,31 +182,21 @@ async def judge_relevance(
                 "value": item.memory.value,
                 "trust_tier": trust_tier(item.memory),
                 "provenance": provenance_label(database, item.memory),
+                # §6.2: age and class ride the judge payload as structured
+                # fields only while the lifecycle is enabled.
+                **(
+                    {
+                        "age_days": int(age_days(item.memory.created_at, instant)),
+                        "validity_class": item.memory.validity_class,
+                    }
+                    if lifecycle_enabled
+                    else {}
+                ),
             }
             for item in candidates
         ],
     }
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "Select memories for the user's current request. For a personal recall question "
-                "(who/what/where/when/why/how about me, my people, preferences, history, or "
-                "plans), include every candidate that plausibly supplies the requested answer; "
-                "terse values such as 'Capital One', 'wife', or 'good food' are valid answers, "
-                "and recall should favor inclusion when uncertain. For advice, recommendations, "
-                "or general questions, include only facts that materially constrain or "
-                "personalize the answer, not facts merely about the same person or broad topic. "
-                "If the user only states or corrects facts without asking for help, select "
-                "nothing. Examples: 'Where do I work?' selects 'Capital One'; 'Why did I build "
-                "you?' selects 'to help manage my life'; 'Where should I travel from Falls "
-                "Church?' selects 'Lives in Falls Church' but not 'Wife is named Sarah'; 'I work "
-                "at Capital One' selects nothing. An empty list is correct when no memory is "
-                "needed. Return only the required JSON object."
-            ),
-        },
-        {"role": "user", "content": json.dumps(payload, separators=(",", ":"))},
-    ]
+    messages = build_relevance_messages(payload)
     result = await llm.chat_structured(
         messages,
         schema_name=RELEVANCE_SCHEMA_NAME,
@@ -278,6 +303,7 @@ def select_injected(
     token_budget: int,
     max_injected: int,
     allowed_sensitivity: set[str] | None = None,
+    partition: str = "personal",
 ) -> list[ScoredMemory]:
     """Apply hard filters, per-subject deduplication, and output budgets."""
     if token_budget <= 0 or max_injected <= 0:
@@ -292,6 +318,15 @@ def select_injected(
             memory.tombstoned
             or memory.valid_until is not None
             or _is_expired(memory.expires_at)
+            # Only the enabled-gated sweep or an explicit operator action
+            # moves a row off 'active', so this filter is inert while
+            # [lifecycle].enabled is false (Phase 8 §6.1 exclusion).
+            or memory.lifecycle_status != "active"
+            # §6.4: retrieval and context assembly see one partition. Rows
+            # leave the default partition only by an explicit operator action
+            # or the enabled-gated control call, so this is inert while every
+            # shipped row is 'personal'.
+            or memory.partition != partition
             or not memory.injection_allowed
             or memory.sensitivity not in sensitivity
             or memory.subject_key in subjects
@@ -328,6 +363,9 @@ async def search(
     token_budget: int,
     query_prefix: str = "",
     allowed_sensitivity: set[str] | None = None,
+    lifecycle: LifecycleSettings | None = None,
+    now: datetime | None = None,
+    partition: str = "personal",
 ) -> list[ScoredMemory]:
     """Run FTS and vector rankings for every query, then fuse and budget them."""
     rankings: list[list[memories.Memory]] = []
@@ -350,14 +388,44 @@ async def search(
             or match.distance <= settings.max_vector_distance
         )
     fused = fuse_rankings(rankings, rrf_k=settings.rrf_k)
+    if lifecycle is not None and lifecycle.enabled:
+        # §6.2 recency factor: pure arithmetic over the fused scores, active
+        # only while [lifecycle].enabled (a §9 stop line otherwise). Equal
+        # age and class means an identical factor, so human-over-external
+        # ordering survives the rescore.
+        instant = now or datetime.now(UTC)
+        fused = [
+            ScoredMemory(
+                item.memory,
+                item.score
+                * staleness_factor(
+                    item.memory.validity_class,
+                    age_days(item.memory.created_at, instant),
+                    lifecycle,
+                ),
+            )
+            for item in fused
+        ]
+        fused.sort(key=lambda item: item.memory.memory_id)
+        fused.sort(key=lambda item: item.memory.created_at, reverse=True)
+        fused.sort(key=lambda item: _SOURCE_TRUST[item.memory.source_type], reverse=True)
+        fused.sort(key=lambda item: item.score, reverse=True)
     if settings.max_vector_distance is not None:
         fused = [item for item in fused if item.memory.memory_id in admitted_by_distance]
     selected = select_injected(
         fused,
+        partition=partition,
         token_budget=token_budget,
         max_injected=settings.max_injected,
         allowed_sensitivity=allowed_sensitivity,
     )
     if settings.relevance_judge_enabled:
-        return await judge_relevance(llm, database=database, queries=queries, candidates=selected)
+        return await judge_relevance(
+            llm,
+            database=database,
+            queries=queries,
+            candidates=selected,
+            lifecycle=lifecycle,
+            now=now,
+        )
     return selected

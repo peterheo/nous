@@ -1,5 +1,221 @@
 # Progress
 
+## Stage D: verified answer claims (2026-07-25)
+
+Built answer distillation from the tool-and-answer memory plan, with typed
+verification replacing the plan's span-support check: the model proposes
+`{subject_key, action_id, field_path, value}` under a schema with no prose
+field, code compares the value against the normalized receipt field, and the
+memory value is rendered from the verified field so no model-authored text
+reaches memory. Only numbers, booleans, and timestamps are citable, which keeps
+attacker-controlled receipt strings structurally uncitable. A completed task
+enqueues `distill_answer` inside its own transition transaction via a new
+additive `after_event` hook; the worker owns the enabled check. Migration 13
+rebuilds `memory_artifacts` to admit the `answer_claim` type, preserving
+existing calendar rows. Confirmation promotes a claim to a `user_statement` on
+explicit operator say-so and returns 403 to a tool-execution context. The
+feature lands dormant with shadow mode on by default, because the `memories`
+CHECK makes a non-injectable claim schema-illegal and shadow events are
+therefore the only way to review precision before writes begin. 40 acceptance
+tests; full offline suite 663 passed, ruff clean.
+
+## Corrected: the gate item 2 schedule now fires an ungated template (2026-07-25)
+
+Caught before the first fire. The `status-check` schedule could never have
+produced a clean unattended fire: all three `mcp.nous-status.*` tools default
+to `confirmation_policy = "always"` (`mcp/manager.py:237`, confirmed against
+`mcp_tool_policies` and every historical action), and an unattended run
+executes only ungated actions (`agent/loop.py:606`), so each fire would have
+parked in `waiting_for_user` and expired an hour later. Removed
+`schedule_795450bf`; registered `schedule_22d4668e` firing a new `heartbeat`
+template (`template_13902146`) at the same `0 9,21 * * *`, 4 steps / 2 tool
+calls / 1 plan revision, calling `get_current_time` once and forbidding every
+other tool and all file access. Withdrew the claim in the two entries below
+that one schedule closes both clocks at day 15: the ledger counts only
+gated-and-confirmed executions, so a tool that fires unattended yields no
+ledger evidence and a tool that yields ledger evidence cannot fire unattended.
+Item 2's fires were always going to be local-tool fires under Phase 6 v1, which
+gates every external tool. The ledger clock is now served solely by interactive
+confirmed use plus the §6.2 declared-envelope change; the 2026-08-08 corrections
+re-arm is unaffected, since it counts days since M35 rather than fires.
+Declined ungating the status tools by MCP policy — broader authority than the
+grant it would substitute for, and bypassing Phase 9's machinery to pass
+Phase 9's own gate.
+
+## Gate item 2 clock started; grant-shape question resolved (2026-07-25)
+
+Registered `schedule_795450bf` — `status-check` at `0 9,21 * * *`, enabled,
+overlap `skip`, first fire `2026-07-25T09:00:00Z` — discharging the pending
+operator action above and starting gate item 2's numerator. Twice daily was
+chosen so both clocks close together around 2026-08-09; hourly would reach 30
+fires in under two days and satisfy the arithmetic of a gate that
+`BUILD_SPEC_PHASE9.md` §0 calls a calendar-time gate while proving nothing
+about unattended operation. Separately, the grant-shape mismatch question was
+resolved and a correction recorded: §6.1 was never the constraint — it already
+permits exact, enum, and bounded-range constraints per parameter, and
+`shapes.py` implements all three. The ledger is what groups evidence by exact
+argument identity (`ledger.py:76-77`), so evidence and grants were asymmetric.
+Adopted: accept status-tool-first eligibility now, count evidence against a
+declared candidate envelope as the design work owed before M36 (dispatch
+matching untouched, no stop line moved), and decline lowering
+`eligibility_min_clean` as a standalone remedy since shape uniqueness, not the
+count, is what binds. Nothing was implemented; Phase 9 stays dormant with
+M36–M37 gated.
+
+## Scheduled origination enabled; Phase 9 gate clocks armed (2026-07-25)
+
+Flipped `[schedules].enabled` true in the deployed config — the first
+production activation of autonomous task origination, and the reason gate item
+2 stood at 0 of 30 fires. Rebuilt and redeployed the `nous` image so M35 ships
+with it: migration 0012 applied in production, `corrections` and
+`standing_grants` present, the `/grants/*` surface live. Ratified the
+`status-check` template (`template_f97d166f`), capped at 8 steps / 6 tool
+calls / 2 plan revisions, whose goal names the three zero-argument
+`mcp.nous-status.*` tools explicitly and forbids web search and URL fetches —
+those are the only tools whose argument shape is stable enough to accumulate
+ledger evidence, and the explicit naming guards the unattended path against
+the 2026-07-24 fetch-step tool-selection defect. Phase 6 v1 semantics are
+unchanged: confirmation-gated actions still park, and the Phase 9 §0.2
+amendments stay inoperative. The schedule row itself is not registered — that
+command was refused by the agent harness's permission classifier and is left
+to the operator, so `schedules` holds zero rows and nothing fires yet. Both
+clocks start at `schedule-add`, and at two fires a day they close together
+around day 15.
+
+## M34–M35 — Phase 9 entered partially; corrections and the trust ledger (2026-07-25)
+
+Phase 9 was entered by operator direction and the gate was measured before
+disposition, which split the phase. Item 2 — the design v7 §9.3 calendar-time
+gate of ≥30 clean unattended scheduled fires — measured **zero**: no
+schedules, no templates, no fire events, all 74 production tasks `origin=api`.
+Item 3's count was met (59 confirmed executions across 13 tools) but the
+correction rate was unmeasurable, which §0 item 3 itself routes to "M35 builds
+the tracking, M36 re-arms on 14 more days." So M34 (governance) and M35 shipped
+and M36–M37 stay gated. The decisive finding: grants bind an exact
+(tool, argument-shape) pair, but real arguments are near-unique per call —
+`mcp.gcal.create_event` has 7 confirmed executions across 7 distinct shapes,
+and the best pair in all of production history has 2 clean executions over 0.1
+days against a 30-over-14-days threshold. A grant surface built today could
+not issue one grant. M35 delivered migration 0012 (`corrections` written,
+`standing_grants` empty with no writer), §6.1 exact/enum/bounded-range shapes
+with total type-strict matching, the §6.2 ledger computed from receipts joined
+to corrections at read time with a correction resetting the window at
+discovery time, append-only correction rows committing with their audit event,
+and an operator-only CLI and `/grants/*` API that 403s a tool-execution
+context. 52 acceptance tests; full suite 610 passed with lint and format
+clean. The gateway is untouched — a test asserts it names no grant, standing
+path, or ledger and still carries `confirmation_policy: "always"` on every
+external mutation.
+
+## Phase 9–12 specs ratified out of drafts; entry gates stay closed (2026-07-24)
+
+By operator direction, the four 2026-07-19 forward-planning drafts were
+promoted to normative specs — `BUILD_SPEC_PHASE9.md` (standing grants),
+`BUILD_SPEC_PHASE10.md` (long-horizon goals), `BUILD_SPEC_PHASE11.md`
+(assistant-originated communication), and `BUILD_SPEC_PHASE12.md` (reflective
+governance) — via the M17 pattern: DECISIONS.md entry, CLAUDE.md
+authority-order/workflow/hard-rule amendments, renames out of
+`docs/specs/drafts/` (only the mobile draft remains there). Unlike Phase 8's
+same-day waiver, no entry gate was waived: this is document authority only,
+no code, no behavior change, every §0 gate unmet and binding, all thresholds
+provisional placeholders, and the M34/M38/M42/M46 entry-time
+re-ratifications still owed. All four §0.2 stop-line amendment sets are inert
+text until each phase's machinery is built and operator-ratified per its own
+spec. A new RISKS.md row records the ratified-ahead-of-evidence residual.
+
+## M33 — Partitions, scenarios, posture (2026-07-24)
+
+Closed Phase 8, tests first (38 M33 acceptance tests; full suite 566 passed
+with lint and format clean). Migration 0011 gives sessions and core-memory
+blocks a `partition` column at the dormant default, joining the memory column
+0009 already shipped. Assignment is deterministic-first: an operator-declared
+session context wins outright, the model's one added enum field fills the
+residue, and absence, an unknown value, or the disabled switch resolves to
+`partition_default`. Isolation holds across all three surfaces the milestone
+names — retrieval and `select_injected` filter to the active partition, `/chat`
+and the agent paths scope both the core block and retrieval to the session's
+partition, and core memory is consolidated and served per partition (versions
+stay globally monotonic; the deletion contract's scrub touches only the
+deleted row's own block). The adversarial suite drives message content,
+retrieved memory content, model output, and a tool-execution context at the
+partition switch and none of them moves it; the operator API/CLI does, with
+`memory_partition_set` and `session_partition_set` audit events and 403 for a
+tool context. `PHASE8_GATES.md` now generates from offline scenarios plus a
+store scan: expiry counts, partition counts, digest review latency, and two
+hard zeros — cross-partition leaks and automatic deletions for a lifecycle
+reason — with a test proving the failing direction. The full `RISKS.md` review
+is recorded in `build_history/phase8/verification/M33_VERIFICATION.md`;
+deviations (the extra session event, supersession still matching on subject
+alone, unconditional filters, external rows at the default partition) are in
+`DECISIONS.md` and the M33 implementation record. The feature remains dormant:
+`[lifecycle].enabled = false`, every threshold provisional.
+
+## M32 — Ranking and digests (2026-07-24)
+
+Built Phase 8's ranking and contradiction-review layer, tests first (18 M32
+acceptance tests). Retrieval fusion gains a multiplicative recency factor —
+durable rows never decay, volatile and seasonal rows halve every
+`staleness_halflife_days` — computed from age and class alone, so a human row
+and an external row of equal age decay identically and the trust hierarchy
+survives the rescore (asserted by test); the relevance judge's payload gains
+`age_days` and `validity_class`. Both are strictly gated on
+`[lifecycle].enabled`, and with the switch off ranking and the judge payload
+are provably identical to the pre-Phase-8 surface. Contradiction detection is
+deterministic-first: candidate pairs are the parallel same-subject rows the
+supersession machinery already leaves behind, each gets exactly one binary
+schema-constrained confirmation call, and a failed or negative call records
+nothing. Detection rides the existing consolidation and ingestion containment
+passes — no new loop — and confirmed pairs batch into one open digest capped
+at `digest_max_items` with `contradiction_detected` /
+`contradiction_digest_opened` events carrying ids only. Resolution is
+operator-only and pull-only: `GET /lifecycle/digests` and the
+`digest-list` / `digest-resolve` CLI, with `superseded_a|superseded_b`
+closing the losing row through the existing supersession contract and
+`kept_both` recording the decision, one transaction each (crash-seam tested),
+never a deletion. Model-suggested resolutions have storage (migration 0010)
+but no producer and provably change nothing. Deviations are recorded in
+`DECISIONS.md` and
+`build_history/phase8/implementation/M32_IMPLEMENTATION.md`.
+
+## M31 — Validity schema and transitions (2026-07-24)
+
+Built Phase 8's lifecycle foundation, tests first (38 M31 acceptance tests;
+full suite 502 passed with lint/format clean). Migration 0009 adds
+`validity_class`, `lifecycle_valid_until`, `lifecycle_status`, and `partition`
+to `memories` plus the dormant contradiction tables, applying and rolling back
+cleanly on a copy of the production schema. Validity assignment is rules-first:
+explicit dates and duration phrases in the user's own words set class and
+horizon deterministically, the model's one added enum field (present only while
+`[lifecycle].enabled`) fills the residue, and uncertainty resolves to durable.
+The sweep rides the existing job machinery (enqueued only while enabled),
+flips exactly past-due active rows to stale one transaction each with
+id/class-only `memory_expired` events, never touches supersession-closed,
+tombstoned, or future rows, and deletes nothing. Stale rows are provably
+absent from retrieval injection, assembled context, and core eligibility,
+remain queryable and reversible through the new operator API/CLI
+(`lifecycle report|stale-list|set-status`), and the disabled-golden suite
+proves zero behavior change with the master switch off. Deviations (horizon
+column name, `memory_lifecycle_restored` event, unconditional status filter,
+contradiction tables landing dormant in 0009) are recorded in `DECISIONS.md`
+and `build_history/phase8/implementation/M31_IMPLEMENTATION.md`.
+
+## M30 — Phase 8 ratified by operator waiver; governance merged, no code (2026-07-24)
+
+The operator directed Phase 8 to begin immediately, waiving the unmet entry
+gate rather than satisfying it (2 days of ingest tenure and 15/100 external
+memories at the 2026-07-22 evidence memo). Executed as the M17 pattern:
+`DECISIONS.md` records the waiver and its binding compensating bound — every
+numeric threshold is a provisional placeholder and the waived evidence must be
+re-measured, with each placeholder confirmed or replaced, before
+`[lifecycle].enabled` may ever flip true. The draft was renamed to
+`docs/specs/BUILD_SPEC_PHASE8.md` with the waiver disposition written into its
+STATUS block and §0; `CLAUDE.md` carries the authority-order, workflow, and
+stop-line amendments; the rescheduled-Calendar pair was accepted as the gate's
+real contradiction per the memo's recommendation; and `RISKS.md` gained the
+built-ahead-of-evidence row plus the three spec-named rows (wrong-expiry
+utility loss, partition misassignment, digest fatigue). Phase 8 amends zero
+stop lines. Details in `build_history/phase8/planning/M30_GOVERNANCE.md`.
+
 ## Phase 8 entry preparation — evidence captured, gate remains closed (2026-07-22)
 
 Completed every non-ratifying entry preparation available today. The stable

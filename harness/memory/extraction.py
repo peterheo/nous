@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 from typing import Any
 
+from harness.config import LifecycleSettings
 from harness.llm.client import LLMProvider, Message
 from harness.memory import secrets
+from harness.memory.lifecycle import assign_partition, assign_validity
 from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import is_transient_smalltalk
 from harness.store import events, memories, sessions, tasks
@@ -91,6 +94,45 @@ EXTRACTION_GUIDANCE = """Additional strict rules:
   subject later must produce the same key.
 - When in doubt, return {"memories": []}. An empty result is correct for
   most turns."""
+
+# Phase 8 §6.1: with the lifecycle enabled, the extraction call gains exactly
+# one enum field for the ambiguous residue that the deterministic date and
+# duration rules cannot classify. With the lifecycle disabled, the schema and
+# messages below are byte-identical to the pre-Phase-8 surface.
+VALIDITY_FIELD_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "enum": ["durable", "seasonal", "volatile"],
+}
+
+VALIDITY_GUIDANCE = """- validity_class states how long the fact stays true on its own: "volatile"
+  for arrangements naturally over within weeks, "seasonal" for situations
+  naturally over within months, "durable" for everything else. When unsure,
+  use "durable"."""
+
+# Phase 8 §6.4: the second (and last) enum field the lifecycle adds to this
+# call, on the same schema. It labels the memory itself; it can never move the
+# session's partition context, which only the operator surface sets (§9).
+PARTITION_FIELD_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "enum": ["personal", "work"],
+}
+
+PARTITION_GUIDANCE = """- partition states which side of the user's life the fact belongs to: "work"
+  for employment, colleagues, clients, and work projects, "personal" for
+  everything else. When unsure, use "personal"."""
+
+
+def extraction_schema(*, lifecycle_enabled: bool = False) -> dict[str, Any]:
+    """The extraction schema, unchanged unless the lifecycle adds its two fields."""
+    if not lifecycle_enabled:
+        return EXTRACTION_SCHEMA
+    schema = copy.deepcopy(EXTRACTION_SCHEMA)
+    item = schema["properties"]["memories"]["items"]
+    item["properties"]["validity_class"] = copy.deepcopy(VALIDITY_FIELD_SCHEMA)
+    item["properties"]["partition"] = copy.deepcopy(PARTITION_FIELD_SCHEMA)
+    item["required"] = [*item["required"], "validity_class", "partition"]
+    return schema
+
 
 _OVERLAP_TOKEN = re.compile(r"[A-Za-z0-9]{3,}")
 _OVERLAP_STOPWORDS = {
@@ -237,6 +279,42 @@ def _secret_event(
         )
 
 
+def build_extraction_messages(
+    user_content: str,
+    *,
+    source_kind: str,
+    context_content: str | None = None,
+    lifecycle_enabled: bool = False,
+) -> list[Message]:
+    """Assemble the exact messages the extractor sends to ``chat_structured``.
+
+    Exposed as a pure function so the LoRA harvest tool can capture
+    byte-identical extraction inputs (see
+    ``docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`` §3). This is the sole
+    source of the extraction message shape; ``extract_user_interaction`` is its
+    only runtime caller.
+    """
+    context = (
+        "\n\n[NON-AUTHORITATIVE CONTEXT — DO NOT SOURCE MEMORIES HERE]\n"
+        f"{context_content}\n[END NON-AUTHORITATIVE CONTEXT]"
+        if context_content
+        else ""
+    )
+    guidance = EXTRACTION_GUIDANCE
+    if lifecycle_enabled:
+        guidance = f"{guidance}\n{VALIDITY_GUIDANCE}\n{PARTITION_GUIDANCE}"
+    return [
+        {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{guidance}"},
+        {
+            "role": "user",
+            "content": (
+                f"[TRUSTED USER INTERACTION: {source_kind}]\n{user_content}"
+                f"\n[END TRUSTED USER INTERACTION]{context}"
+            ),
+        },
+    ]
+
+
 async def extract_user_interaction(
     database: Database,
     llm: LLMProvider,
@@ -247,6 +325,7 @@ async def extract_user_interaction(
     session_id: str | None,
     source_event_id: str | None,
     context_content: str | None = None,
+    lifecycle: LifecycleSettings | None = None,
 ) -> ExtractionResult:
     """Extract durable facts from one persisted, trusted user interaction."""
     # §6.4 step 0: the router's smalltalk heuristic (< 4 words, no noun-like
@@ -254,26 +333,17 @@ async def extract_user_interaction(
     # call entirely rather than trust it to return an empty list.
     if is_transient_smalltalk(user_content):
         return ExtractionResult(skipped_transient_turn=1)
-    context = (
-        "\n\n[NON-AUTHORITATIVE CONTEXT — DO NOT SOURCE MEMORIES HERE]\n"
-        f"{context_content}\n[END NON-AUTHORITATIVE CONTEXT]"
-        if context_content
-        else ""
+    lifecycle_enabled = lifecycle is not None and lifecycle.enabled
+    messages = build_extraction_messages(
+        user_content,
+        source_kind=source_kind,
+        context_content=context_content,
+        lifecycle_enabled=lifecycle_enabled,
     )
-    messages: list[Message] = [
-        {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\n{EXTRACTION_GUIDANCE}"},
-        {
-            "role": "user",
-            "content": (
-                f"[TRUSTED USER INTERACTION: {source_kind}]\n{user_content}"
-                f"\n[END TRUSTED USER INTERACTION]{context}"
-            ),
-        },
-    ]
     response = await llm.chat_structured(
         messages,
         schema_name=EXTRACTION_SCHEMA_NAME,
-        schema=EXTRACTION_SCHEMA,
+        schema=extraction_schema(lifecycle_enabled=lifecycle_enabled),
         max_output_tokens=EXTRACTION_MAX_OUTPUT_TOKENS,
     )
     raw_candidates = response.get("memories", [])
@@ -330,6 +400,24 @@ async def extract_user_interaction(
             )
             counts["rejected_secret"] += 1
             continue
+        validity_class = "durable"
+        lifecycle_valid_until = None
+        partition = "personal"
+        if lifecycle_enabled and lifecycle is not None:
+            model_class = raw.get("validity_class") if isinstance(raw, dict) else None
+            assignment = assign_validity(
+                candidate["source_span"],
+                settings=lifecycle,
+                model_class=model_class if isinstance(model_class, str) else None,
+            )
+            validity_class = assignment.validity_class
+            lifecycle_valid_until = assignment.lifecycle_valid_until
+            model_partition = raw.get("partition") if isinstance(raw, dict) else None
+            partition = assign_partition(
+                model_partition if isinstance(model_partition, str) else None,
+                session_partition=sessions.partition_of(database, session_id),
+                settings=lifecycle,
+            )
         result = memories.write_candidate(
             database,
             subject_key=candidate["subject_key"],
@@ -344,6 +432,9 @@ async def extract_user_interaction(
             trace_id=trace_id,
             session_id=session_id,
             sensitivity=_candidate_sensitivity(candidate),
+            validity_class=validity_class,
+            lifecycle_valid_until=lifecycle_valid_until,
+            partition=partition,
         )
         if result.status == "written":
             counts["written"] += 1
@@ -365,6 +456,7 @@ async def extract_turn(
     trace_id: str,
     session_id: str,
     source_event_id: str | None,
+    lifecycle: LifecycleSettings | None = None,
 ) -> ExtractionResult:
     """Compatibility wrapper for extraction from one committed chat pair."""
     user_turn, assistant_turn = sessions.get_turn_pair(
@@ -382,6 +474,7 @@ async def extract_turn(
         trace_id=trace_id,
         session_id=session_id,
         source_event_id=source_event_id,
+        lifecycle=lifecycle,
     )
 
 
@@ -391,6 +484,7 @@ async def extract_job(
     *,
     payload: dict[str, Any],
     trace_id: str,
+    lifecycle: LifecycleSettings | None = None,
 ) -> ExtractionResult:
     """Resolve an extraction job's persisted source and extract from it."""
     source_kind = str(payload.get("source_kind") or "chat_turn")
@@ -410,6 +504,7 @@ async def extract_job(
             trace_id=trace_id,
             session_id=session_id,
             source_event_id=source_event_id,
+            lifecycle=lifecycle,
         )
 
     task_id = str(payload["task_id"])
@@ -431,6 +526,7 @@ async def extract_job(
             trace_id=trace_id,
             session_id=task.session_id,
             source_event_id=source_event_id,
+            lifecycle=lifecycle,
         )
 
     if source_kind == "task_reply":
@@ -449,6 +545,7 @@ async def extract_job(
             trace_id=trace_id,
             session_id=session_id,
             source_event_id=source_event_id,
+            lifecycle=lifecycle,
         )
 
     raise ValueError(f"unknown extraction source kind: {source_kind}")

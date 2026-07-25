@@ -1,9 +1,16 @@
-# BUILD_SPEC_PHASE11_DRAFT — Initiative: Assistant-Originated Communication (v0, DRAFT)
+# BUILD_SPEC_PHASE11 — Initiative: Assistant-Originated Communication (v1)
 
-**STATUS: DRAFT — NO AUTHORITY.** Written 2026-07-19 as forward planning
-at the operator's request. Nothing here may be built or cited until
-entry-time ratification (`DECISIONS.md` entry, `CLAUDE.md` amendments,
-renaming to `BUILD_SPEC_PHASE11.md`). All thresholds are placeholders.
+**STATUS: RATIFIED 2026-07-24, ENTRY GATE CLOSED.** Written 2026-07-19
+as forward planning at the operator's request; ratified as the
+normative spec for assistant-originated-communication scope by
+operator direction on 2026-07-24 (the M17 pattern: the `DECISIONS.md`
+entry of that date, the `CLAUDE.md` amendments, and this renaming).
+Ratification confers document authority only: the §0 entry gate is
+**not waived** — no Phase 11 code may be written until every §0 item
+passes (or a future recorded operator decision waives it) — and the
+M42 entry-time re-ratification against the measured latency evidence
+still MUST occur. All numeric thresholds are **provisional
+placeholders** until that act confirms or replaces them.
 
 Revised 2026-07-20 for local-model discipline (§0.3): message
 skeletons render deterministically from cited records; the model
@@ -15,8 +22,14 @@ the user, and push notices carry template name and status only. This
 phase lets nous deliver *content* it originated — digests, goal
 reports, deadline warnings — to its single user, under a closed set of
 ratified message classes, interruption budgets, and quiet hours. It
-amends **exactly one stop line** (§0.2). It does not touch outbound
-third-party communication in any form.
+amends **exactly one stop line** (§0.2); that amendment is ratified as
+text but becomes operative only through this spec's own machinery —
+until an operator-ratified message class exists, the Phase 6
+name-and-status-only rule binds behavior verbatim. It does not touch
+outbound third-party communication in any form.
+
+Requirement keywords as in `BUILD_SPEC.md`: MUST / MUST NOT binding;
+SHOULD deviations need a `DECISIONS.md` note.
 
 ---
 
