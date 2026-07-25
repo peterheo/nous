@@ -321,3 +321,13 @@ async def test_policy_denial_with_exhausted_revisions_still_strikes(database, tm
     assert current.spent["revisions"] == 0
     assert current.spent["consecutive_failures"] == 2
     assert not any(event.type == "plan_revised" for event in events.list_events(database))
+
+
+def test_plan_instruction_documents_mcp_receipt_nesting():
+    # MCP receipts nest their payload under output.mcp_result, so a planner told
+    # only about latest.output.<field> writes paths like latest.output.events
+    # that can never resolve — the step then cannot be completed however often
+    # its tool succeeds (live failure, task_a17c213c, 2026-07-25).
+    instruction = plan.build_plan_instruction(["mcp.gcal.list_events"])
+    assert "output.mcp_result" in instruction
+    assert "latest.output.mcp_result.results" in instruction

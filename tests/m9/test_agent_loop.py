@@ -12,6 +12,7 @@ from harness.agent.schema import (
 )
 from harness.config import AgentSettings, ContextSettings, MemorySettings
 from harness.jobs.worker import ActivityTracker, Worker
+from harness.llm.client import TruncatedOutputError
 from harness.llm.fake import FakeLLM
 from harness.store import db, events, memories, sessions, tasks
 from harness.tools.builtin import build_registry
@@ -1196,6 +1197,130 @@ async def test_invalid_decision_after_failed_repair_is_recorded(runtime):
     assert any(event.type == "invalid_decision_output" for event in events.list_events(database))
 
 
+async def _run_until_finish_capable(database, fake, registry, gateway, task_id, iterations):
+    for _ in range(iterations):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task_id,
+            context_settings=ContextSettings(),
+        )
+
+
+def _single_step_plan(description: str) -> dict:
+    return {
+        "steps": [
+            {
+                "description": description,
+                "tools": [],
+                "completion_criteria": [{"text": "Claim", "verification": "asserted"}],
+            }
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_finish_capable_decision_gets_the_finish_token_budget(runtime):
+    """The finish decision carries the whole user-facing answer, not a control object.
+
+    Sizing it with the decision budget truncated real answers mid-string
+    (live failure task_989c86a7, 2026-07-25): a 37-event weekly summary needs
+    ~856 completion tokens against a 400-token decision cap.
+    """
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(PLAN_SCHEMA_NAME, _single_step_plan("Summarize"))
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "complete_step"},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "A long weekly summary."},
+        ],
+    )
+    settings = AgentSettings()
+    task = tasks.create(
+        database,
+        goal="What's my schedule for next week looking like?",
+        budgets=settings.budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    await _run_until_finish_capable(database, fake, registry, gateway, task.task_id, 3)
+
+    assert tasks.get(database, task.task_id).status == "completed"
+    # Call 0 is the plan; interim decisions stay on the control-sized budget and
+    # only the finish-capable call is widened.
+    assert fake.structured_max_tokens[1] == settings.max_output_tokens_decision
+    assert fake.structured_max_tokens[-1] == settings.max_output_tokens_finish
+    assert settings.max_output_tokens_finish > settings.max_output_tokens_decision
+
+
+@pytest.mark.asyncio
+async def test_finish_budget_falls_back_for_tasks_predating_the_key(runtime):
+    """Tasks already in flight carry a budget snapshot without the new key."""
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(PLAN_SCHEMA_NAME, _single_step_plan("Summarize"))
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "complete_step"},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "Done."},
+        ],
+    )
+    legacy = AgentSettings().budget_snapshot()
+    legacy.pop("max_output_tokens_finish")
+    task = tasks.create(
+        database,
+        goal="Legacy budgets",
+        budgets=legacy,
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    await _run_until_finish_capable(database, fake, registry, gateway, task.task_id, 3)
+
+    assert tasks.get(database, task.task_id).status == "completed"
+    assert fake.structured_max_tokens[-1] == legacy["max_output_tokens_decision"]
+
+
+@pytest.mark.asyncio
+async def test_truncated_decision_tells_the_model_it_was_cut_off(runtime):
+    """A repair prompt that says "invalid JSON" invites the same oversized retry."""
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(PLAN_SCHEMA_NAME, _single_step_plan("Summarize"))
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            TruncatedOutputError("decision output hit the token cap"),
+            {"decision": "complete_step"},
+        ],
+    )
+    task = tasks.create(
+        database,
+        goal="Truncation repair",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_deadbeef",
+        enqueue=False,
+    )
+
+    # The first iteration plans; the second spends both decision attempts.
+    await _run_until_finish_capable(database, fake, registry, gateway, task.task_id, 2)
+
+    repair_prompt = fake.structured_calls[-1][1][-1]["content"]
+    assert "truncated" in repair_prompt
+    assert "shorter" in repair_prompt
+    assert not any(
+        event.type == "invalid_decision_output" for event in events.list_events(database)
+    )
+
+
 @pytest.mark.asyncio
 async def test_p1_worker_runs_without_waiting_for_p2_idle(runtime):
     database, _workspace, registry, gateway = runtime
@@ -1240,3 +1365,127 @@ async def test_p1_worker_runs_without_waiting_for_p2_idle(runtime):
     assert await worker.run_once() is True
     assert await worker.run_once() is True
     assert tasks.get(database, task.task_id).status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_step_not_active_refusal_names_the_active_step(runtime):
+    # A refusal that only says "step_not_active" gives the model nothing to act
+    # on: the next iteration assembles an identical prompt, so it repeats the
+    # same misdirected decision until max_consecutive_failures kills the task.
+    # Naming the active step is what lets it recover — the payload reaches the
+    # model through tasks.recent_observations.
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Record claim",
+                    "tools": [],
+                    "completion_criteria": [{"text": "Claimed", "verification": "asserted"}],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [{"decision": "complete_step", "step_id": "step_from_a_stale_plan"}] * 2,
+    )
+    task = tasks.create(
+        database,
+        goal="Record a claim",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_stale",
+        enqueue=False,
+    )
+    for _ in range(2):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_stale",
+        )
+
+    active = tasks.get_steps(database, tasks.get(database, task.task_id).plan_id)[0]
+    refusals = [
+        event
+        for event in events.list_events(database)
+        if event.type == "decision_refused" and event.payload.get("reason") == "step_not_active"
+    ]
+    assert refusals, "expected a step_not_active refusal"
+    payload = refusals[-1].payload
+    assert payload["active_step_id"] == active.step_id
+    assert payload["active_step_seq"] == active.seq
+    assert active.step_id in payload["guidance"]
+    # The refusal must be visible to the next decision, not audit-only.
+    observed = tasks.recent_observations(database, task.task_id)
+    assert any(
+        value.get("payload", {}).get("active_step_id") == active.step_id for value in observed
+    )
+
+
+@pytest.mark.asyncio
+async def test_call_tool_step_not_active_denial_names_the_active_step(runtime):
+    # Same stale-step-id problem on the call_tool path, which denies through
+    # tasks.deny_decision and emits action_denied rather than decision_refused.
+    database, _workspace, registry, gateway = runtime
+    fake = FakeLLM()
+    fake.queue_structured(
+        PLAN_SCHEMA_NAME,
+        {
+            "steps": [
+                {
+                    "description": "Read the clock",
+                    "tools": ["get_current_time"],
+                    "completion_criteria": [
+                        {
+                            "text": "Time retrieved",
+                            "verification": "observational",
+                            "evidence": "latest.output.iso8601",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {
+                "decision": "call_tool",
+                "step_id": "step_from_a_stale_plan",
+                "tool_id": "get_current_time",
+                "arguments": {"zone": "UTC"},
+            }
+        ]
+        * 2,
+    )
+    task = tasks.create(
+        database,
+        goal="Read the clock",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id="trace_stale_call",
+        enqueue=False,
+    )
+    for _ in range(2):
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task.task_id,
+            context_settings=ContextSettings(),
+            trace_id="trace_stale_call",
+        )
+
+    active = tasks.get_steps(database, tasks.get(database, task.task_id).plan_id)[0]
+    denials = [event for event in events.list_events(database) if event.type == "action_denied"]
+    assert denials, "expected an action_denied event"
+    payload = denials[-1].payload
+    assert payload["reason"] == "step_not_active"
+    assert payload["tool_id"] == "get_current_time"
+    assert payload["active_step_id"] == active.step_id

@@ -1280,6 +1280,7 @@ def deny_decision(
     trace_id: str,
     tool_id: str,
     reason: str,
+    details: dict[str, Any] | None = None,
 ) -> Task:
     task = get(database, task_id)
     spent = dict(task.spent)
@@ -1291,7 +1292,7 @@ def deny_decision(
         trace_id=trace_id,
         spent=spent,
         event_type="action_denied",
-        payload={"reason": reason, "tool_id": tool_id},
+        payload={"reason": reason, "tool_id": tool_id} | (details or {}),
     )
 
 

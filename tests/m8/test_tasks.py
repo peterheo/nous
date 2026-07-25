@@ -26,6 +26,7 @@ def test_task_lifecycle_snapshots_budgets_and_rejects_illegal_transition(databas
         "task_deadline_s": 1800,
         "max_output_tokens_plan": 900,
         "max_output_tokens_decision": 400,
+        "max_output_tokens_finish": 2048,
         "checkpoint_every_read_steps": 5,
         "write_file_max_bytes": 262144,
     }

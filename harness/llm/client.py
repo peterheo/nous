@@ -16,6 +16,15 @@ class StructuredOutputError(RuntimeError):
     """The model did not produce output conforming to the requested schema."""
 
 
+class TruncatedOutputError(StructuredOutputError):
+    """Generation ran out of output budget, so the JSON document is incomplete.
+
+    Distinct from malformed output because the remedy is different: the model
+    obeyed the schema and simply had more to say than the cap allowed, so the
+    useful instruction is "be shorter", not "return valid JSON".
+    """
+
+
 class LLMProvider(Protocol):
     async def chat(self, messages: list[Message]) -> str: ...
 
@@ -79,12 +88,22 @@ class LLMClient:
         data = await self._post(
             self._llm.base_url, "/v1/chat/completions", payload, self._llm.timeout_s
         )
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
         # The grammar constraint makes the message content the JSON document
         # itself; this is not extraction of JSON embedded in free text.
         try:
             parsed = json.loads(content)
         except json.JSONDecodeError as error:
+            # A grammar-constrained generation that exhausts max_tokens simply
+            # stops emitting, leaving the document unterminated. Only an
+            # unparseable document counts as truncation: if it parsed, the
+            # grammar closed it and the decision is whole.
+            if choice.get("finish_reason") == "length":
+                raise TruncatedOutputError(
+                    f"structured output for schema {schema_name!r} was cut off by the "
+                    "output token limit"
+                ) from error
             raise StructuredOutputError(
                 f"non-JSON structured output for schema {schema_name!r}"
             ) from error

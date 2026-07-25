@@ -79,6 +79,11 @@ class AgentSettings(_Config):
     task_deadline_s: int = Field(default=1800, gt=0)
     max_output_tokens_plan: int = Field(default=900, gt=0)
     max_output_tokens_decision: int = Field(default=400, gt=0)
+    # The finish decision is the only one whose payload is prose for the user
+    # rather than a small control object, so it is budgeted like chat. Sized at
+    # the decision cap it truncated real answers mid-string: a 37-event weekly
+    # summary needed 856 completion tokens against 400 (live, 2026-07-25).
+    max_output_tokens_finish: int = Field(default=2048, gt=0)
     checkpoint_every_read_steps: int = Field(default=5, gt=0)
     write_file_max_bytes: int = Field(default=262144, gt=0)
 
@@ -92,6 +97,7 @@ class AgentSettings(_Config):
             "task_deadline_s": self.task_deadline_s,
             "max_output_tokens_plan": self.max_output_tokens_plan,
             "max_output_tokens_decision": self.max_output_tokens_decision,
+            "max_output_tokens_finish": self.max_output_tokens_finish,
             "checkpoint_every_read_steps": self.checkpoint_every_read_steps,
             "write_file_max_bytes": self.write_file_max_bytes,
         }

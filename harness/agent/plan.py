@@ -47,7 +47,10 @@ _OBSERVATION_GUIDANCE = (
     "\nObservational evidence paths address the tool receipt envelope. Use latest.ok for overall "
     "success or latest.output.<field> for returned tool data, for example "
     "latest.output.iso8601 or latest.output.result. Tool return fields are never direct children "
-    "of latest."
+    "of latest. Any tool whose ID begins with mcp. returns its payload one level deeper, under "
+    "output.mcp_result, so use latest.output.mcp_result.<field> for those — for example "
+    "latest.output.mcp_result.results. An evidence path that does not resolve can never be "
+    "satisfied, however often the tool succeeds."
 )
 _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "\nInformation sufficiency rule: A successful lookup or search receipt proves tool execution, "
