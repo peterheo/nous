@@ -14,13 +14,25 @@ set -eu
 # disk or latency notices. 64 MiB is far above a healthy steady state.
 WAL_LIMIT_BYTES="${NOUS_WAL_LIMIT_BYTES:-67108864}"
 
-docker compose exec -T -e WAL_LIMIT_BYTES="$WAL_LIMIT_BYTES" nous python -c '
+# The API binds peter-sys's Tailscale address (docker-compose.yml `command:`),
+# not loopback, and every route including /health requires the bearer token now
+# that [server].host is not 127.0.0.1. Keep this in step with that bind.
+HEALTH_URL="${NOUS_HEALTH_URL:-http://100.105.88.79:8321/health}"
+
+docker compose exec -T \
+    -e WAL_LIMIT_BYTES="$WAL_LIMIT_BYTES" \
+    -e HEALTH_URL="$HEALTH_URL" \
+    nous python -c '
 import json
 import os
 import sys
 import urllib.request
 
-with urllib.request.urlopen("http://127.0.0.1:8321/health", timeout=5) as response:
+request = urllib.request.Request(
+    os.environ["HEALTH_URL"],
+    headers={"Authorization": "Bearer " + os.environ.get("HARNESS_TOKEN", "")},
+)
+with urllib.request.urlopen(request, timeout=5) as response:
     report = json.load(response)
 
 worker = report["worker"]

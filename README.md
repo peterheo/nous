@@ -700,12 +700,20 @@ Every state-changing endpoint that a tool must never reach — all `/memory` and
 `/core-memory` mutations, `/task/{id}/confirm`, the partition, digest, grant,
 MCP, schedule and ingest operator surfaces — returns `403` when a request
 carries `x-nous-tool-execution`. Any component that makes an HTTP call to this
-API *on behalf of a tool execution* MUST attach the header. Nothing in
-`harness/` or `servers/` does so today: what actually keeps a tool off
-`127.0.0.1` is the egress executor's private-address denial, which now also
-pins the connection to the vetted IP. The header is defence in depth behind
-that, kept in place so the guard already exists if such a component is ever
-added.
+API *on behalf of a tool execution* MUST attach the header, and nothing in
+`harness/` or `servers/` does so today.
+
+What actually keeps a tool off this API is a stack of three, none of which is
+the header. The egress executor denies private, loopback and link-local
+addresses and now pins the connection to the address it vetted, so a tool
+cannot reach `127.0.0.1` by allowlisting a name that later resolves there.
+Egress requires `https`, while the API speaks plain HTTP — which matters more
+since the API moved onto the tailnet interface, because
+`peter-sys.tail8078de.ts.net` *is* an allowlisted egress host (the reminder
+adapter lives there) and `100.64.0.0/10` is not a private range. And since that
+move, every route including `/health` requires the bearer token. The header is
+defence in depth behind all of it, kept in place so the guard already exists if
+a tool-originated local call is ever added.
 
 All memory, event, session, task, plan, action, external-call disclosure, checkpoint, core, and job
 state lives in one SQLite database. File tools are restricted to `[workspace].root`; all network

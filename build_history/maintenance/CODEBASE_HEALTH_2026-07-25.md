@@ -116,6 +116,32 @@ than a silent fix:
    pointed at the real database in the `nous_data` volume — worth deciding
    deliberately at the next real gate rather than inheriting a repo-root default.
 
+## Interaction with the tailnet bind (merge of `2f2447b`)
+
+This work was written against a loopback-only API and merged with the commit
+that binds uvicorn to peter-sys's Tailscale address and makes the bearer token
+mandatory on every route. Git merged the five shared files without textual
+conflict, but two of the new health checks were semantically wrong afterwards
+and were fixed in the merge:
+
+- The compose `healthcheck:` and `deploy/check-nous.sh` both dialled
+  `http://127.0.0.1:8321/health`, which is no longer listening, and neither sent
+  a bearer token, which `/health` now requires. Both now use the bound address
+  and read `HARNESS_TOKEN` from the container environment. The address is
+  duplicated from the compose `command:`, with a comment on each, on the same
+  terms the deployment already accepts between `command:` and `[server].host`.
+- The `README.md` paragraph documenting `x-nous-tool-execution` said the
+  private-address denial is what keeps a tool off the local API. That is no
+  longer the whole story: the API listens on `100.105.88.79`, which sits in
+  `100.64.0.0/10` and is therefore *not* private to `ipaddress`, and
+  `peter-sys.tail8078de.ts.net` is an allowlisted egress host because the
+  reminder adapter lives there. What stops an egress call from reaching the API
+  is that egress requires `https` while the API serves plain HTTP, plus the
+  now-mandatory bearer token. The paragraph was rewritten to say so. Worth an
+  operator's eye: the accidental barrier is a scheme mismatch, and the tightened
+  guard from item 1.3 is doing more work in this deployment than it was in the
+  loopback-only one.
+
 ## Notable choices
 
 **Redaction runs before truncation.** `diagnostics.safe_detail` redacts and then

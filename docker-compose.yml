@@ -52,15 +52,22 @@ services:
     restart: unless-stopped
     # /health degrades when the background worker is dead or stalled or when
     # dead jobs are waiting, so `docker ps` shows those states instead of a
-    # container that is merely still accepting HTTP.
+    # container that is merely still accepting HTTP. The URL must name the same
+    # address the `command:` above binds — loopback is not listening — and
+    # `/health` needs the bearer token like every other route now that
+    # [server].host is not 127.0.0.1.
     healthcheck:
       test:
         - CMD
         - python
         - -c
         - |
-          import json, sys, urllib.request
-          with urllib.request.urlopen("http://127.0.0.1:8321/health", timeout=3) as response:
+          import json, os, sys, urllib.request
+          request = urllib.request.Request(
+              "http://100.105.88.79:8321/health",
+              headers={"Authorization": "Bearer " + os.environ.get("HARNESS_TOKEN", "")},
+          )
+          with urllib.request.urlopen(request, timeout=3) as response:
               report = json.load(response)
           sys.exit(0 if report.get("status") == "ok" else 1)
       interval: 60s
