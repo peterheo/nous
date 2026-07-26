@@ -782,6 +782,20 @@ def get_plan(database: Database, plan_id: str | None) -> Plan | None:
     return _plan(row) if row else None
 
 
+def list_plans(database: Database, task_id: str) -> list[Plan]:
+    """Every plan version a task committed, oldest first.
+
+    Plan revisions supersede rather than overwrite, so a task's history spans
+    several plan rows. Read-only; used to resolve which plan a past step
+    belonged to.
+    """
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM plans WHERE task_id = ? ORDER BY version", (task_id,)
+        ).fetchall()
+    return [_plan(row) for row in rows]
+
+
 def get_steps(database: Database, plan_id: str | None) -> list[PlanStep]:
     if plan_id is None:
         return []

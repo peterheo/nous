@@ -26,6 +26,15 @@ live in `docs/project/DECISIONS.md`, `docs/project/PROGRESS.md`, and
   - Stage D answer distillation — `answer_distillation_enabled = false`,
     shadow true. Enabling is two steps: switch on with shadow left true,
     review `answer_claim_shadow` events, then set shadow false. No shortcut.
+- **Ratified but unbuilt:**
+  - LangGraph as the agent-iteration orchestration runtime (DECISIONS.md
+    2026-07-26, BUILD_SPEC_PHASE4 §9 second narrow exception). Scope is the
+    bodies of `run_iteration` and `_call_tool` only. Stage 1 is the node/edge
+    refactor, no behavior change, proven by a differential golden test against
+    a temporary `_loop_legacy.py`; Stage 2 adds a `graph_checkpoints`
+    checkpointer and converts the confirmation pause into `interrupt()`, and
+    lands only after Stage 1 is proven equivalent. Plan:
+    `LANGGRAPH_INTEGRATION_PLAN.md`.
 - **Gated — MUST NOT be built:**
   - Phase 4 Part II: each item needs its §7 metric trigger, attribution
     test, and recorded spec amendment first.
@@ -130,8 +139,22 @@ Accumulate work on a branch and cut the bump at a coherent release boundary.
 
 ## Hard rules
 - Dependency allowlist: fastapi uvicorn httpx pydantic sqlite-vec pytest
-  pytest-asyncio ruff, plus `mcp` (importable only under `harness/mcp/`).
-  Nothing else without a DECISIONS.md entry. The Unsloth LoRA training stack
+  pytest-asyncio ruff, plus `mcp` (importable only under `harness/mcp/`) and
+  `langgraph` (importable only under `harness/agent/`, with `langchain_core`;
+  ratified 2026-07-26, unbuilt). Nothing else without a DECISIONS.md entry.
+  `langgraph` is not one package — it pins 23 transitive distributions,
+  including `langsmith`, whose default destination is
+  `api.smith.langchain.com` and which imports `requests`, a second HTTP stack
+  that does not route through `harness/tools/egress` and so inherits neither
+  the host allowlist nor DNS pinning. So the dependency MUST NOT land before
+  these do, in the same commit: `LANGSMITH_TRACING=false` and
+  `LANGCHAIN_TRACING_V2=false` set explicitly in the container env and in
+  `conftest.py` (never left to defaults), an offline test asserting no egress
+  outside the configured llama.cpp endpoints, exact pins in
+  `requirements.lock`, and the `tests/m18` AST import-scan generalized to
+  confine `langgraph`/`langchain_core` to `harness/agent/`. `LLMProvider`
+  stays the model interface: no `BaseChatModel`, no langchain provider package.
+  The Unsloth LoRA training stack
   lives only in the sibling `training/` tool with its own environment —
   never in `pyproject.toml`, never importable from `harness/`. Live-session
   harvesting for it goes only through the redaction-and-abstraction pipeline

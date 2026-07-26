@@ -1,5 +1,122 @@
 # Decisions
 
+## LangGraph adopted as the agent-iteration orchestration runtime (2026-07-26)
+
+Peter directed adoption of LangGraph as the orchestration runtime underneath the
+agent iteration, per `docs/design/DESIGN_LANGGRAPH_ORCHESTRATION.md`. This is an
+authority decision by the spec's author, taken after the recommendation against
+it was stated twice and after the contrary evidence below was on the table. It is
+the M17 pattern: `BUILD_SPEC_PHASE4.md` §9 and the `CLAUDE.md` dependency-allowlist
+hard rule now carry the amended text; the design doc remains rationale. The
+buildable form is `LANGGRAPH_INTEGRATION_PLAN.md`, which is a plan and therefore
+carries no MUST/MUST NOT authority of its own.
+
+**Scope is control flow, and only inside one function.** The graph replaces the
+bodies of `run_iteration` and `_call_tool` in `harness/agent/loop.py` — 1,143
+lines with fourteen execution phases and roughly twenty early-return exits whose
+ordering is the only place the control flow is written down. Memory, retrieval,
+trust ranking, tools, the MCP registry, receipts, provenance, persistence, the
+safety model, the CLI, and the HTTP API are all untouched, as are the worker, job
+leasing, scheduling, and `recover.reconcile`. Leaf helpers (`_budget_failure`,
+`_criteria`, `_execute_action`, `_prepare_write`, `_deny_decision_or_revise`,
+`plan.produce`, `assemble_agent_context`, and the rest) are not rewritten, which
+bounds the diff to node boundaries and routing.
+
+**The justification is structure, not decision quality, and the evidence says so.**
+`training/shadow/` (FINDINGS.md, same day) replayed 200 real decision points from
+a production snapshot through a LangGraph graph holding the model, the prompt, and
+the validators constant. Graph structure changed 3 of 200, all the same trivial
+schema slip. The headline 100% rescue rate is a replay artifact: 49 of the 60
+failure points were `completion_criteria_failed`, a deterministic check the replay
+does not run, and `step_not_active` — the failure the experiment was built to
+test — never occurred. The run's real finding is that the dominant failure mode is
+completion-criteria validation, which this change does not address. So this entry
+records no §7 metric trigger and claims no decision-quality improvement. What is
+being bought is an explicit, inspectable control-flow graph, declared node inputs
+in place of an implicitly-threaded task snapshot, and unit-testable phases. Whether
+that is worth the cost below is the operator's call, and it has been made.
+
+**§9 amendment, one bullet, named exhaustively.** The amended text is the
+"memory architecture replacement (a framework swap is a Section 7-style evidence
+decision against the golden corpus, not a Phase 4 item)" clause, which now carries
+a narrow ratified exception for the agent-iteration orchestration runtime. Nothing
+else in §9 moves. Multi-agent orchestration remains stop-lined in full, and the
+graph does not approach it: there is one agent, one model call per iteration, and
+nodes are execution phases, not agents or roles. Fine-tuning, payment and account
+actions, browser automation, shell egress, wildcard allowlists, hot-reload, and
+credential scope are all unchanged. §7 survives untouched — this is a governance
+amendment, not a §7 activation, exactly as Phases 5 and 6 were.
+
+**Dependency allowlist amendment, and it is not one package.** `langgraph` pins
+transitively to 23 distributions absent from `requirements.lock` today:
+langgraph 1.2.9, langgraph-checkpoint, langgraph-prebuilt, langgraph-sdk,
+langchain-core 1.5.1, langchain-protocol, langsmith 0.10.10, jsonpatch,
+jsonpointer, orjson, ormsgpack, pyyaml, requests, requests-toolbelt, tenacity,
+urllib3, uuid-utils, websockets, xxhash, zstandard, distro, charset-normalizer,
+packaging. The `mcp` amendment traded a thousand lines of protocol plumbing for
+one maintained dependency; this trade is a different shape and is recorded as
+such. Containment mirrors `mcp` and credentials: `langgraph` and `langchain_core`
+are importable only under `harness/agent/`, enforced by the existing import-scan
+test. `LLMProvider` stays the model interface — no `BaseChatModel`, no langchain
+provider package — so `decide` calls `deps.llm.chat_structured` directly and the
+`response_format json_schema` contract is unaffected.
+
+**The phone-home question, answered rather than assumed.** Phase 4 §9 forbids
+off-machine telemetry export of any kind, and `langsmith` is a tracing client
+whose default destination is `https://api.smith.langchain.com`. Two facts matter.
+First, tracing is opt-in (`LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2`), so the
+risk is a default flipping or an env var leaking in, not present behaviour.
+Second and more serious, `langsmith.client` imports `requests`, which means the
+image would carry a second HTTP stack that does not route through
+`harness/tools/egress` and therefore inherits neither the deny-by-default host
+allowlist nor the DNS-pinning fix of 2026-07-25. Mitigations, all required before
+the dependency lands: exact version pins in `requirements.lock`;
+`LANGSMITH_TRACING=false` and `LANGCHAIN_TRACING_V2=false` set explicitly in
+`conftest.py` and in the container environment rather than relied on as defaults;
+and an offline-suite test asserting no socket is opened to any host outside the
+configured llama.cpp endpoints during a full agent iteration. The stop line is not
+weakened — it is being enforced against a dependency that could otherwise breach
+it silently.
+
+**Two design decisions recorded because they were made against stated
+alternatives.** Staged A→B was chosen over Stage 1 alone: Stage 2's serialized
+continuation is a genuine resilience cost, because today a deploy can never poison
+an in-flight task — `recover.reconcile` rebuilds from live rows and nothing is
+suspended inside old code — whereas once checkpoints carry graph topology, a
+renamed node or a changed state schema turns every in-flight task into a migration
+problem. This was raised and accepted in exchange for the interrupt model. And
+uncaught exceptions become explicit error edges rather than propagating implicitly;
+the constraint is that the graph may change what the flow *looks* like but must not
+change what the worker *observes*, so the error node writes nothing, catches
+`Exception` and never `BaseException` (so `CancelledError` still reaches
+`jobs.release`), and the exception is re-raised after `ainvoke` with its type,
+message, and traceback intact.
+
+**What is not amended, stated so it cannot arrive as an interpretation.** The three
+BUILD_SPEC §5.1 transaction contracts are inviolable and unchanged; Stage 2's
+checkpointer goes through `harness.store.db.transaction` to inherit
+`BEGIN IMMEDIATE` rather than opening a second write path, and writes a separate
+`graph_checkpoints` table so `tasks.write_checkpoint`, `_checkpoint_state`, and
+`recover.reconcile` keep their exact current meaning. All SQLite access still goes
+through `harness/store/`. The confirmation gate is unchanged in substance: Stage 2
+converts the pause into a graph `interrupt()`, but `gateway.execute` still
+independently re-verifies `action_id`, `arguments_hash`, `disclosure_hash`,
+`idempotency_key`, and `confirmed_at`, and `tasks.confirm_action` remains the
+trigger. Reflection is Phase 12 and is not built, enabled, or stubbed beyond a
+placeholder comment.
+
+**Versioning and sequencing.** Stage 1 is a structural refactor with no
+external-behaviour change and is PATCH-level; it is proven by a differential
+golden test against a temporary `harness/agent/_loop_legacy.py`, asserting equality
+of the ordered event stream, the final `tasks` row including `version`, the
+`actions`/`plans`/`plan_steps`/`checkpoints`/`jobs` rows, exception type and
+post-raise database state, and worker-level `jobs.fail` behaviour. Stage 2 adds a
+capability and lands as MINOR, and only after Stage 1 is proven equivalent. Because
+this restructures a governed path, the full release tier applies at each stage:
+offline `pytest -q`, `ruff check .`, and `ruff format --check .`. Three new
+`RISKS.md` rows carry the accepted residual risk (second HTTP stack, in-flight
+migration surface, dependency-surface growth).
+
 ## Codebase health and resiliency plan executed (2026-07-25)
 
 Peter directed implementation of

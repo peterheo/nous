@@ -1,5 +1,31 @@
 # Progress
 
+## LangGraph ratified as the iteration runtime; documentation only, no code (2026-07-26)
+
+By operator direction, LangGraph is adopted as the orchestration runtime for the
+agent iteration, via the M17 pattern: a DECISIONS.md entry, a second narrow
+exception on the `BUILD_SPEC_PHASE4.md` §9 framework-swap bullet, CLAUDE.md
+allowlist and status amendments, three new RISKS.md rows, and the design doc
+promoted out of the repo root to
+`docs/design/DESIGN_LANGGRAPH_ORCHESTRATION.md` as ratified rationale with its
+reflection, parallelism, and checkpointing sections narrowed. This is document
+authority only — no dependency has been added, `pyproject.toml` and
+`requirements.lock` are untouched, and `harness/agent/loop.py` is unchanged.
+Scope is deliberately small: the graph replaces the bodies of `run_iteration`
+and `_call_tool` and nothing else. The justification is recorded honestly as
+control-flow explicitness, not decision quality — the `training/shadow/` run of
+the same day measured graph structure changing 3 of 200 real decision points and
+identified completion-criteria validation, which this does not address, as the
+dominant failure mode. No §7 metric trigger is claimed and §7 survives untouched,
+as do the multi-agent stop line and the three §5.1 transaction contracts. The
+enforcement half of the governance work is owed with the first dependency commit:
+explicit `LANGSMITH_TRACING`/`LANGCHAIN_TRACING_V2` disabling, a no-egress test
+covering the `requests` stack that `langsmith` brings and that does not route
+through `harness/tools/egress`, exact lock pins, and the `tests/m18` AST
+import-scan generalized to confine `langgraph`/`langchain_core` to
+`harness/agent/`. Plan: `LANGGRAPH_INTEGRATION_PLAN.md`. No version bump — Stage 1
+is PATCH-level and unbuilt, Stage 2 lands as MINOR.
+
 ## Codebase health and resiliency plan (2026-07-25)
 
 Executed every item of `docs/plans/CODEBASE_HEALTH_AND_RESILIENCY_PLAN.md` on

@@ -559,6 +559,28 @@ done — it is a standing governance procedure.
   `docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md` §3 (amended 2026-07-23);
   sensitive-tier turns are excluded whole and verbatim user content never
   enters the weights.
+  Second narrow exception ratified 2026-07-26 (DECISIONS.md): **LangGraph as
+  the orchestration runtime for the agent iteration only**, per
+  `docs/design/DESIGN_LANGGRAPH_ORCHESTRATION.md`. It replaces the bodies of
+  `run_iteration` and `_call_tool` and nothing else — memory architecture,
+  retrieval, ranking, tools, receipts, provenance, persistence, the worker,
+  scheduling, and `recover.reconcile` are outside the exception and remain
+  covered by this bullet. It is not a §7 activation and carries no §7 metric
+  trigger; the `training/shadow/` run of the same day measured graph structure
+  changing 3 of 200 real decision points, and the exception is granted for
+  control-flow explicitness, not decision quality. Multi-agent orchestration
+  stays stop-lined in full: one agent, one model call per iteration, and nodes
+  are execution phases, never agents or roles. `LLMProvider` MUST remain the
+  model interface — no `BaseChatModel` and no langchain provider package.
+  `langgraph` and `langchain_core` are importable only under `harness/agent/`.
+  The transitive `langsmith` tracing client MUST NOT be permitted a network
+  destination. Before or with the commit that adds the dependency: tracing MUST
+  be disabled explicitly in the container environment and in `conftest.py`
+  rather than left to its default, and an offline-suite test MUST assert no
+  egress outside the configured llama.cpp endpoints — `langsmith` imports
+  `requests`, which does not route through `harness/tools/egress.py` and so
+  inherits neither the host allowlist nor DNS pinning. The autonomous-egress
+  and off-machine-telemetry bullet above is unchanged and governs it.
 
 If any of these seems necessary to pass a test, the test is being
 misread — re-read the milestone before writing code.
