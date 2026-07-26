@@ -12,16 +12,13 @@ which in M35 is every path — nothing consults these shapes for dispatch yet.
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import Any
+
+from harness.serialization import canonical_json as _canonical
 
 KINDS = ("exact", "enum", "range")
 
 Shape = dict[str, dict[str, Any]]
-
-
-def _canonical(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _is_number(value: Any) -> bool:

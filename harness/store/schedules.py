@@ -13,6 +13,7 @@ from typing import Any
 
 from harness.ids import new_id, utc_now
 from harness.schedule.cron import CronExpression
+from harness.serialization import canonical_json as _canonical
 from harness.store import events
 from harness.store import jobs as job_store
 from harness.store.db import Database, transaction
@@ -63,10 +64,6 @@ class FireResult:
     scheduled_fire_time: str
     task_id: str | None
     next_fire_at: str
-
-
-def _canonical(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _template(row: sqlite3.Row) -> TaskTemplate:

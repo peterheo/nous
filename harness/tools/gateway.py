@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,14 @@ from harness.tools.credentials import (
 )
 from harness.tools.egress import EgressDenied, EgressExecutor
 from harness.tools.external import ExternalRequest
-from harness.tools.registry import ArgumentsInvalidError, ToolRegistry, ToolSpec
+from harness.tools.receipts import receipt_envelope
+from harness.tools.registry import (
+    ArgumentsInvalidError,
+    ToolRegistry,
+    ToolSpec,
+    reset_cancellation_event,
+    set_cancellation_event,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,15 +41,18 @@ class ToolResult:
     truncated: bool = False
     error: str | None = None
 
+    def receipt(self) -> dict[str, Any]:
+        return receipt_envelope(
+            tool_id=self.tool_id,
+            ok=self.ok,
+            output=self.output,
+            error=self.error,
+            truncated=self.truncated,
+        )
+
     def observation(self) -> str:
         return json.dumps(
-            {
-                "error": self.error,
-                "ok": self.ok,
-                "output": self.output,
-                "tool_id": self.tool_id,
-                "truncated": self.truncated,
-            },
+            self.receipt(),
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,
@@ -367,10 +378,19 @@ class ToolGateway:
                     timeout=spec.timeout_s,
                 )
             else:
-                output = await asyncio.wait_for(
-                    asyncio.to_thread(spec.handler, self.workspace, validated),
-                    timeout=spec.timeout_s,
-                )
+                cancellation = threading.Event()
+                token = set_cancellation_event(cancellation)
+                try:
+                    output = await asyncio.wait_for(
+                        asyncio.to_thread(spec.handler, self.workspace, validated),
+                        timeout=spec.timeout_s,
+                    )
+                finally:
+                    # Cancelling an asyncio.to_thread await does not stop its
+                    # worker thread. Bounded builtins poll this signal and stop
+                    # promptly after the gateway deadline.
+                    cancellation.set()
+                    reset_cancellation_event(token)
         except TimeoutError:
             self._event(
                 trace_id=trace_id,

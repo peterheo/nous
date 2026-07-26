@@ -146,6 +146,19 @@ async def test_zero_result_query_returns_empty_without_padding(database):
     assert result == []
 
 
+def test_select_injected_skips_oversized_candidate_and_keeps_later_fit(database):
+    oversized = _memory(database, subject="large", value="x" * 2_000)
+    fitting = _memory(database, subject="small", value="fits")
+
+    selected = select_injected(
+        [ScoredMemory(oversized, 1.0), ScoredMemory(fitting, 0.9)],
+        token_budget=10,
+        max_injected=8,
+    )
+
+    assert [item.memory.memory_id for item in selected] == [fitting.memory_id]
+
+
 @pytest.mark.asyncio
 async def test_vector_distance_floor_rejects_unrelated_nearest_neighbor(database):
     near = _memory(database, subject="near", value="near fact")
@@ -168,6 +181,33 @@ async def test_vector_distance_floor_rejects_unrelated_nearest_neighbor(database
     )
 
     assert [item.memory.memory_id for item in result] == [near.memory_id]
+
+
+@pytest.mark.asyncio
+async def test_vector_distance_floor_preserves_lexical_only_match(database):
+    lexical = _memory(database, subject="quasar", value="quasar catalog")
+    vector = _memory(database, subject="near", value="near fact")
+    memories.write_embedding(database, lexical.memory_id, [0.0, 1.0] + [0.0] * 6, dimension=8)
+    memories.write_embedding(database, vector.memory_id, [1.0] + [0.0] * 7, dimension=8)
+    fake = FakeLLM(dimension=8)
+
+    async def query_embedding(_text):
+        return [1.0] + [0.0] * 7
+
+    fake.embed = query_embedding
+    result = await search(
+        database,
+        fake,
+        queries=["quasar"],
+        settings=MemorySettings(
+            max_vector_distance=0.5,
+            retrieval_k_lexical=8,
+            retrieval_k_vector=1,
+        ),
+        token_budget=800,
+    )
+
+    assert lexical.memory_id in [item.memory.memory_id for item in result]
 
 
 @pytest.mark.asyncio

@@ -117,7 +117,10 @@ def set_partition(database: Database, session_id: str, partition: str, *, trace_
         if row is None:
             raise SessionNotFound(session_id)
         connection.execute(
-            "UPDATE sessions SET partition = ? WHERE session_id = ?", (partition, session_id)
+            "UPDATE sessions SET partition = ?, "
+            "version = version + CASE WHEN partition != ? THEN 1 ELSE 0 END "
+            "WHERE session_id = ?",
+            (partition, partition, session_id),
         )
         events.append(
             connection,
@@ -354,22 +357,19 @@ def commit_turn(
     after_turn_inserts: InjectionHook | None = None,
     injected_memory_ids: list[str] | None = None,
 ) -> TurnCommit:
-    """Commit a turn pair and its derived state atomically, retrying one conflict."""
-    version = expected_version
-    for attempt in range(2):
-        try:
-            return _commit_turn_once(
-                database,
-                session_id=session_id,
-                expected_version=version,
-                user_content=user_content,
-                assistant_content=assistant_content,
-                trace_id=trace_id,
-                after_turn_inserts=after_turn_inserts,
-                injected_memory_ids=injected_memory_ids,
-            )
-        except VersionConflict:
-            if attempt == 1:
-                raise
-            version = get(database, session_id).version
-    raise AssertionError("unreachable")
+    """Commit a generated turn pair only against the transcript version it observed.
+
+    Retrying only this write would append an assistant response after turns that
+    were not present when the response was generated. Callers may retry the
+    complete load/retrieve/generate/commit operation instead.
+    """
+    return _commit_turn_once(
+        database,
+        session_id=session_id,
+        expected_version=expected_version,
+        user_content=user_content,
+        assistant_content=assistant_content,
+        trace_id=trace_id,
+        after_turn_inserts=after_turn_inserts,
+        injected_memory_ids=injected_memory_ids,
+    )

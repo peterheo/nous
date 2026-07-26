@@ -127,11 +127,12 @@ async def retrieve_for_task(
         },
     )
 
+    rendered = retrieval.context_contents(database, [item.memory for item in found])
     return [
         ContextItem(
             "retrieved_memory",
             item.memory.memory_id,
-            retrieval.context_content(database, item.memory),
+            rendered[item.memory.memory_id],
         )
         for item in found
     ]

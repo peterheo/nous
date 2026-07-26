@@ -5,14 +5,24 @@ from __future__ import annotations
 from pathlib import Path
 
 from harness.ids import new_id
-from harness.store import tasks
+from harness.store import graph_checkpoints, tasks
 from harness.store.db import Database
+from harness.tools.receipts import receipt_envelope
 
 
-def reconcile(database: Database, *, workspace: str | Path, registry=None) -> int:
+def reconcile(
+    database: Database,
+    *,
+    workspace: str | Path,
+    registry=None,
+    task_id: str | None = None,
+    enqueue: bool = True,
+) -> int:
+    """Reconcile all live tasks, or one task during an in-process job retry."""
     workspace_path = Path(workspace).expanduser().resolve()
     reconciled = 0
-    for task in tasks.list_all(database):
+    candidates = [tasks.get(database, task_id)] if task_id is not None else tasks.list_all(database)
+    for task in candidates:
         if task.status in tasks.TERMINAL_STATUSES:
             continue
         trace_id = new_id("trace")
@@ -26,6 +36,7 @@ def reconcile(database: Database, *, workspace: str | Path, registry=None) -> in
                 trace_id=trace_id,
                 result=tasks.partial_result(database, task.task_id, "deadline exceeded at startup"),
             )
+            graph_checkpoints.delete_thread(database, task.task_id)
             tasks.record_event(
                 database,
                 task.task_id,
@@ -54,18 +65,16 @@ def reconcile(database: Database, *, workspace: str | Path, registry=None) -> in
                     tasks.complete_action(
                         database,
                         action.action_id,
-                        receipt={
-                            "error": None,
-                            "ok": True,
-                            "output": {
+                        receipt=receipt_envelope(
+                            tool_id="write_file",
+                            ok=True,
+                            output={
                                 "path": action.arguments["path"],
                                 "bytes": len(action.arguments["content"].encode("utf-8")),
                                 "sha256": observed_hash,
                                 "reconciled": True,
                             },
-                            "tool_id": "write_file",
-                            "truncated": False,
-                        },
+                        ),
                         ok=True,
                         trace_id=trace_id,
                         side_effect=True,
@@ -75,13 +84,11 @@ def reconcile(database: Database, *, workspace: str | Path, registry=None) -> in
                     tasks.complete_action(
                         database,
                         action.action_id,
-                        receipt={
-                            "error": "interrupted_before_effect",
-                            "ok": False,
-                            "output": None,
-                            "tool_id": "write_file",
-                            "truncated": False,
-                        },
+                        receipt=receipt_envelope(
+                            tool_id="write_file",
+                            ok=False,
+                            error="interrupted_before_effect",
+                        ),
                         ok=False,
                         trace_id=trace_id,
                     )
@@ -108,13 +115,11 @@ def reconcile(database: Database, *, workspace: str | Path, registry=None) -> in
                 tasks.complete_action(
                     database,
                     action.action_id,
-                    receipt={
-                        "error": "interrupted",
-                        "ok": False,
-                        "output": None,
-                        "tool_id": action.tool_id,
-                        "truncated": False,
-                    },
+                    receipt=receipt_envelope(
+                        tool_id=action.tool_id,
+                        ok=False,
+                        error="interrupted",
+                    ),
                     ok=False,
                     trace_id=trace_id,
                 )
@@ -124,13 +129,13 @@ def reconcile(database: Database, *, workspace: str | Path, registry=None) -> in
             decision = "cleared_orphan_wait"
 
         current = tasks.get(database, task.task_id)
-        if (
+        if enqueue and (
             current.status in {"queued", "planning", "running"}
             and current.pending_action_id is None
         ):
             tasks.enqueue_step(database, current.task_id, trace_id=trace_id)
             decision += "_resumed"
-        elif current.status == "waiting_for_external_condition":
+        elif enqueue and current.status == "waiting_for_external_condition":
             tasks.enqueue_step(database, current.task_id, trace_id=trace_id)
             decision += "_reconciliation_enqueued"
         tasks.record_event(

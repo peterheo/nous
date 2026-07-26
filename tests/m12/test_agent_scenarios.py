@@ -67,6 +67,14 @@ async def test_multi_step_completion_scenarios(tmp_path, variant):
     )
     await _iterate(database, fake, registry, gateway, task.task_id, count + 2)
     assert tasks.get(database, task.task_id).status == "completed"
+    with database.connect() as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM graph_checkpoints WHERE task_id = ?",
+                (task.task_id,),
+            ).fetchone()[0]
+            == 0
+        )
 
 
 @pytest.mark.asyncio

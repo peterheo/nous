@@ -16,6 +16,7 @@ from harness.llm.client import LLMProvider
 from harness.store import tasks
 from harness.store.db import Database
 from harness.tools.gateway import ToolGateway, ToolResult
+from harness.tools.receipts import receipt_envelope
 from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
 
 
@@ -71,13 +72,7 @@ def _active_step_hint(step: tasks.PlanStep | None) -> dict[str, Any]:
 
 
 def _receipt(result: ToolResult) -> dict[str, Any]:
-    return {
-        "error": result.error,
-        "ok": result.ok,
-        "output": result.output,
-        "tool_id": result.tool_id,
-        "truncated": result.truncated,
-    }
+    return result.receipt()
 
 
 def _budget_failure(database: Database, task: tasks.Task, *, trace_id: str) -> bool:
@@ -203,13 +198,11 @@ async def _execute_action(
             tasks.complete_action(
                 database,
                 action.action_id,
-                receipt={
-                    "error": "target_changed_since_dispatch",
-                    "ok": False,
-                    "output": None,
-                    "tool_id": action.tool_id,
-                    "truncated": False,
-                },
+                receipt=receipt_envelope(
+                    tool_id=action.tool_id,
+                    ok=False,
+                    error="target_changed_since_dispatch",
+                ),
                 ok=False,
                 trace_id=trace_id,
             )
@@ -286,12 +279,8 @@ async def _execute_action(
                     payload={"action_id": action.action_id, "reason": "pipeline_error"},
                 )
     actions = [value for value in tasks.list_actions(database, action.task_id) if value.receipt]
-    if len(actions) >= 2 and actions[-1].receipt == actions[-2].receipt:
-        repeat = 2
-        for previous in reversed(actions[:-2]):
-            if previous.receipt != actions[-1].receipt:
-                break
-            repeat += 1
+    repeat = tasks.identical_observation_run(actions)
+    if repeat >= 2:
         tasks.record_event(
             database,
             action.task_id,
@@ -440,6 +429,20 @@ async def run_iteration(
     }
     graph_input: dict[str, str] | Command = {"task_id": task_id, "trace_id": trace_id}
     current = tasks.get(database, task_id)
+    if current.status == "waiting_for_tool" and current.pending_action_id is not None:
+        # A retry can arrive after the prior worker died between durable
+        # dispatch and receipt persistence. Reconcile this task immediately
+        # instead of leaving it stranded until the next process restart.
+        from harness.agent.recover import reconcile
+
+        reconcile(
+            database,
+            workspace=gateway.workspace,
+            registry=registry,
+            task_id=task_id,
+            enqueue=False,
+        )
+        current = tasks.get(database, task_id)
     pending_action = (
         tasks.get_action(database, current.pending_action_id)
         if current.pending_action_id is not None
@@ -481,6 +484,12 @@ async def run_iteration(
         raise
     if deps.failure is not None:
         raise deps.failure
+    current = tasks.get(database, task_id)
+    if current.status in tasks.TERMINAL_STATUSES:
+        # The graph exit stack is complete, so terminal cleanup cannot race a
+        # child checkpoint write.
+        await asyncio.sleep(0)
+        await NousSQLiteSaver(database).adelete_thread(task_id)
 
 
 async def run_and_reschedule(
@@ -512,5 +521,5 @@ async def run_and_reschedule(
     if task.status == "running" and task.pending_action_id is None:
         tasks.enqueue_step(database, task_id, trace_id=trace_id)
     elif task.status == "waiting_for_external_condition":
-        run_after = (datetime.now(UTC) + timedelta(seconds=2)).isoformat().replace("+00:00", "Z")
+        run_after = (datetime.now(UTC) + timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
         tasks.enqueue_step(database, task_id, trace_id=trace_id, run_after=run_after)

@@ -103,3 +103,17 @@ def test_only_sessions_past_their_summary_are_scheduled(database):
 
     assert scheduled == 1
     assert [job.payload["session_id"] for job in jobs.list_all(database)] == [due]
+
+
+def test_old_completed_jobs_are_pruned_but_latest_consolidation_state_is_kept(database):
+    with transaction(database) as connection:
+        for job_id, kind in (("job_old", "extract"), ("job_consolidate", "consolidate")):
+            connection.execute(
+                "INSERT INTO jobs(job_id, kind, status, created_at, updated_at) "
+                "VALUES (?, ?, 'done', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')",
+                (job_id, kind),
+            )
+
+    assert jobs.prune_completed(database, older_than_days=1) == 1
+    assert jobs.get(database, "job_old") is None
+    assert jobs.get(database, "job_consolidate") is not None

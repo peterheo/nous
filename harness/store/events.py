@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from harness.ids import new_id, utc_now
+from harness.serialization import canonical_json
 from harness.store.db import Database
 
 
@@ -59,7 +60,7 @@ def append(
             session_id,
             task_id,
             event_type,
-            json.dumps(payload or {}, separators=(",", ":"), sort_keys=True),
+            canonical_json(payload or {}),
             created_at,
         ),
     )

@@ -200,6 +200,28 @@ def get_source(database: Database, identifier: str) -> IngestSource | None:
     return _source(row) if row is not None else None
 
 
+def sources_for_items(database: Database, item_ids: list[str]) -> dict[str, IngestSource]:
+    """Load each ingest item's source in one connection."""
+    if not item_ids:
+        return {}
+    placeholders = ",".join("?" for _ in item_ids)
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT items.item_id AS lookup_item_id, sources.* "
+            "FROM ingest_items AS items "
+            "JOIN ingest_sources AS sources ON sources.source_id = items.source_id "
+            f"WHERE items.item_id IN ({placeholders})",  # noqa: S608
+            item_ids,
+        ).fetchall()
+    result: dict[str, IngestSource] = {}
+    for row in rows:
+        value = dict(row)
+        item_id = value.pop("lookup_item_id")
+        value["tool_allowlist"] = tuple(json.loads(value["tool_allowlist"]))
+        result[item_id] = IngestSource(**value)
+    return result
+
+
 def disable_source(
     database: Database,
     identifier: str,

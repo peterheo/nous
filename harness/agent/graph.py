@@ -41,6 +41,7 @@ from harness.store import core, events, jobs, sessions, tasks
 from harness.store.db import Database
 from harness.temporal import relative_calendar_year_error
 from harness.tools.gateway import ToolGateway
+from harness.tools.receipts import receipt_envelope
 from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
 
 
@@ -196,13 +197,12 @@ async def record_external_verdict(state: IterationState, deps: IterationDeps) ->
     tasks.complete_action(
         deps.database,
         action.action_id,
-        receipt={
-            "error": None if ok else "effect_not_observed",
-            "ok": ok,
-            "output": {"reconciliation": reconciliation["evidence"]},
-            "tool_id": action.tool_id,
-            "truncated": False,
-        },
+        receipt=receipt_envelope(
+            tool_id=action.tool_id,
+            ok=ok,
+            output={"reconciliation": reconciliation["evidence"]},
+            error=None if ok else "effect_not_observed",
+        ),
         ok=ok,
         trace_id=state["trace_id"],
         side_effect=ok,
@@ -324,7 +324,7 @@ async def load_observations(state: IterationState, deps: IterationDeps) -> dict[
         if action.step_id in current_step_ids and action.receipt is not None
     ]
     update: dict[str, Any] = {"observed": observed}
-    if len(observed) >= 3 and observed[-1].receipt == observed[-2].receipt == observed[-3].receipt:
+    if tasks.identical_observation_run(observed) >= 3:
         if int(task.spent.get("revisions", 0)) < int(task.budgets["max_plan_revisions"]):
             return update | {"route": "revise"}
         return update | {"route": "fail", "fail_reason": "repeated observation loop"}
@@ -451,15 +451,10 @@ async def decide(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
 
 @_node("record_decision_failure")
 async def record_decision_failure(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
-    current = tasks.get(deps.database, state["task_id"])
-    spent = dict(current.spent)
-    spent["failures"] = int(spent.get("failures", 0)) + 1
-    spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
-    tasks.update_runtime(
+    tasks.record_strike(
         deps.database,
         state["task_id"],
         trace_id=state["trace_id"],
-        spent=spent,
         event_type="invalid_decision_output",
         payload={"reason": state["invalid_reason"], "schema": DECISION_SCHEMA_NAME},
     )
@@ -640,15 +635,15 @@ async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[s
         host = spec.hosts[0]
         if tool_id == "web_fetch":
             host = urlsplit(arguments["url"]).hostname or ""
-        if host not in spec.hosts:
-            return {
-                "denial": {
-                    "tool_id": tool_id,
-                    "reason": "host_not_allowed",
-                    "revisable": True,
-                },
-                "route": "deny",
-            }
+            if host not in spec.hosts:
+                return {
+                    "denial": {
+                        "tool_id": tool_id,
+                        "reason": "host_not_allowed",
+                        "revisable": True,
+                    },
+                    "route": "deny",
+                }
         external_disclosure = spec.disclosure(
             host=host,
             opt_in_source=("confirmation" if requires_confirmation else "config:egress.enabled"),
@@ -800,16 +795,11 @@ async def deny_tool_decision(state: IterationState, deps: IterationDeps) -> dict
 
 @_node("refuse_complete_step")
 async def refuse_complete_step(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
-    current = tasks.get(deps.database, state["task_id"])
-    spent = dict(current.spent)
-    spent["failures"] = int(spent.get("failures", 0)) + 1
-    spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
     reason = "all_steps_complete_use_finish" if state["all_steps_complete"] else "step_not_active"
-    tasks.update_runtime(
+    tasks.record_strike(
         deps.database,
         state["task_id"],
         trace_id=state["trace_id"],
-        spent=spent,
         event_type="decision_refused",
         payload={"reason": reason} | _active_step_hint(state["active_step"]),
     )

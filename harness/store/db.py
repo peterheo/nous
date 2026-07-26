@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,7 +34,6 @@ class Database:
         sqlite_vec.load(connection)
         connection.enable_load_extension(False)
         connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA journal_mode=WAL")
         return connection
 
 
@@ -104,6 +103,10 @@ def rebuild_vector(database: Database, dimension: int) -> None:
 
 def initialize(database: Database, *, vector_dimension: int = 768) -> None:
     """Apply every numbered migration exactly once, in filename order."""
+    # WAL mode is persistent database configuration, not a per-connection
+    # setting. Establish it once before migration transactions begin.
+    with closing(sqlite3.connect(database.path, timeout=5, isolation_level=None)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
     for migration in sorted(_MIGRATIONS.glob("*.sql")):
         version_text, separator, _name = migration.stem.partition("_")
         if not separator or not version_text.isdigit():

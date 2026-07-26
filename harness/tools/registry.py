@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import threading
 from collections.abc import Callable
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,24 @@ from urllib.parse import urlsplit
 
 ToolHandler = Callable[[Path, dict[str, Any]], Any]
 VerifyHandler = Callable[[Path, dict[str, Any]], Any]
+_CANCELLATION_EVENT: ContextVar[threading.Event | None] = ContextVar(
+    "tool_cancellation_event", default=None
+)
+
+
+def set_cancellation_event(event: threading.Event) -> Token:
+    """Install the cooperative cancellation signal copied into a tool thread."""
+    return _CANCELLATION_EVENT.set(event)
+
+
+def reset_cancellation_event(token: Token) -> None:
+    _CANCELLATION_EVENT.reset(token)
+
+
+def check_cancelled() -> None:
+    event = _CANCELLATION_EVENT.get()
+    if event is not None and event.is_set():
+        raise TimeoutError("tool execution cancelled")
 
 
 class ToolRegistrationError(ValueError):

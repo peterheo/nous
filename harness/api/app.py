@@ -1490,11 +1490,14 @@ def create_app(
                 # "South Korea" or "July 16, 1996" is ambiguous next to the
                 # question, and the model is instructed not to guess
                 # (measured live: bare 4/6 vs keyed 6/6 correct recalls).
+                rendered_memories = retrieval.context_contents(
+                    database, [item.memory for item in found]
+                )
                 retrieved = [
                     ContextItem(
                         "retrieved_memory",
                         item.memory.memory_id,
-                        retrieval.context_content(database, item.memory),
+                        rendered_memories[item.memory.memory_id],
                     )
                     for item in found
                 ]
@@ -1542,6 +1545,14 @@ def create_app(
                 assistant_content=reply,
                 trace_id=trace_id,
                 injected_memory_ids=[item.source_id for item in retrieved],
+            )
+        except sessions.VersionConflict:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "session changed while the response was generated; retry",
+                    "trace_id": trace_id,
+                },
             )
         except Exception as error:  # §6.1: any storage failure → 500 + trace_id, nothing partial
             # The store is the failing component here, so the event table is

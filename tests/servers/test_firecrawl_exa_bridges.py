@@ -394,6 +394,7 @@ def test_bridge_import_allowlist_and_no_dependency_change():
         "ipaddress",
         "json",
         "os",
+        "stdio_mcp",
         "sys",
         "typing",
         "urllib",

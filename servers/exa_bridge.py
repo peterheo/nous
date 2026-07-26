@@ -18,7 +18,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-PROTOCOL_VERSION = "2025-11-25"
+from stdio_mcp import run_server
+
 SERVER_NAME = "nous-exa-bridge"
 SERVER_VERSION = "1.1.0"
 OUTPUT_LIMIT_BYTES = 200_000
@@ -261,102 +262,14 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any]] = {
 }
 
 
-def _respond(request_id: Any, result: dict[str, Any]) -> None:
-    sys.stdout.write(_encoded({"jsonrpc": "2.0", "id": request_id, "result": result}) + "\n")
-    sys.stdout.flush()
-
-
-def _respond_error(request_id: Any, code: int, message: str) -> None:
-    payload = {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
-    sys.stdout.write(_encoded(payload) + "\n")
-    sys.stdout.flush()
-
-
-def _tool_result(
-    request_id: Any,
-    *,
-    text: str,
-    is_error: bool,
-    structured: dict[str, Any] | None = None,
-) -> None:
-    result: dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": is_error}
-    if structured is not None:
-        result["structuredContent"] = structured
-    _respond(request_id, result)
-
-
-def _call(config: argparse.Namespace, request_id: Any, params: object) -> None:
-    if not isinstance(params, dict):
-        _tool_result(request_id, text="invalid_call", is_error=True)
-        return
-    entry = TOOLS.get(params.get("name"))
-    if entry is None:
-        _tool_result(request_id, text="unknown_tool", is_error=True)
-        return
-    arguments = params.get("arguments", {})
-    if not isinstance(arguments, dict):
-        _tool_result(request_id, text="invalid_arguments", is_error=True)
-        return
-    try:
-        outcome = entry[2](config, arguments)
-    except BridgeError as error:
-        text = str(error)
-        credential = os.environ.get("MCP_CREDENTIAL", "")
-        if credential:
-            text = text.replace(credential, "[REDACTED]")
-        _tool_result(request_id, text=text, is_error=True)
-    except Exception:
-        _tool_result(request_id, text="bridge_internal_error", is_error=True)
-    else:
-        text, structured = outcome if isinstance(outcome, tuple) else (outcome, None)
-        _tool_result(request_id, text=text, is_error=False, structured=structured)
-
-
 def main() -> None:
-    config = _parse_args(sys.argv[1:])
-    for line in sys.stdin:
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(message, dict) or "id" not in message:
-            continue
-        request_id = message["id"]
-        method = message.get("method")
-        if method == "initialize":
-            _respond(
-                request_id,
-                {
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                },
-            )
-        elif method == "ping":
-            _respond(request_id, {})
-        elif method == "tools/list":
-            _respond(
-                request_id,
-                {
-                    "tools": [
-                        {
-                            "name": name,
-                            "description": entry[0],
-                            "inputSchema": entry[1],
-                            "annotations": {
-                                "readOnlyHint": True,
-                                "destructiveHint": False,
-                                "openWorldHint": True,
-                            },
-                        }
-                        for name, entry in TOOLS.items()
-                    ]
-                },
-            )
-        elif method == "tools/call":
-            _call(config, request_id, message.get("params"))
-        else:
-            _respond_error(request_id, -32601, f"method not found: {method}")
+    run_server(
+        config=_parse_args(sys.argv[1:]),
+        tools=TOOLS,
+        server_name=SERVER_NAME,
+        server_version=SERVER_VERSION,
+        bridge_error=BridgeError,
+    )
 
 
 if __name__ == "__main__":

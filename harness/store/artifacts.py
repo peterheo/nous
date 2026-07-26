@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from harness.ids import utc_now
+from harness.serialization import canonical_json
 from harness.store.db import Database
 
 
@@ -62,6 +63,19 @@ def get_for_memory(database: Database, memory_id: str) -> MemoryArtifact | None:
     return _artifact(row) if row is not None else None
 
 
+def get_for_memories(database: Database, memory_ids: list[str]) -> dict[str, MemoryArtifact]:
+    """Load artifact metadata for a candidate set in one connection."""
+    if not memory_ids:
+        return {}
+    placeholders = ",".join("?" for _ in memory_ids)
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM memory_artifacts WHERE memory_id IN ({placeholders})",  # noqa: S608
+            memory_ids,
+        ).fetchall()
+    return {row["memory_id"]: _artifact(row) for row in rows}
+
+
 def get_by_key(database: Database, artifact_key: str) -> MemoryArtifact | None:
     with closing(database.connect()) as connection:
         row = connection.execute(
@@ -94,7 +108,7 @@ def upsert_in_transaction(
 ) -> None:
     """Bind one current memory to an artifact and its source records atomically."""
     now = utc_now()
-    encoded = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    encoded = canonical_json(metadata)
     connection.execute(
         "INSERT INTO memory_artifacts(memory_id, artifact_key, artifact_type, tool_id, metadata, "
         "distiller_version, observed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "

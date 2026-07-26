@@ -169,6 +169,7 @@ def list_rows(
     checkpoint_ns: str | None,
     checkpoint_id: str | None,
     before_checkpoint_id: str | None,
+    limit: int | None = None,
 ) -> list[StoredCheckpoint]:
     clauses: list[str] = []
     parameters: list[object] = []
@@ -201,9 +202,13 @@ def list_rows(
         clauses.append("sequence < ?")
         parameters.append(int(before_row["sequence"]))
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    limit_clause = " LIMIT ?" if limit is not None else ""
+    if limit is not None:
+        parameters.append(limit)
     with closing(database.connect()) as connection:
         rows = connection.execute(
-            f"SELECT * FROM graph_checkpoints {where} ORDER BY sequence DESC",  # noqa: S608
+            f"SELECT * FROM graph_checkpoints {where} "  # noqa: S608
+            f"ORDER BY sequence DESC{limit_clause}",
             parameters,
         ).fetchall()
     return [_checkpoint(row) for row in rows]

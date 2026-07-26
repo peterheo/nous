@@ -150,11 +150,12 @@ class NousSQLiteSaver(BaseCheckpointSaver[int]):
             checkpoint_ns=checkpoint_ns,
             checkpoint_id=checkpoint_id,
             before_checkpoint_id=before_checkpoint_id,
+            limit=limit if not filter else None,
         ):
             item = self._load(row)
             if filter and not all(item.metadata.get(key) == value for key, value in filter.items()):
                 continue
-            if limit is not None and emitted >= limit:
+            if filter and limit is not None and emitted >= limit:
                 break
             emitted += 1
             yield item

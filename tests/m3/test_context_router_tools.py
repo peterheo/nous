@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,9 +30,11 @@ from harness.tools.builtin import (
     get_current_time,
     list_directory,
     next_occurrence,
+    read_file,
     search_files,
 )
 from harness.tools.gateway import ToolGateway
+from harness.tools.registry import ToolRegistry, ToolSpec, check_cancelled
 
 
 @pytest.fixture
@@ -354,6 +358,54 @@ def test_search_files_does_not_follow_directory_symlinks(tmp_path):
     assert result == {"matches": [{"path": "inside.txt", "line": 1, "text": "needle inside"}]}
 
 
+def test_read_file_rejects_oversized_input_before_loading_it(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "large.txt").write_bytes(b"x" * 1_000_001)
+
+    with pytest.raises(ValueError, match="file_too_large"):
+        read_file(workspace, {"path": "large.txt"})
+
+
+@pytest.mark.asyncio
+async def test_local_tool_timeout_signals_worker_thread_to_stop(database, tmp_path):
+    started = threading.Event()
+    stopped = threading.Event()
+
+    def cancellable(_workspace, _arguments):
+        started.set()
+        try:
+            while True:
+                check_cancelled()
+                time.sleep(0.001)
+        finally:
+            stopped.set()
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolSpec(
+            tool_id="cancellable",
+            description="test",
+            input_schema={"type": "object", "additionalProperties": False},
+            handler=cancellable,
+            timeout_s=0.01,
+        )
+    )
+    gateway = ToolGateway(database, registry, tmp_path)
+
+    result = await gateway.execute(
+        "cancellable",
+        {},
+        allowed_tools={"cancellable"},
+        trace_id="trace_cancel",
+        session_id=None,
+    )
+
+    assert started.is_set()
+    assert result.error == "timeout"
+    assert stopped.wait(0.5)
+
+
 def test_search_files_is_workspace_rooted(database, tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -542,6 +594,28 @@ def test_next_occurrence_retains_wall_time_across_daylight_saving_change(tmp_pat
 
     assert result["iso8601"] == "2026-11-02T09:00:00-05:00"
     assert result["timezone"] == "America/New_York"
+
+
+def test_next_occurrence_normalizes_nonexistent_time_and_chooses_first_fold(tmp_path):
+    spring = next_occurrence(
+        tmp_path,
+        {
+            "timestamp": "2026-03-07T12:00:00-05:00",
+            "time": "02:30",
+            "timezone": "America/New_York",
+        },
+    )
+    fall = next_occurrence(
+        tmp_path,
+        {
+            "timestamp": "2026-10-31T12:00:00-04:00",
+            "time": "01:30",
+            "timezone": "America/New_York",
+        },
+    )
+
+    assert spring["iso8601"] == "2026-03-08T03:30:00-04:00"
+    assert fall["iso8601"] == "2026-11-01T01:30:00-04:00"
 
 
 @pytest.mark.parametrize(

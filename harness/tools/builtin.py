@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import itertools
 import math
 import operator
+import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from harness.temporal import clock_snapshot
-from harness.tools.registry import ToolRegistry, ToolSpec
+from harness.tools.registry import ToolRegistry, ToolSpec, check_cancelled
 
 _BINARY_OPERATORS = {
     ast.Add: operator.add,
@@ -28,6 +30,13 @@ _UNARY_OPERATORS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 _MAX_CALCULATION_ABS = 1e100
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _TIME_OF_DAY = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$")
+_MAX_READ_BYTES = 1_000_000
+_MAX_SEARCH_PATHS = 10_000
+_MAX_SEARCH_FILE_BYTES = 1_000_000
+_MAX_SEARCH_TOTAL_BYTES = 5_000_000
+_MAX_SEARCH_MATCHES = 1_000
+_MAX_MATCH_TEXT = 4_000
+_MAX_DIRECTORY_ENTRIES = 2_000
 
 
 def _aware_timestamp(value: str) -> datetime:
@@ -42,7 +51,14 @@ def _aware_timestamp(value: str) -> datetime:
 
 def read_file(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
     path = workspace / arguments["path"]
-    content = path.read_text(encoding="utf-8", errors="replace")
+    if path.stat().st_size > _MAX_READ_BYTES:
+        raise ValueError("file_too_large")
+    check_cancelled()
+    with path.open("rb") as handle:
+        encoded = handle.read(_MAX_READ_BYTES + 1)
+    if len(encoded) > _MAX_READ_BYTES:
+        raise ValueError("file_too_large")
+    content = encoded.decode("utf-8", errors="replace")
     return {"path": arguments["path"], "content": content}
 
 
@@ -50,20 +66,60 @@ def search_files(workspace: Path, arguments: dict[str, Any]) -> dict[str, object
     pattern = arguments["pattern"]
     glob = arguments.get("glob", "*")
     matches: list[dict[str, object]] = []
-    for path in sorted(workspace.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        relative = path.relative_to(workspace).as_posix()
-        if not fnmatch.fnmatch(relative, glob) and not fnmatch.fnmatch(path.name, glob):
-            continue
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        for line_number, line in enumerate(lines, 1):
-            if pattern in line:
-                matches.append({"path": relative, "line": line_number, "text": line})
-    return {"matches": matches}
+    paths_seen = 0
+    bytes_read = 0
+    truncated = False
+    for root, directories, filenames in os.walk(workspace, followlinks=False):
+        check_cancelled()
+        directories[:] = sorted(
+            name for name in directories if not (Path(root) / name).is_symlink()
+        )
+        filenames.sort()
+        for name in filenames:
+            check_cancelled()
+            paths_seen += 1
+            if paths_seen > _MAX_SEARCH_PATHS:
+                truncated = True
+                break
+            path = Path(root) / name
+            if path.is_symlink():
+                continue
+            relative = path.relative_to(workspace).as_posix()
+            if not fnmatch.fnmatch(relative, glob) and not fnmatch.fnmatch(name, glob):
+                continue
+            try:
+                size = path.stat().st_size
+                if size > _MAX_SEARCH_FILE_BYTES:
+                    continue
+                if bytes_read + size > _MAX_SEARCH_TOTAL_BYTES:
+                    truncated = True
+                    break
+                bytes_read += size
+                with path.open("r", encoding="utf-8", errors="replace") as handle:
+                    for line_number, line in enumerate(handle, 1):
+                        check_cancelled()
+                        text = line.rstrip("\r\n")
+                        if pattern in text:
+                            matches.append(
+                                {
+                                    "path": relative,
+                                    "line": line_number,
+                                    "text": text[:_MAX_MATCH_TEXT],
+                                }
+                            )
+                            if len(matches) >= _MAX_SEARCH_MATCHES:
+                                truncated = True
+                                break
+            except OSError:
+                continue
+            if truncated:
+                break
+        if truncated:
+            break
+    result: dict[str, object] = {"matches": matches}
+    if truncated:
+        result["truncated"] = True
+    return result
 
 
 def list_directory(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
@@ -71,7 +127,10 @@ def list_directory(workspace: Path, arguments: dict[str, Any]) -> dict[str, obje
     relative = arguments["path"]
     directory = workspace / relative
     entries: list[dict[str, object]] = []
-    for path in sorted(directory.iterdir(), key=lambda value: value.name.lower()):
+    candidates = list(itertools.islice(directory.iterdir(), _MAX_DIRECTORY_ENTRIES + 1))
+    truncated = len(candidates) > _MAX_DIRECTORY_ENTRIES
+    for path in sorted(candidates[:_MAX_DIRECTORY_ENTRIES], key=lambda value: value.name.lower()):
+        check_cancelled()
         if path.is_symlink():
             kind = "symlink"
             size_bytes = None
@@ -89,7 +148,10 @@ def list_directory(workspace: Path, arguments: dict[str, Any]) -> dict[str, obje
                 "size_bytes": size_bytes,
             }
         )
-    return {"path": relative, "entries": entries}
+    result: dict[str, object] = {"path": relative, "entries": entries}
+    if truncated:
+        result["truncated"] = True
+    return result
 
 
 def file_info(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
@@ -137,7 +199,12 @@ def add_duration(_workspace: Path, arguments: dict[str, Any]) -> dict[str, objec
 
 
 def next_occurrence(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
-    """Resolve the next wall-clock instant after an aware timestamp, optionally on a weekday."""
+    """Resolve the next wall-clock instant after an aware timestamp.
+
+    For IANA zones, nonexistent spring-forward times are shifted forward by
+    the DST gap and ambiguous fall-back times select the earlier (fold=0)
+    occurrence.
+    """
     value = arguments["timestamp"]
     timestamp = _aware_timestamp(value)
     timezone_name = arguments.get("timezone")
@@ -152,16 +219,29 @@ def next_occurrence(_workspace: Path, arguments: dict[str, Any]) -> dict[str, ob
     weekday = arguments.get("weekday")
     if weekday is not None and weekday not in _WEEKDAYS:
         raise ValueError("invalid_weekday")
-    candidate = timestamp.replace(
-        hour=int(match.group(1)),
-        minute=int(match.group(2)),
-        second=int(match.group(3) or 0),
-        microsecond=0,
-    )
-    if candidate <= timestamp:
-        candidate += timedelta(days=1)
-    if weekday is not None:
-        candidate += timedelta(days=(_WEEKDAYS.index(weekday) - candidate.weekday()) % 7)
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    second = int(match.group(3) or 0)
+
+    def on_date(day) -> datetime:
+        wall = datetime(day.year, day.month, day.day, hour, minute, second)
+        candidate = wall.replace(tzinfo=timestamp.tzinfo, fold=0)
+        if isinstance(timestamp.tzinfo, ZoneInfo):
+            # A UTC round trip is the authoritative validity check. For a
+            # nonexistent time it normalizes forward by the transition gap.
+            candidate = candidate.astimezone(UTC).astimezone(timestamp.tzinfo)
+        return candidate
+
+    day = timestamp.date()
+    if weekday is None:
+        candidate = on_date(day)
+        if candidate <= timestamp:
+            candidate = on_date(day + timedelta(days=1))
+    else:
+        day += timedelta(days=(_WEEKDAYS.index(weekday) - timestamp.weekday()) % 7)
+        candidate = on_date(day)
+        if candidate <= timestamp:
+            candidate = on_date(day + timedelta(days=7))
     return {
         "timestamp": value,
         "time": arguments["time"],

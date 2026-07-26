@@ -144,6 +144,24 @@ def test_storage_failure_returns_500_with_trace_id_and_commits_nothing(
         assert connection.execute("SELECT COUNT(*) FROM turns").fetchone()[0] == 0
 
 
+def test_session_version_conflict_returns_409_and_commits_nothing(
+    client, database, fake, monkeypatch
+):
+    fake.add_chat("hello", "stale reply")
+
+    def conflict(*_args, **_kwargs):
+        raise sessions.VersionConflict("sess_conflict")
+
+    monkeypatch.setattr(sessions, "commit_turn", conflict)
+
+    response = client.post("/chat", json={"session_id": None, "message": "hello"})
+
+    assert response.status_code == 409
+    assert "retry" in response.json()["detail"]
+    with db.transaction(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM turns").fetchone()[0] == 0
+
+
 @pytest.mark.asyncio
 async def test_structured_failure_retries_once_then_falls_back_to_plain_chat(database, fake):
     session = sessions.create(database)

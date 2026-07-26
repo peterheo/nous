@@ -11,8 +11,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from harness.ids import new_id, utc_now
+from harness.serialization import canonical_json
 from harness.store import events
 from harness.store.db import Database, transaction
+
+_DONE_RETENTION_DAYS = 7
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +62,7 @@ def enqueue_in_transaction(
         (
             job_id,
             kind,
-            json.dumps(payload, separators=(",", ":"), sort_keys=True),
+            canonical_json(payload),
             priority,
             run_after,
             now,
@@ -122,7 +125,7 @@ def requeue(database: Database, job_id: str) -> Job:
         row = connection.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
         if row is None:
             raise LookupError(job_id)
-        if row["status"] not in {"dead", "done"}:
+        if row["status"] != "dead":
             raise ValueError(f"job is {row['status']}, not dead")
         connection.execute(
             "UPDATE jobs SET status = 'queued', attempts = 0, updated_at = ? WHERE job_id = ?",
@@ -143,6 +146,22 @@ def schedule_maintenance(
     """Enqueue due summarize/consolidate/lifecycle work without creating duplicates."""
     scheduled = 0
     with transaction(database) as connection:
+        cutoff = (
+            (datetime.now(UTC) - timedelta(days=_DONE_RETENTION_DAYS))
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        # The latest consolidation payload is durable scheduling state; all
+        # other completed jobs become disposable after the retention window.
+        connection.execute(
+            "DELETE FROM jobs WHERE job_id IN ("
+            "SELECT job_id FROM jobs WHERE status = 'done' AND updated_at < ? "
+            "AND job_id != COALESCE(("
+            "  SELECT job_id FROM jobs WHERE kind = 'consolidate' "
+            "  ORDER BY created_at DESC, job_id DESC LIMIT 1"
+            "), '') ORDER BY updated_at, job_id LIMIT 1000)",
+            (cutoff,),
+        )
         if lifecycle_enabled:
             cutoff = (
                 (datetime.now(UTC) - timedelta(seconds=lifecycle_sweep_interval_s))
@@ -260,6 +279,35 @@ def complete(database: Database, job_id: str) -> None:
             "UPDATE jobs SET status = 'done', updated_at = ? WHERE job_id = ?",
             (utc_now(), job_id),
         )
+
+
+def prune_completed(
+    database: Database,
+    *,
+    older_than_days: int = _DONE_RETENTION_DAYS,
+    limit: int = 1_000,
+) -> int:
+    """Delete one bounded batch of old completed jobs.
+
+    The latest consolidation payload is retained because maintenance uses its
+    session count as scheduling state.
+    """
+    if older_than_days < 0 or limit <= 0:
+        raise ValueError("invalid completed-job retention")
+    cutoff = (
+        (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat().replace("+00:00", "Z")
+    )
+    with transaction(database) as connection:
+        cursor = connection.execute(
+            "DELETE FROM jobs WHERE job_id IN ("
+            "SELECT job_id FROM jobs WHERE status = 'done' AND updated_at < ? "
+            "AND job_id != COALESCE(("
+            "  SELECT job_id FROM jobs WHERE kind = 'consolidate' "
+            "  ORDER BY created_at DESC, job_id DESC LIMIT 1"
+            "), '') ORDER BY updated_at, job_id LIMIT ?)",
+            (cutoff, limit),
+        )
+    return cursor.rowcount
 
 
 def requeue_running(database: Database) -> int:

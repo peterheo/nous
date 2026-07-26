@@ -1,5 +1,20 @@
 # Progress
 
+## Code-review remediation (2026-07-26)
+
+Closed the concrete defects from both 2026-07-26 code reviews: chat commits now
+fail with `409` on stale generation context and partition changes participate
+in session versioning; local filesystem tools have hard work budgets and
+cooperative timeout cancellation; DST and both retrieval-admission bugs are
+covered by regressions; terminal graph state and old completed jobs are
+cleaned up; stranded actions reconcile in-process; external verification backs
+off; queue/event hot paths are indexed; provenance reads and WAL setup are
+batched/one-time; and duplicated receipt, strike, ranking, loop-detection,
+canonical-JSON, and Exa/Firecrawl stdio-MCP code is consolidated. The final
+offline suite passed with 717 tests (2 live tests deselected), with repository
+lint and format checks clean. Large composition-root decomposition remains a
+separate architecture-only refactor.
+
 ## LangGraph migration Phases 3–4 built and verified (2026-07-26)
 
 Migration Phase 3 is the durable approval-interrupt flow delivered by Stage 2.

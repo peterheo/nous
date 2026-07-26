@@ -171,6 +171,7 @@ async def judge_relevance(
     lifecycle_enabled = lifecycle is not None and lifecycle.enabled
     instant = now or datetime.now(UTC)
     memory_ids = [item.memory.memory_id for item in candidates]
+    labels = provenance_labels(database, [item.memory for item in candidates])
     payload = {
         "queries": queries,
         "candidates": [
@@ -179,7 +180,7 @@ async def judge_relevance(
                 "subject_key": item.memory.subject_key,
                 "value": item.memory.value,
                 "trust_tier": trust_tier(item.memory),
-                "provenance": provenance_label(database, item.memory),
+                "provenance": labels[item.memory.memory_id],
                 # §6.2: age and class ride the judge payload as structured
                 # fields only while the lifecycle is enabled.
                 **(
@@ -222,18 +223,15 @@ def trust_tier(memory: memories.Memory) -> str:
     return "assistant_claim"
 
 
-def provenance_label(database: Database | None, memory: memories.Memory) -> str:
-    if database is not None and memory.source_type == "tool_observation":
-        artifact = artifact_store.get_for_memory(database, memory.memory_id)
-        if artifact is not None and artifact.artifact_type == "calendar_event":
-            return "[tool:gcal]"
+def _provenance_label(memory, artifact=None, source=None) -> str:
+    if (
+        memory.source_type == "tool_observation"
+        and artifact is not None
+        and artifact.artifact_type == "calendar_event"
+    ):
+        return "[tool:gcal]"
     if not memory.source_type.startswith("external_"):
         return "[human]" if memory.source_type == "user_statement" else f"[{memory.source_type}]"
-    source = (
-        ingest_store.source_for_item(database, memory.ingest_item_id)
-        if database is not None and memory.ingest_item_id is not None
-        else None
-    )
     name = source.name if source is not None else "unknown"
     if memory.source_type == "external_calendar":
         return "[calendar]" if name == "calendar" else f"[calendar:{name}]"
@@ -242,22 +240,59 @@ def provenance_label(database: Database | None, memory: memories.Memory) -> str:
     return f"[document:{name}]"
 
 
-def context_content(database: Database, memory: memories.Memory) -> str:
-    prefix = f"{provenance_label(database, memory)} " if memory.ingest_item_id else ""
-    if memory.source_type == "tool_observation":
-        prefix = f"{provenance_label(database, memory)} "
-    artifact = artifact_store.get_for_memory(database, memory.memory_id)
-    subject = "calendar.event" if artifact is not None else memory.subject_key
-    content = f"{prefix}{subject}: {memory.value}"
-    if artifact is not None:
-        reference = json.dumps(
-            artifact_store.reference_metadata(artifact),
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
+def _provenance_maps(database: Database, values: list[memories.Memory]):
+    artifacts = artifact_store.get_for_memories(database, [memory.memory_id for memory in values])
+    sources = ingest_store.sources_for_items(
+        database,
+        [memory.ingest_item_id for memory in values if memory.ingest_item_id is not None],
+    )
+    return artifacts, sources
+
+
+def provenance_labels(database: Database | None, values: list[memories.Memory]) -> dict[str, str]:
+    if database is None:
+        artifacts, sources = {}, {}
+    else:
+        artifacts, sources = _provenance_maps(database, values)
+    return {
+        memory.memory_id: _provenance_label(
+            memory,
+            artifacts.get(memory.memory_id),
+            sources.get(memory.ingest_item_id),
         )
-        content += "\n[ARTIFACT REFERENCE trust=tool_observation data_only=true] " + reference
-    return content
+        for memory in values
+    }
+
+
+def provenance_label(database: Database | None, memory: memories.Memory) -> str:
+    return provenance_labels(database, [memory])[memory.memory_id]
+
+
+def context_contents(database: Database, values: list[memories.Memory]) -> dict[str, str]:
+    artifacts, sources = _provenance_maps(database, values)
+    rendered: dict[str, str] = {}
+    for memory in values:
+        artifact = artifacts.get(memory.memory_id)
+        label = _provenance_label(memory, artifact, sources.get(memory.ingest_item_id))
+        prefix = f"{label} " if memory.ingest_item_id else ""
+        if memory.source_type == "tool_observation":
+            prefix = f"{label} "
+        subject = "calendar.event" if artifact is not None else memory.subject_key
+        content = f"{prefix}{subject}: {memory.value}"
+        if artifact is not None:
+            reference = json.dumps(
+                artifact_store.reference_metadata(artifact),
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            )
+            content += "\n[ARTIFACT REFERENCE trust=tool_observation data_only=true] " + reference
+        rendered[memory.memory_id] = content
+    return rendered
+
+
+def context_content(database: Database, memory: memories.Memory) -> str:
+    return context_contents(database, [memory])[memory.memory_id]
 
 
 def _is_expired(value: str | None) -> bool:
@@ -286,6 +321,11 @@ def fuse_rankings(rankings: list[list[memories.Memory]], *, rrf_k: int) -> list[
             scores[memory.memory_id] = scores.get(memory.memory_id, 0.0) + 1 / (rrf_k + rank)
 
     fused = [ScoredMemory(by_id[memory_id], score) for memory_id, score in scores.items()]
+    return _sort_rankings(fused)
+
+
+def _sort_rankings(fused: list[ScoredMemory]) -> list[ScoredMemory]:
+    """Apply the canonical deterministic fused-ranking order in place."""
     # Stable sorts apply the specified lexicographic ordering while leaving a
     # deterministic ID fallback for otherwise identical records.
     fused.sort(key=lambda item: item.memory.memory_id)
@@ -332,7 +372,7 @@ def select_injected(
             continue
         cost = estimate_tokens(memory.value)
         if used + cost > token_budget:
-            break
+            continue
         selected.append(item)
         subjects.add(memory.subject_key)
         used += cost
@@ -367,18 +407,23 @@ async def search(
 ) -> list[ScoredMemory]:
     """Run FTS and vector rankings for every query, then fuse and budget them."""
     rankings: list[list[memories.Memory]] = []
+    admitted_lexically: set[str] = set()
+    seen_by_vector: set[str] = set()
     admitted_by_distance: set[str] = set()
     for query in queries:
         if not query.strip():
             continue
         lexical_query = _fts_query(query)
-        rankings.append(
-            memories.lexical_rank(database, lexical_query, settings.retrieval_k_lexical)
+        lexical_matches = memories.lexical_rank(
+            database, lexical_query, settings.retrieval_k_lexical
         )
+        rankings.append(lexical_matches)
+        admitted_lexically.update(memory.memory_id for memory in lexical_matches)
         # The prefix is an embedding-model task marker; it never reaches FTS.
         embedding = await llm.embed(f"{query_prefix}{query}")
         vector_matches = memories.vector_matches(database, embedding, settings.retrieval_k_vector)
         rankings.append([match.memory for match in vector_matches])
+        seen_by_vector.update(match.memory.memory_id for match in vector_matches)
         admitted_by_distance.update(
             match.memory.memory_id
             for match in vector_matches
@@ -404,12 +449,20 @@ async def search(
             )
             for item in fused
         ]
-        fused.sort(key=lambda item: item.memory.memory_id)
-        fused.sort(key=lambda item: item.memory.created_at, reverse=True)
-        fused.sort(key=lambda item: _SOURCE_TRUST[item.memory.source_type], reverse=True)
-        fused.sort(key=lambda item: item.score, reverse=True)
+        fused = _sort_rankings(fused)
     if settings.max_vector_distance is not None:
-        fused = [item for item in fused if item.memory.memory_id in admitted_by_distance]
+        # The distance threshold applies only to the vector arm. A lexical
+        # match remains eligible even when it was outside vector top-k or its
+        # vector distance exceeded the configured threshold.
+        fused = [
+            item
+            for item in fused
+            if item.memory.memory_id in admitted_by_distance
+            or (
+                item.memory.memory_id in admitted_lexically
+                and item.memory.memory_id not in seen_by_vector
+            )
+        ]
     selected = select_injected(
         fused,
         partition=partition,

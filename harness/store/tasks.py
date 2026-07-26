@@ -16,7 +16,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from harness.ids import new_id, utc_now
-from harness.store import events, jobs
+from harness.serialization import canonical_json
+from harness.store import events, graph_checkpoints, jobs
 from harness.store.db import Database, transaction
 
 Json = dict[str, Any]
@@ -151,10 +152,6 @@ class ExternalCall:
     data_categories: list[str]
     opt_in_source: str
     created_at: str
-
-
-def canonical_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def content_hash(value: str | bytes) -> str:
@@ -566,6 +563,38 @@ def update_runtime(
     return _task(updated)
 
 
+def record_strike(
+    database: Database,
+    task_id: str,
+    *,
+    trace_id: str,
+    event_type: str,
+    payload: Json,
+) -> Task:
+    """Atomically increment both failure counters and record their cause."""
+    with transaction(database) as connection:
+        row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        spent = json.loads(row["spent"])
+        spent["failures"] = int(spent.get("failures", 0)) + 1
+        spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+        connection.execute(
+            "UPDATE tasks SET spent = ?, updated_at = ?, version = version + 1 WHERE task_id = ?",
+            (canonical_json(spent), utc_now(), task_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=row["session_id"],
+            task_id=task_id,
+            event_type=event_type,
+            payload=payload,
+        )
+        updated = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    return _task(updated)
+
+
 def record_event(
     database: Database,
     task_id: str,
@@ -885,6 +914,20 @@ def list_actions(database: Database, task_id: str) -> list[Action]:
             "SELECT * FROM actions WHERE task_id = ? ORDER BY created_at, rowid", (task_id,)
         ).fetchall()
     return [_action(row) for row in rows]
+
+
+def identical_observation_run(actions: list[Action]) -> int:
+    """Return the trailing run length of identical durable receipts."""
+    with_receipts = [action for action in actions if action.receipt is not None]
+    if not with_receipts:
+        return 0
+    latest = with_receipts[-1].receipt
+    repeat = 0
+    for action in reversed(with_receipts):
+        if action.receipt != latest:
+            break
+        repeat += 1
+    return repeat
 
 
 def list_external_calls(database: Database, task_id: str) -> list[ExternalCall]:
@@ -1304,15 +1347,10 @@ def deny_decision(
     reason: str,
     details: dict[str, Any] | None = None,
 ) -> Task:
-    task = get(database, task_id)
-    spent = dict(task.spent)
-    spent["failures"] = int(spent.get("failures", 0)) + 1
-    spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
-    return update_runtime(
+    return record_strike(
         database,
         task_id,
         trace_id=trace_id,
-        spent=spent,
         event_type="action_denied",
         payload={"reason": reason, "tool_id": tool_id} | (details or {}),
     )
@@ -1457,7 +1495,7 @@ def cancel(database: Database, task_id: str, *, trace_id: str) -> Task:
                 "UPDATE tasks SET pending_action_id = NULL WHERE task_id = ?", (task_id,)
             )
 
-    return transition(
+    cancelled = transition(
         database,
         task_id,
         "cancelled",
@@ -1465,6 +1503,11 @@ def cancel(database: Database, task_id: str, *, trace_id: str) -> Task:
         expected_version=current.version,
         after_update=cancel_pending,
     )
+    if current.status != "waiting_for_tool":
+        # No graph node can still be flushing writes at confirmation/question
+        # boundaries. A running tool's owning iteration performs this cleanup.
+        graph_checkpoints.delete_thread(database, task_id)
+    return cancelled
 
 
 def enqueue_step(
@@ -1476,10 +1519,12 @@ def enqueue_step(
 ) -> str | None:
     """Enqueue one P1 step unless one is already queued or running."""
     with transaction(database) as connection:
-        rows = connection.execute(
-            "SELECT payload FROM jobs WHERE kind = 'agent_step' AND status = 'queued'"
-        ).fetchall()
-        if any(json.loads(row["payload"]).get("task_id") == task_id for row in rows):
+        existing = connection.execute(
+            "SELECT 1 FROM jobs WHERE kind = 'agent_step' AND status = 'queued' "
+            "AND json_extract(payload, '$.task_id') = ? LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        if existing is not None:
             return None
         return jobs.enqueue_in_transaction(
             connection,
