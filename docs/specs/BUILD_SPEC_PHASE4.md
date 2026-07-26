@@ -545,21 +545,10 @@ done — it is a standing governance procedure.
 - Credential values anywhere outside the gateway's execution scope.
 - Any Section 7 item without its recorded trigger, attribution test, and
   spec amendment — including "temporary" experiments on the main branch.
-- Multi-agent orchestration; broad model fine-tuning (tuning on user
-  knowledge, or any adapter merged into the base weights); memory architecture
+- Multi-agent orchestration; model fine-tuning; memory architecture
   replacement (a framework swap is a Section 7-style evidence decision
-  against the golden corpus, not a Phase 4 item). Narrow exception ratified
-  2026-07-23 (DECISIONS.md): a **detachable LoRA output-shape adapter**,
-  trained with Unsloth and served as a runtime overlay per
-  `docs/design/DESIGN_LORA_ADAPTER_TUNING.md`, is permitted — tuned only for
-  schema fidelity, tone, and temporal discipline, never on user knowledge and
-  never merged into the base. It remains unbuilt until its own §5 acceptance
-  gate passes. Training data may be harvested from opt-in live sessions only
-  through the mandatory redaction-and-abstraction pipeline of
-  `docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md` §3 (amended 2026-07-23);
-  sensitive-tier turns are excluded whole and verbatim user content never
-  enters the weights.
-  Second narrow exception ratified 2026-07-26 (DECISIONS.md): **LangGraph as
+  against the golden corpus, not a Phase 4 item).
+  Narrow exception ratified 2026-07-26 (DECISIONS.md): **LangGraph as
   the orchestration runtime for the agent iteration only**, per
   `docs/design/DESIGN_LANGGRAPH_ORCHESTRATION.md`. It replaces the bodies of
   `run_iteration` and `_call_tool` and nothing else — memory architecture,
@@ -569,7 +558,7 @@ done — it is a standing governance procedure.
   trigger; the `training/shadow/` run of the same day measured graph structure
   changing 3 of 200 real decision points, and the exception is granted for
   control-flow explicitness, not decision quality. Multi-agent orchestration
-  stays stop-lined in full: one agent, one model call per iteration, and nodes
+  stays stop-lined in full: one agent, at most one active model call, and nodes
   are execution phases, never agents or roles. `LLMProvider` MUST remain the
   model interface — no `BaseChatModel` and no langchain provider package.
   `langgraph` and `langchain_core` are importable only under `harness/agent/`.
@@ -581,6 +570,18 @@ done — it is a standing governance procedure.
   `requests`, which does not route through `harness/tools/egress.py` and so
   inherits neither the host allowlist nor DNS pinning. The autonomous-egress
   and off-machine-telemetry bullet above is unchanged and governs it.
+  Narrow concurrency amendment ratified 2026-07-26 (DECISIONS.md): LangGraph
+  migration Phase 4 may schedule the agent iteration's three **existing**
+  context inputs concurrently: `retrieve_for_task`, `core.served`, and
+  `tasks.recent_observations`. This changes orchestration timing only. It does
+  not change retrieval, ranking, admission, trust, token budgeting, context
+  order, or any Section 7 item; adds no source or dependency; and is not a §7
+  activation. The semantic-memory branch is the only model-bearing branch and
+  there MUST be at most one active embed, judge, or generation call. Core and
+  recent-observation siblings are read-only SQLite work. All siblings MUST
+  settle before the fixed-order context merge and before `select_step` spends
+  the step budget. Phase 4 does not authorize the illustrative GitHub or Docs
+  sources in the rationale document.
 
 If any of these seems necessary to pass a test, the test is being
 misread — re-read the milestone before writing code.

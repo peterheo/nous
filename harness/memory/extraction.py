@@ -288,11 +288,8 @@ def build_extraction_messages(
 ) -> list[Message]:
     """Assemble the exact messages the extractor sends to ``chat_structured``.
 
-    Exposed as a pure function so the LoRA harvest tool can capture
-    byte-identical extraction inputs (see
-    ``docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`` §3). This is the sole
-    source of the extraction message shape; ``extract_user_interaction`` is its
-    only runtime caller.
+    This is the sole source of the extraction message shape used by runtime
+    extraction and the lifecycle/partition contract tests.
     """
     context = (
         "\n\n[NON-AUTHORITATIVE CONTEXT — DO NOT SOURCE MEMORIES HERE]\n"

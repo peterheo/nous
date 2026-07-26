@@ -1,0 +1,1202 @@
+"""Explicit LangGraph orchestration for one durable agent iteration."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any, TypedDict
+from urllib.parse import urlsplit
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.errors import GraphBubbleUp
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from harness.agent import plan
+from harness.agent.checkpoint import NousSQLiteSaver
+from harness.agent.context import assemble_agent_context
+from harness.agent.loop import (
+    _active_step_hint,
+    _budget_failure,
+    _criteria,
+    _deny_decision_or_revise,
+    _execute_action,
+    _fingerprint_count,
+    _prepare_write,
+    _write_preconditions,
+    build_decision_instruction,
+)
+from harness.agent.memory import retrieve_for_task
+from harness.agent.schema import (
+    DECISION_SCHEMA,
+    DECISION_SCHEMA_NAME,
+    SchemaValueError,
+    validate_decision_document,
+)
+from harness.config import ContextSettings, IngestSettings, MemorySettings
+from harness.context.assemble import ContextItem
+from harness.llm.client import LLMProvider, Message, StructuredOutputError, TruncatedOutputError
+from harness.store import core, events, jobs, sessions, tasks
+from harness.store.db import Database
+from harness.temporal import relative_calendar_year_error
+from harness.tools.gateway import ToolGateway
+from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
+
+
+@dataclass(slots=True)
+class IterationDeps:
+    """Runtime-only handles; these never enter graph state."""
+
+    database: Database
+    llm: LLMProvider
+    registry: ToolRegistry
+    gateway: ToolGateway
+    context_settings: ContextSettings
+    memory_settings: MemorySettings | None
+    embedding_query_prefix: str
+    ingest_settings: IngestSettings | None
+    failure: BaseException | None = None
+
+
+class IterationState(TypedDict, total=False):
+    task_id: str
+    trace_id: str
+    task: tasks.Task
+    task_version: int
+    steps: list[tasks.PlanStep]
+    observed: list[tasks.Action]
+    active_step: tasks.PlanStep | None
+    action: tasks.Action | None
+    reconciliation: dict[str, Any] | None
+    prior_tasks: list[dict[str, object]]
+    retrieved_memories: list[ContextItem]
+    core_memory: str | None
+    recent_context: list[dict[str, object]]
+    all_steps_complete: bool
+    active_step_ready: bool
+    criteria: tuple[list[dict[str, Any]], list[int]] | None
+    messages: list[Message]
+    decision: dict[str, Any] | None
+    invalid_reason: str
+    arguments: dict[str, Any]
+    arg_hash: str
+    repeats: int
+    intent_hash: str | None
+    prior_state: dict[str, Any] | None
+    requires_confirmation: bool
+    external_disclosure: dict[str, object] | None
+    idempotency_key: str
+    denial: dict[str, Any] | None
+    fail_reason: str | None
+    route: str
+    error_node: str | None
+    error_type: str | None
+
+
+def _deps(config: RunnableConfig) -> IterationDeps:
+    return config["configurable"]["deps"]
+
+
+def _node(name: str):
+    """Turn uncaught node failures into an explicit edge without swallowing them."""
+
+    def decorate(function):
+        async def run(state: IterationState, config: RunnableConfig) -> dict[str, Any]:
+            deps = _deps(config)
+            try:
+                if "task" in state:
+                    assert state["task_version"] == state["task"].version
+                return await function(state, deps)
+            except GraphBubbleUp:
+                # Interrupts and other graph-control exceptions must reach the
+                # runtime; converting one into an error edge destroys resume.
+                raise
+            except Exception as exc:
+                deps.failure = exc
+                return {
+                    "route": "__error__",
+                    "error_node": name,
+                    "error_type": type(exc).__name__,
+                }
+
+        return run
+
+    return decorate
+
+
+async def _route(state: IterationState) -> str:
+    """The graph's only router; routing is always a pure state lookup."""
+    return state["route"]
+
+
+@_node("load_task")
+async def load_task(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = tasks.get(deps.database, state["task_id"])
+    terminal = task.status in tasks.TERMINAL_STATUSES or task.status in {
+        "waiting_for_user",
+        "paused",
+    }
+    return {
+        "task": task,
+        "task_version": task.version,
+        "route": "end" if terminal else "ok",
+    }
+
+
+@_node("budget_guard")
+async def budget_guard(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    if _budget_failure(deps.database, state["task"], trace_id=state["trace_id"]):
+        return {"route": "end"}
+    return {"route": "pending_action" if state["task"].pending_action_id is not None else "ok"}
+
+
+@_node("load_pending_action")
+async def load_pending_action(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    action = tasks.get_action(deps.database, task.pending_action_id or "")
+    spec = deps.registry.get(action.tool_id)
+    if (
+        task.status == "waiting_for_external_condition"
+        and spec is not None
+        and spec.receipt_class == "verifiable"
+        and spec.side_effect_level == "external"
+    ):
+        route = "verify_external"
+    else:
+        route = "end"
+    return {"action": action, "route": route}
+
+
+@_node("verify_external_action")
+async def verify_external_action(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    try:
+        reconciliation = await deps.gateway.verify_action(
+            state["action"],
+            trace_id=state["trace_id"],
+            session_id=state["task"].session_id,
+        )
+    except Exception:
+        return {"route": "verify_unavailable"}
+    return {
+        "reconciliation": reconciliation,
+        "route": "pending" if reconciliation["verdict"] == "pending" else "resolved",
+    }
+
+
+@_node("record_external_verdict")
+async def record_external_verdict(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    reconciliation = state["reconciliation"]
+    assert reconciliation is not None
+    action = state["action"]
+    assert action is not None
+    spec = deps.registry.get(action.tool_id)
+    assert spec is not None
+    ok = reconciliation["verdict"] == "completed"
+    tasks.complete_action(
+        deps.database,
+        action.action_id,
+        receipt={
+            "error": None if ok else "effect_not_observed",
+            "ok": ok,
+            "output": {"reconciliation": reconciliation["evidence"]},
+            "tool_id": action.tool_id,
+            "truncated": False,
+        },
+        ok=ok,
+        trace_id=state["trace_id"],
+        side_effect=ok,
+        distill_action=(spec.memory_distillation is not None),
+    )
+    return {"route": "ok"}
+
+
+@_node("load_context")
+async def load_context(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    prior_tasks = tasks.prior_session_context(deps.database, state["task_id"])
+    if task.status in {"queued", "planning"}:
+        route = "plan"
+    elif task.status == "running":
+        route = "running"
+    else:
+        route = "end"
+    return {
+        "prior_tasks": prior_tasks,
+        "route": route,
+    }
+
+
+def _served_core_content(deps: IterationDeps, task: tasks.Task) -> str | None:
+    partition = sessions.partition_of(deps.database, task.session_id)
+    value = core.served(deps.database, partition=partition)
+    return value.content if value is not None else None
+
+
+async def _semantic_context(
+    state: IterationState,
+    deps: IterationDeps,
+) -> list[ContextItem]:
+    if deps.memory_settings is None:
+        return []
+    return await retrieve_for_task(
+        deps.database,
+        deps.llm,
+        state["task"],
+        memory_settings=deps.memory_settings,
+        context_settings=deps.context_settings,
+        query_prefix=deps.embedding_query_prefix,
+        trace_id=state["trace_id"],
+        prior_tasks=state["prior_tasks"],
+    )
+
+
+@_node("retrieve_context_parallel")
+async def retrieve_context_parallel(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    """Load independent context concurrently with one model-bearing branch.
+
+    Semantic retrieval owns the only possible embed/judge calls. Core memory
+    and recent observations are read-only SQLite work dispatched to worker
+    threads, so this node never creates concurrent model calls. Results are
+    awaited and assigned in the fixed context-assembly order, independent of
+    completion order.
+    """
+    route = state["route"]
+    if route == "plan":
+        return {
+            "retrieved_memories": await _semantic_context(state, deps),
+            "core_memory": None,
+            "recent_context": [],
+            "route": route,
+        }
+
+    results = await asyncio.gather(
+        _semantic_context(state, deps),
+        asyncio.to_thread(_served_core_content, deps, state["task"]),
+        asyncio.to_thread(tasks.recent_observations, deps.database, state["task_id"]),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    retrieved_memories, core_memory, recent_context = results
+    return {
+        "retrieved_memories": retrieved_memories,
+        "core_memory": core_memory,
+        "recent_context": recent_context,
+        "route": route,
+    }
+
+
+@_node("plan_task")
+async def plan_task(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    update: dict[str, Any] = {}
+    if task.status == "queued":
+        task = tasks.transition(
+            deps.database, state["task_id"], "planning", trace_id=state["trace_id"]
+        )
+        update = {"task": task, "task_version": task.version}
+    if task.status == "planning":
+        try:
+            await plan.produce(
+                deps.database,
+                deps.llm,
+                deps.registry,
+                task_id=state["task_id"],
+                context_settings=deps.context_settings,
+                trace_id=state["trace_id"],
+                retrieved_memories=state["retrieved_memories"],
+                prior_tasks=state["prior_tasks"],
+            )
+        except plan.PlanRejected:
+            pass
+    return update | {"route": "ok"}
+
+
+@_node("load_observations")
+async def load_observations(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    current_step_ids = {step.step_id for step in tasks.get_steps(deps.database, task.plan_id or "")}
+    observed = [
+        action
+        for action in tasks.list_actions(deps.database, state["task_id"])
+        if action.step_id in current_step_ids and action.receipt is not None
+    ]
+    update: dict[str, Any] = {"observed": observed}
+    if len(observed) >= 3 and observed[-1].receipt == observed[-2].receipt == observed[-3].receipt:
+        if int(task.spent.get("revisions", 0)) < int(task.budgets["max_plan_revisions"]):
+            return update | {"route": "revise"}
+        return update | {"route": "fail", "fail_reason": "repeated observation loop"}
+    return update | {"route": "ok"}
+
+
+@_node("select_step")
+async def select_step(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    step = tasks.active_step(deps.database, state["task_id"])
+    steps = tasks.get_steps(deps.database, task.plan_id or "")
+    spent = dict(task.spent)
+    spent["steps"] = int(spent.get("steps", 0)) + 1
+    task = tasks.update_runtime(
+        deps.database, state["task_id"], trace_id=state["trace_id"], spent=spent
+    )
+    return {
+        "active_step": step,
+        "steps": steps,
+        "task": task,
+        "task_version": task.version,
+        "route": "ok",
+    }
+
+
+@_node("prepare_decision")
+async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    step = state["active_step"]
+    steps = state["steps"]
+    observed = state["observed"]
+    all_steps_complete = bool(steps) and all(
+        value.status in {"completed", "skipped"} for value in steps
+    )
+    criteria = None
+    has_observation = step is not None and any(
+        action.step_id == step.step_id for action in observed
+    )
+    if step is not None and has_observation:
+        criteria = _criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
+    active_step_ready = step is not None and has_observation and not criteria[0]
+    instruction = build_decision_instruction(
+        all_steps_complete=all_steps_complete,
+        active_step_ready=active_step_ready,
+    )
+    messages = assemble_agent_context(
+        settings=deps.context_settings,
+        task=task,
+        steps=steps,
+        tool_schemas=deps.registry.schemas(step.tools if step else []),
+        capability_catalog=deps.registry.capability_catalog(
+            allowed_tools=set(plan.allowed_tool_ids(deps.registry, task.goal))
+        ),
+        core_memory=state["core_memory"],
+        retrieved_memories=state["retrieved_memories"],
+        prior_tasks=state["prior_tasks"],
+        observations=state["recent_context"],
+        instruction=instruction,
+    )
+    return {
+        "all_steps_complete": all_steps_complete,
+        "active_step_ready": active_step_ready,
+        "criteria": criteria,
+        "messages": messages,
+        "route": "ok",
+    }
+
+
+@_node("decide")
+async def decide(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    invalid_reason = "structured output did not match the decision schema"
+    decision_tokens = int(state["task"].budgets["max_output_tokens_decision"])
+    if state["all_steps_complete"]:
+        decision_tokens = int(
+            state["task"].budgets.get("max_output_tokens_finish", decision_tokens)
+        )
+    for attempt in range(2):
+        call_messages = state["messages"]
+        if attempt:
+            call_messages = [
+                *state["messages"],
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your previous decision was rejected: {invalid_reason}. "
+                        "Return one corrected object matching the same decision schema."
+                    ),
+                },
+            ]
+        try:
+            raw = await deps.llm.chat_structured(
+                call_messages,
+                schema_name=DECISION_SCHEMA_NAME,
+                schema=DECISION_SCHEMA,
+                max_output_tokens=decision_tokens,
+            )
+            candidate = validate_decision_document(raw)
+            if state["all_steps_complete"] and candidate["decision"] == "complete_step":
+                raise SchemaValueError("all_steps_complete_requires_finish")
+            if state["all_steps_complete"] and candidate["decision"] not in {
+                "finish",
+                "revise_plan",
+            }:
+                raise SchemaValueError("all_steps_complete_requires_finish_or_revise")
+            if state["active_step_ready"] and candidate["decision"] == "finish":
+                raise SchemaValueError("active_step_satisfied_requires_complete_step")
+            return {
+                "decision": candidate,
+                "invalid_reason": invalid_reason,
+                "route": "decided",
+            }
+        except TruncatedOutputError:
+            invalid_reason = (
+                "your output was truncated by the output token limit before the JSON was "
+                "complete. Return the same decision with a shorter result: summarize rather "
+                "than listing every detail"
+            )
+        except StructuredOutputError:
+            invalid_reason = "structured output was not valid JSON for the decision schema"
+        except SchemaValueError as error:
+            invalid_reason = str(error)
+    return {"decision": None, "invalid_reason": invalid_reason, "route": "invalid"}
+
+
+@_node("record_decision_failure")
+async def record_decision_failure(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    current = tasks.get(deps.database, state["task_id"])
+    spent = dict(current.spent)
+    spent["failures"] = int(spent.get("failures", 0)) + 1
+    spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+    tasks.update_runtime(
+        deps.database,
+        state["task_id"],
+        trace_id=state["trace_id"],
+        spent=spent,
+        event_type="invalid_decision_output",
+        payload={"reason": state["invalid_reason"], "schema": DECISION_SCHEMA_NAME},
+    )
+    return {"route": "ok"}
+
+
+@_node("dispatch_decision")
+async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    del deps
+    decision = state["decision"]
+    assert decision is not None
+    kind = decision["decision"]
+    step = state["active_step"]
+    directed_elsewhere = step is None or (
+        decision.get("step_id") and decision["step_id"] != step.step_id
+    )
+    if kind == "call_tool":
+        route = "deny_step_not_active" if directed_elsewhere else "call_tool"
+    elif kind == "complete_step":
+        route = "refuse_complete_step" if directed_elsewhere else "complete_step"
+    elif kind == "revise_plan":
+        route = "revise_plan"
+    elif kind == "ask_user":
+        route = "ask_user"
+    elif kind == "finish":
+        incomplete = [
+            value for value in state["steps"] if value.status not in {"completed", "skipped"}
+        ]
+        route = "refuse_finish" if not state["steps"] or incomplete else "finish"
+    else:
+        route = "fail"
+    update: dict[str, Any] = {"route": route}
+    if route == "fail":
+        update["fail_reason"] = decision["message"]
+    return update
+
+
+@_node("deny_step_not_active")
+async def deny_step_not_active(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    assert state["decision"] is not None
+    tasks.deny_decision(
+        deps.database,
+        state["task_id"],
+        trace_id=state["trace_id"],
+        tool_id=state["decision"]["tool_id"],
+        reason="step_not_active",
+        details=_active_step_hint(state["active_step"]),
+    )
+    return {"route": "ok"}
+
+
+@_node("tool_admission")
+async def tool_admission(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    step = state["active_step"]
+    decision = state["decision"]
+    assert step is not None and decision is not None
+    tool_id = decision["tool_id"]
+    if tool_id not in step.tools:
+        return {
+            "denial": {"tool_id": tool_id, "reason": "tool_not_allowed", "revisable": True},
+            "route": "deny",
+        }
+    try:
+        spec, arguments = deps.gateway.prepare(
+            tool_id, decision["arguments"], allowed_tools=set(step.tools)
+        )
+    except ArgumentsInvalidError as error:
+        return {
+            "denial": {"tool_id": tool_id, "reason": str(error), "revisable": True},
+            "route": "deny",
+        }
+    if spec.mcp_tool_name in {"create_event", "list_events", "update_event"}:
+        temporal_error = relative_calendar_year_error(
+            arguments,
+            goals=[
+                *(str(value.get("goal", "")) for value in state["prior_tasks"][-2:]),
+                task.goal,
+            ],
+        )
+        if temporal_error is not None:
+            return {
+                "denial": {"tool_id": tool_id, "reason": temporal_error, "revisable": False},
+                "route": "deny",
+            }
+    if spec.side_effect_level != "none" and not _write_preconditions(deps.database, task, step):
+        return {
+            "denial": {
+                "tool_id": tool_id,
+                "reason": "gating_criterion_unmet",
+                "revisable": False,
+            },
+            "route": "deny",
+        }
+    arg_hash = tasks.arguments_hash(arguments)
+    repeats = _fingerprint_count(
+        deps.database,
+        task.task_id,
+        tool_id,
+        arg_hash,
+        ignored_arguments=spec.generated_id_params,
+    )
+    if spec.receipt_class == "fire_and_forget" and repeats:
+        return {
+            "denial": {
+                "tool_id": tool_id,
+                "reason": "fire_and_forget_retry_forbidden",
+                "revisable": False,
+            },
+            "route": "deny",
+        }
+    return {
+        "arguments": arguments,
+        "arg_hash": arg_hash,
+        "repeats": repeats,
+        "route": "ok",
+    }
+
+
+@_node("repeat_guard")
+async def repeat_guard(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    decision = state["decision"]
+    assert decision is not None
+    spec = deps.registry.get(decision["tool_id"])
+    assert spec is not None
+    repeats = state["repeats"]
+    if repeats >= 2:
+        tasks.record_event(
+            deps.database,
+            state["task_id"],
+            trace_id=state["trace_id"],
+            event_type="loop_detected",
+            payload={
+                "arguments_hash": state["arg_hash"],
+                "repeat": repeats + 1,
+                "tool_id": spec.tool_id,
+            },
+        )
+    if repeats >= 3:
+        current = tasks.get(deps.database, state["task_id"])
+        if int(current.spent.get("revisions", 0)) < int(current.budgets["max_plan_revisions"]):
+            return {"route": "revise"}
+        return {"route": "fail", "fail_reason": "repeated action loop"}
+    return {"route": "ok"}
+
+
+@_node("prepare_dispatch")
+async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    step = state["active_step"]
+    decision = state["decision"]
+    assert decision is not None
+    spec = deps.registry.get(decision["tool_id"])
+    assert step is not None and spec is not None
+    tool_id = spec.tool_id
+    arguments = state["arguments"]
+    intent_hash = None
+    prior_state = None
+    requires_confirmation = False
+    if tool_id == "write_file":
+        try:
+            intent_hash, prior_state, requires_confirmation = _prepare_write(
+                deps.database, deps.gateway, task, arguments
+            )
+        except (ArgumentsInvalidError, OSError) as error:
+            return {
+                "denial": {
+                    "tool_id": tool_id,
+                    "reason": str(error) or "write_policy_denied",
+                    "revisable": False,
+                },
+                "route": "deny",
+            }
+    if spec.confirmation_policy == "always":
+        requires_confirmation = True
+    external_disclosure = None
+    if spec.side_effect_level == "external":
+        host = spec.hosts[0]
+        if tool_id == "web_fetch":
+            host = urlsplit(arguments["url"]).hostname or ""
+        if host not in spec.hosts:
+            return {
+                "denial": {
+                    "tool_id": tool_id,
+                    "reason": "host_not_allowed",
+                    "revisable": True,
+                },
+                "route": "deny",
+            }
+        external_disclosure = spec.disclosure(
+            host=host,
+            opt_in_source=("confirmation" if requires_confirmation else "config:egress.enabled"),
+        )
+    current_plan = tasks.get_plan(deps.database, task.plan_id or "")
+    if current_plan is None:
+        raise ValueError("task has no committed plan")
+    attempt = tasks.action_attempt(deps.database, task.task_id, step.step_id)
+    key = f"{task.task_id}:{current_plan.version}:{step.seq}:{attempt}"
+    try:
+        arguments = deps.registry.bind_idempotency_arguments(tool_id, arguments, key)
+    except ArgumentsInvalidError as error:
+        return {
+            "denial": {"tool_id": tool_id, "reason": str(error), "revisable": False},
+            "route": "deny",
+        }
+    return {
+        "arguments": arguments,
+        "intent_hash": intent_hash,
+        "prior_state": prior_state,
+        "requires_confirmation": requires_confirmation,
+        "external_disclosure": external_disclosure,
+        "idempotency_key": key,
+        "route": "ok",
+    }
+
+
+@_node("dispatch_action")
+async def dispatch_action(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    step = state["active_step"]
+    decision = state["decision"]
+    assert decision is not None
+    spec = deps.registry.get(decision["tool_id"])
+    assert step is not None and spec is not None
+    try:
+        action = tasks.dispatch_action(
+            deps.database,
+            task_id=task.task_id,
+            step_id=step.step_id,
+            tool_id=spec.tool_id,
+            arguments=state["arguments"],
+            idempotency_key=state["idempotency_key"],
+            trace_id=state["trace_id"],
+            intent_hash=state["intent_hash"],
+            prior_state=state["prior_state"],
+            requires_confirmation=state["requires_confirmation"],
+            prior_state_loader=(
+                (lambda: _prepare_write(deps.database, deps.gateway, task, state["arguments"])[1:])
+                if spec.tool_id == "write_file"
+                else None
+            ),
+            external_disclosure=state["external_disclosure"],
+        )
+    except (ArgumentsInvalidError, OSError) as error:
+        return {
+            "denial": {
+                "tool_id": spec.tool_id,
+                "reason": str(error) or "write_policy_denied",
+                "revisable": False,
+            },
+            "route": "deny",
+        }
+    if action.status != "pending":
+        route = "replay"
+    elif action.requires_confirmation:
+        resumed = interrupt(
+            {
+                "action_id": action.action_id,
+                "tool_id": action.tool_id,
+                "disclosure": state["external_disclosure"],
+            }
+        )
+        if not isinstance(resumed, dict) or resumed.get("action_id") != action.action_id:
+            raise ValueError("graph resume does not match the interrupted action")
+        action = tasks.get_action(deps.database, action.action_id)
+        current = tasks.get(deps.database, task.task_id)
+        if (
+            action.status != "pending"
+            or action.confirmed_at is None
+            or current.status != "running"
+            or current.pending_action_id != action.action_id
+        ):
+            raise ValueError("interrupted action was not durably confirmed")
+        route = "ok"
+    else:
+        route = "ok"
+    return {"action": action, "route": route}
+
+
+@_node("execute_dispatched_action")
+async def execute_dispatched_action(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    action = state["action"]
+    step = state["active_step"]
+    assert action is not None and step is not None
+    spec = deps.registry.get(action.tool_id)
+    assert spec is not None
+    await _execute_action(
+        deps.database,
+        deps.gateway,
+        action,
+        trace_id=state["trace_id"],
+        llm=deps.llm,
+        ingest_settings=deps.ingest_settings,
+    )
+    current = tasks.get(deps.database, state["task_id"])
+    if (
+        spec.side_effect_level == "none"
+        and int(current.spent.get("steps", 0)) % int(current.budgets["checkpoint_every_read_steps"])
+        == 0
+    ):
+        tasks.write_checkpoint(
+            deps.database,
+            state["task_id"],
+            reason="read_interval",
+            trace_id=state["trace_id"],
+            step_id=step.step_id,
+        )
+    return {"route": "ok"}
+
+
+@_node("deny_tool_decision")
+async def deny_tool_decision(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    denial = state["denial"]
+    assert denial is not None
+    if denial["revisable"]:
+        await _deny_decision_or_revise(
+            deps.database,
+            deps.llm,
+            deps.registry,
+            state["task"],
+            trace_id=state["trace_id"],
+            tool_id=denial["tool_id"],
+            reason=denial["reason"],
+            context_settings=deps.context_settings,
+            retrieved_memories=state["retrieved_memories"],
+            prior_tasks=state["prior_tasks"],
+        )
+    else:
+        tasks.deny_decision(
+            deps.database,
+            state["task_id"],
+            trace_id=state["trace_id"],
+            tool_id=denial["tool_id"],
+            reason=denial["reason"],
+        )
+    return {"route": "ok"}
+
+
+@_node("refuse_complete_step")
+async def refuse_complete_step(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    current = tasks.get(deps.database, state["task_id"])
+    spent = dict(current.spent)
+    spent["failures"] = int(spent.get("failures", 0)) + 1
+    spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+    reason = "all_steps_complete_use_finish" if state["all_steps_complete"] else "step_not_active"
+    tasks.update_runtime(
+        deps.database,
+        state["task_id"],
+        trace_id=state["trace_id"],
+        spent=spent,
+        event_type="decision_refused",
+        payload={"reason": reason} | _active_step_hint(state["active_step"]),
+    )
+    return {"route": "ok"}
+
+
+@_node("evaluate_completion")
+async def evaluate_completion(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    step = state["active_step"]
+    assert step is not None
+    criteria = state.get("criteria")
+    if criteria is None:
+        criteria = _criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
+    return {"criteria": criteria, "route": "failures" if criteria[0] else "ok"}
+
+
+@_node("refuse_completion")
+async def refuse_completion(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    step = state["active_step"]
+    criteria = state["criteria"]
+    assert step is not None and criteria is not None
+    payload = {
+        "reason": "completion_criteria_failed",
+        "failures": criteria[0],
+        "step_id": step.step_id,
+    }
+    previous = events.latest_for_task(deps.database, state["task_id"], "decision_refused")
+    tasks.record_event(
+        deps.database,
+        state["task_id"],
+        trace_id=state["trace_id"],
+        event_type="decision_refused",
+        payload=payload,
+    )
+    if previous is None or previous.payload != payload:
+        return {"route": "ok"}
+    tasks.record_event(
+        deps.database,
+        state["task_id"],
+        trace_id=state["trace_id"],
+        event_type="loop_detected",
+        payload={"reason": "repeated_completion_refusal", "step_id": step.step_id},
+    )
+    current = tasks.get(deps.database, state["task_id"])
+    if int(current.spent.get("revisions", 0)) < int(current.budgets["max_plan_revisions"]):
+        return {"route": "revise"}
+    return {"route": "fail", "fail_reason": "repeated completion refusal"}
+
+
+@_node("commit_step_completion")
+async def commit_step_completion(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    step = state["active_step"]
+    criteria = state["criteria"]
+    assert step is not None and criteria is not None
+    tasks.complete_step(
+        deps.database,
+        state["task_id"],
+        step.step_id,
+        trace_id=state["trace_id"],
+        claimed_criteria=criteria[1],
+    )
+    # Phase 12 reflection would attach after this durable boundary.
+    return {"route": "ok"}
+
+
+@_node("revise_plan_gate")
+async def revise_plan_gate(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    current = tasks.get(deps.database, state["task_id"])
+    if int(current.spent.get("revisions", 0)) < int(current.budgets["max_plan_revisions"]):
+        return {"route": "ok"}
+    tasks.write_checkpoint(
+        deps.database, state["task_id"], reason="read_interval", trace_id=state["trace_id"]
+    )
+    tasks.record_event(
+        deps.database,
+        state["task_id"],
+        trace_id=state["trace_id"],
+        event_type="budget_exhausted",
+        payload={"budget": "max_plan_revisions"},
+    )
+    return {"route": "exhausted", "fail_reason": "plan revision budget exhausted"}
+
+
+@_node("ask_user")
+async def ask_user(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    assert state["decision"] is not None
+    tasks.transition(
+        deps.database,
+        state["task_id"],
+        "waiting_for_user",
+        trace_id=state["trace_id"],
+        result=state["decision"]["message"],
+        checkpoint_reason="waiting_for_user",
+    )
+    return {"route": "ok"}
+
+
+@_node("refuse_finish")
+async def refuse_finish(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    incomplete = [value for value in state["steps"] if value.status not in {"completed", "skipped"}]
+    payload: dict[str, Any] = {
+        "reason": "unfinished_steps",
+        "unfinished": [
+            {
+                "step_id": value.step_id,
+                "seq": value.seq,
+                "description": value.description[:120],
+            }
+            for value in incomplete[:5]
+        ],
+    }
+    if incomplete:
+        first = incomplete[0]
+        criteria = first.completion_criteria
+        if first.status == "active" and any(
+            criterion["verification"] == "asserted" for criterion in criteria
+        ):
+            payload["blocked_by"] = "asserted_criteria_require_complete_step"
+        elif first.status == "active":
+            failures, _claims = _criteria(
+                deps.database, state["task_id"], first, deps.gateway.workspace
+            )
+            if failures:
+                payload["blocked_by"] = "completion_criteria_failed"
+                payload["failures"] = failures
+        payload["guidance"] = (
+            "finish is allowed only after every plan step is completed. Return "
+            f'complete_step with step_id "{first.step_id}" first; non-asserted '
+            "criteria are validated against durable observations and asserted "
+            "criteria are recorded as your claims. Finish only once no steps remain."
+        )
+    tasks.record_event(
+        deps.database,
+        state["task_id"],
+        trace_id=state["trace_id"],
+        event_type="decision_refused",
+        payload=payload,
+    )
+    return {"route": "ok"}
+
+
+@_node("complete_task")
+async def complete_task(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    assert state["decision"] is not None
+
+    def enqueue_answer_distillation(connection, event) -> None:
+        jobs.enqueue_in_transaction(
+            connection,
+            kind="distill_answer",
+            payload={
+                "task_id": state["task_id"],
+                "source_event_id": event.event_id,
+                "trace_id": state["trace_id"],
+                "session_id": event.session_id,
+            },
+        )
+
+    tasks.transition(
+        deps.database,
+        state["task_id"],
+        "completed",
+        trace_id=state["trace_id"],
+        result=state["decision"]["result"],
+        after_event=enqueue_answer_distillation,
+    )
+    # Phase 12 reflection would attach before/after this boundary once governed.
+    return {"route": "ok"}
+
+
+@_node("revise_plan")
+async def revise_plan(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    await plan.produce(
+        deps.database,
+        deps.llm,
+        deps.registry,
+        task_id=state["task_id"],
+        context_settings=deps.context_settings,
+        trace_id=state["trace_id"],
+        revision=True,
+        retrieved_memories=state["retrieved_memories"],
+        prior_tasks=state["prior_tasks"],
+    )
+    return {"route": "ok"}
+
+
+@_node("fail_task")
+async def fail_task(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    tasks.transition(
+        deps.database,
+        state["task_id"],
+        "failed",
+        trace_id=state["trace_id"],
+        result=tasks.partial_result(
+            deps.database, state["task_id"], state.get("fail_reason") or "agent failed"
+        ),
+    )
+    return {"route": "ok"}
+
+
+async def error(state: IterationState, config: RunnableConfig) -> dict[str, Any]:
+    """Explicit graph terminal; re-raising remains the caller's responsibility."""
+    del state, config
+    return {"route": "end"}
+
+
+async def graph_end(state: IterationState) -> dict[str, Any]:
+    """Compatibility terminal for async conditional routes on Python 3.14.
+
+    LangGraph 1.2.9 stalls until a node timeout when an async conditional edge
+    targets ``END`` directly on Python 3.14. A no-op node followed by a static
+    edge has identical state semantics and completes immediately.
+    """
+    del state
+    return {"route": "end"}
+
+
+def _wire(
+    graph: StateGraph,
+    source: str,
+    routes: dict[str, str],
+) -> None:
+    normalized = {
+        route: "graph_end" if destination == END else destination
+        for route, destination in routes.items()
+    }
+    graph.add_conditional_edges(source, _route, normalized | {"__error__": "error"})
+
+
+def _build_graph(checkpointer=None):
+    """Compile the graph with an optional persistence adapter."""
+    graph = StateGraph(IterationState)
+    nodes = {
+        "load_task": load_task,
+        "budget_guard": budget_guard,
+        "load_pending_action": load_pending_action,
+        "verify_external_action": verify_external_action,
+        "record_external_verdict": record_external_verdict,
+        "load_context": load_context,
+        "retrieve_context_parallel": retrieve_context_parallel,
+        "plan_task": plan_task,
+        "load_observations": load_observations,
+        "select_step": select_step,
+        "prepare_decision": prepare_decision,
+        "decide": decide,
+        "record_decision_failure": record_decision_failure,
+        "dispatch_decision": dispatch_decision,
+        "deny_step_not_active": deny_step_not_active,
+        "tool_admission": tool_admission,
+        "repeat_guard": repeat_guard,
+        "prepare_dispatch": prepare_dispatch,
+        "dispatch_action": dispatch_action,
+        "execute_dispatched_action": execute_dispatched_action,
+        "deny_tool_decision": deny_tool_decision,
+        "refuse_complete_step": refuse_complete_step,
+        "evaluate_completion": evaluate_completion,
+        "refuse_completion": refuse_completion,
+        "commit_step_completion": commit_step_completion,
+        "revise_plan_gate": revise_plan_gate,
+        "ask_user": ask_user,
+        "refuse_finish": refuse_finish,
+        "complete_task": complete_task,
+        "revise_plan": revise_plan,
+        "fail_task": fail_task,
+        "error": error,
+        "graph_end": graph_end,
+    }
+    for name, function in nodes.items():
+        graph.add_node(name, function)
+    graph.add_edge(START, "load_task")
+    _wire(graph, "load_task", {"end": END, "ok": "budget_guard"})
+    _wire(
+        graph,
+        "budget_guard",
+        {"end": END, "pending_action": "load_pending_action", "ok": "load_context"},
+    )
+    _wire(
+        graph,
+        "load_pending_action",
+        {
+            "verify_external": "verify_external_action",
+            "end": END,
+        },
+    )
+    _wire(
+        graph,
+        "verify_external_action",
+        {
+            "verify_unavailable": END,
+            "pending": END,
+            "resolved": "record_external_verdict",
+        },
+    )
+    _wire(graph, "record_external_verdict", {"ok": END})
+    _wire(
+        graph,
+        "load_context",
+        {
+            "plan": "retrieve_context_parallel",
+            "running": "retrieve_context_parallel",
+            "end": END,
+        },
+    )
+    _wire(
+        graph,
+        "retrieve_context_parallel",
+        {"plan": "plan_task", "running": "load_observations"},
+    )
+    _wire(graph, "plan_task", {"ok": END})
+    _wire(
+        graph,
+        "load_observations",
+        {"revise": "revise_plan", "fail": "fail_task", "ok": "select_step"},
+    )
+    _wire(graph, "select_step", {"ok": "prepare_decision"})
+    _wire(graph, "prepare_decision", {"ok": "decide"})
+    _wire(
+        graph,
+        "decide",
+        {"invalid": "record_decision_failure", "decided": "dispatch_decision"},
+    )
+    _wire(graph, "record_decision_failure", {"ok": END})
+    _wire(
+        graph,
+        "dispatch_decision",
+        {
+            "call_tool": "tool_admission",
+            "deny_step_not_active": "deny_step_not_active",
+            "complete_step": "evaluate_completion",
+            "refuse_complete_step": "refuse_complete_step",
+            "revise_plan": "revise_plan_gate",
+            "ask_user": "ask_user",
+            "finish": "complete_task",
+            "refuse_finish": "refuse_finish",
+            "fail": "fail_task",
+        },
+    )
+    _wire(graph, "deny_step_not_active", {"ok": END})
+    _wire(graph, "tool_admission", {"deny": "deny_tool_decision", "ok": "repeat_guard"})
+    _wire(
+        graph,
+        "repeat_guard",
+        {"revise": "revise_plan", "fail": "fail_task", "ok": "prepare_dispatch"},
+    )
+    _wire(
+        graph,
+        "prepare_dispatch",
+        {"deny": "deny_tool_decision", "ok": "dispatch_action"},
+    )
+    _wire(
+        graph,
+        "dispatch_action",
+        {
+            "deny": "deny_tool_decision",
+            "replay": END,
+            "ok": "execute_dispatched_action",
+        },
+    )
+    _wire(graph, "execute_dispatched_action", {"ok": END})
+    _wire(graph, "deny_tool_decision", {"ok": END})
+    _wire(graph, "refuse_complete_step", {"ok": END})
+    _wire(
+        graph,
+        "evaluate_completion",
+        {"failures": "refuse_completion", "ok": "commit_step_completion"},
+    )
+    _wire(
+        graph,
+        "refuse_completion",
+        {"revise": "revise_plan", "fail": "fail_task", "ok": END},
+    )
+    _wire(graph, "commit_step_completion", {"ok": END})
+    _wire(
+        graph,
+        "revise_plan_gate",
+        {"exhausted": "fail_task", "ok": "revise_plan"},
+    )
+    _wire(graph, "ask_user", {"ok": END})
+    _wire(graph, "refuse_finish", {"ok": END})
+    _wire(graph, "complete_task", {"ok": END})
+    _wire(graph, "revise_plan", {"ok": END})
+    _wire(graph, "fail_task", {"ok": END})
+    graph.add_edge("error", END)
+    graph.add_edge("graph_end", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+@lru_cache(maxsize=32)
+def iteration_graph(database: Database):
+    """Return a durable Stage 2 graph bound to one Nous database."""
+    return _build_graph(checkpointer=NousSQLiteSaver(database))

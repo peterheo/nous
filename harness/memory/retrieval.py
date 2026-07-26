@@ -132,10 +132,8 @@ RELEVANCE_PROMPT = (
 def build_relevance_messages(payload: dict) -> list[Message]:
     """Assemble the exact messages ``judge_relevance`` sends to ``chat_structured``.
 
-    Exposed as a pure builder so the LoRA harvest tool can capture
-    byte-identical relevance inputs (see
-    ``docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`` §3). ``judge_relevance``
-    is its only runtime caller.
+    Keeping assembly pure makes the structured-output message contract directly
+    testable without invoking the model.
     """
     return [
         {"role": "system", "content": RELEVANCE_PROMPT},

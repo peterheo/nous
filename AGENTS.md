@@ -1,5 +1,9 @@
 # Codex Cost and Quality Optimization
 
+## Directions
+
+Refer to CLAUDE.md for project-wide guidance and overview.
+
 ## Files Changed
 
 ### 1. Global Codex configuration

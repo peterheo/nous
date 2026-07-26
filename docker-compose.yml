@@ -40,6 +40,9 @@ services:
       - "8321"
     environment:
       - HARNESS_TOKEN=${HARNESS_TOKEN:-}
+      # LangGraph's transitive langsmith client must never emit telemetry.
+      - LANGSMITH_TRACING=false
+      - LANGCHAIN_TRACING_V2=false
       # Personal wall-clock tools resolve "local" in the operator's timezone,
       # not the python:slim image's UTC default.
       - TZ=America/New_York

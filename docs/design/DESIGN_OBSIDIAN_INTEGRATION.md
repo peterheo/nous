@@ -201,11 +201,7 @@ confirmation-always in v1 regardless.
   argv, `nous: exclude` per note, `sensitivity_default='personal'`,
   per-item secrets detector, and the existing RISKS row's requirement
   that backup/export posture be reviewed alongside
-  (`OPERATIONS_DURABILITY`). The LoRA live-harvest pipeline is
-  unaffected in mechanism — vault text surfacing in sessions passes the
-  same redaction-and-abstraction gates as any observation — but vault
-  attachment raises the stakes on the sensitive-tier exclusion, noted
-  for that ledger.
+  (`OPERATIONS_DURABILITY`).
 - **Corpus skew**: a large vault could flood retrieval with low-value
   `inferred` memories. Mitigations: folder scoping, per-run caps, and
   the existing gate-2 monitoring split by `source_type`; the accepted

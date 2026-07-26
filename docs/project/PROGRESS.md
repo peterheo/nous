@@ -1,5 +1,73 @@
 # Progress
 
+## LangGraph migration Phases 3–4 built and verified (2026-07-26)
+
+Migration Phase 3 is the durable approval-interrupt flow delivered by Stage 2.
+The operator separately authorized Phase 4 and amended the Phase 4 §9 LangGraph
+exception. Running iterations now pass through an explicit
+`retrieve_context_parallel` node: the existing semantic-memory path is the sole
+model-bearing branch, while served core memory and recent observations load as
+read-only SQLite siblings. Planning iterations retain their prior semantic-only
+path. No retriever, ranking/admission rule, source, dependency, or Part II item
+was added.
+
+All siblings settle before routing, failures re-raise in declared source order
+before `select_step` spends budget, and results enter the unchanged assembler in
+fixed semantic/core/observation positions regardless of completion order. The
+new node and state channels bump `GRAPH_CHECKPOINT_SCHEMA_VERSION` to 2, making
+old suspended approvals fail closed under the recorded Stage 2 policy.
+Verification passed: 3 Phase 4 acceptance tests, the 114-test governed agent
+surface, and the full offline suite (709 passed, 2 live tests deselected), plus
+repository-wide lint, format, lock, Compose, installed-package, and diff checks.
+
+## LangGraph Stage 2 built and verified (2026-07-26)
+
+The agent graph is now durable across process restarts. Migration 0014 adds
+task-keyed `graph_checkpoints` and `graph_checkpoint_writes` tables, kept
+separate from the existing write-only task audit checkpoints. A custom
+`BaseCheckpointSaver` adapter serializes only graph data and sends every write
+through `harness.store.db.transaction`; live registry handlers remain outside
+state and are re-resolved by resumed nodes.
+
+Confirmation pauses now use LangGraph `interrupt()` and resume through
+`Command(resume=...)` from the job already enqueued by `tasks.confirm_action`.
+The old `resume_confirmed_action` node is gone. Resume re-enters
+`dispatch_action`, whose durable idempotency replay prevents redispatch, then
+requires the exact interrupted `action_id` and a still-pending, confirmed action
+before the unchanged gateway performs its independent hash/idempotency checks.
+Acceptance coverage proves restart survival, no duplicate action, no second
+step spend, separate audit/graph storage, saver list/restore behavior, and
+safe reconstruction at completed iteration boundaries, plus fail-closed handling
+of missing or schema-incompatible suspended approvals.
+Verification passed on the 111-test governed agent surface and the complete
+offline suite (706 passed, 2 live tests deselected), followed by repository-wide
+lint, format, lock, Compose, installed-package, and diff checks.
+
+## LangGraph Stage 1 built and verified (2026-07-26)
+
+The agent iteration now runs through the explicit LangGraph node/edge runtime in
+`harness/agent/graph.py`. `run_iteration` is the graph invoker and error
+re-raiser; the procedural `_call_tool` body is gone. Runtime dependencies stay
+in configurable invocation data rather than serializable state, task staleness
+is preserved deliberately, `select_step` remains the only step-spend boundary,
+and durable effects remain split into the nodes named by
+`LANGGRAPH_INTEGRATION_PLAN.md`.
+
+The governance prerequisites landed with the dependency: LangGraph 1.2.9 and
+its transitive set are hash-locked; both LangSmith tracing variables are
+explicitly false in tests and the container; pytest disables the transitive
+LangSmith plugin; a full-iteration socket test guards against tracing egress;
+and the AST boundary test confines `langgraph`/`langchain_core` imports to
+`harness/agent/`. `LLMProvider` remains the model interface.
+
+Compatibility handling is explicit: LangGraph 1.2.9 on Python 3.14 needs an
+async pure router plus a no-op terminal node instead of conditional edges
+targeting `END` directly, and wraps a node-raised `CancelledError`; the invoker
+restores that cancellation so the worker release path is unchanged. Verification:
+the governed 105-test agent surface passed, followed by the complete offline
+suite (700 passed, 2 live tests deselected), `ruff check .`, and
+`ruff format --check .`. Stage 2 was subsequently built above.
+
 ## LangGraph ratified as the iteration runtime; documentation only, no code (2026-07-26)
 
 By operator direction, LangGraph is adopted as the orchestration runtime for the

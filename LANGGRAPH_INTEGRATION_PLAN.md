@@ -1,5 +1,15 @@
 # LangGraph as the orchestration runtime for the Nous agent iteration
 
+## Status
+
+Stages 1 and 2 implemented and verified 2026-07-26. Implementation evidence:
+`build_history/maintenance/LANGGRAPH_STAGE1_2026-07-26.md` and
+`build_history/maintenance/LANGGRAPH_STAGE2_2026-07-26.md`.
+Design migration Phase 3 is delivered by Stage 2's interrupts. Migration Phase 4
+was separately authorized and implemented 2026-07-26 as bounded parallel context
+retrieval; evidence:
+`build_history/maintenance/LANGGRAPH_PHASE4_2026-07-26.md`.
+
 ## Context
 
 `docs/design/DESIGN_LANGGRAPH_ORCHESTRATION.md` proposes adopting LangGraph as the orchestration runtime
@@ -117,24 +127,23 @@ signatures. `_call_tool` is imported nowhere and may dissolve.
 | `load_task` | 668–671 | `tasks.get`; classify terminal / `waiting_for_user` / `paused` | `end` \| `ok` |
 | `budget_guard` | 672–673 | `_budget_failure` verbatim; classify `pending_action_id` | `end` \| `pending_action` \| `ok` |
 
-**Phase 4 — pending-action re-entry (four nodes)**
+**Phase 4 — pending-action re-entry (three nodes after Stage 2)**
 
 | Node | Lines | Responsibility | Routes |
 |---|---|---|---|
-| `load_pending_action` | 677–685, 711 | `get_action`, `registry.get`; classify 4a/4b/4c | `verify_external` \| `resume_confirmed` \| `end` |
+| `load_pending_action` | 677–685, 711 | `get_action`, `registry.get`; classify external reconciliation vs inactive pending action | `verify_external` \| `end` |
 | `verify_external_action` | 686–694 | `gateway.verify_action`; its `except` is normal control flow, **not** an error edge | `verify_unavailable` \| `pending` \| `resolved` |
 | `record_external_verdict` | 695–710 | `complete_action` with the reconciliation receipt | `ok` |
-| `resume_confirmed_action` | 712–719 | `_execute_action` | `ok` |
 
-Four rather than one because 4a (external reconciliation) and 4b (human-approval
-resumption) are unrelated domains, and **Stage 2 deletes `resume_confirmed_action`
-entirely**. Sharing a node would make that diff cut through a node body.
+Human-approval resumption no longer re-enters through this preamble. Stage 2
+restores the suspended `dispatch_action` node directly from its checkpoint.
 
 **Context and planning**
 
 | Node | Lines | Responsibility | Routes |
 |---|---|---|---|
-| `load_context` | 722–736, 738, 755 | `prior_session_context`, `retrieve_for_task`; classify queued/planning vs running | `plan` \| `running` \| `end` |
+| `load_context` | 722–736, 738, 755 | `prior_session_context`; classify queued/planning vs running | `plan` \| `running` \| `end` |
+| `retrieve_context_parallel` | migration Phase 4 | planning: semantic memory only; running: one semantic branch alongside read-only core-memory and recent-observation reads; fixed-order merge | `plan` \| `running` |
 | `plan_task` | 738–754 | queued→planning transition, `plan.produce`, catches `PlanRejected` | `ok` |
 | `load_observations` | 758–765 | `current_step_ids`, `observed`, 3-identical-receipt detection; reads the revision budget from the **stale** `state.task`, matching line 765 | `revise` \| `fail` \| `ok` |
 
@@ -143,7 +152,7 @@ entirely**. Sharing a node would make that diff cut through a node body.
 | Node | Lines | Responsibility | Routes |
 |---|---|---|---|
 | `select_step` | 787–791 | `active_step`, `get_steps`, **spend the step**, rebind `state.task` | `ok` |
-| `prepare_decision` | 792–831 | `core.served`, `all_steps_complete`, `active_step_ready`, instruction, `assemble_agent_context` | `ok` |
+| `prepare_decision` | 792–831 | `all_steps_complete`, `active_step_ready`, instruction, fixed-order `assemble_agent_context` from retrieved state | `ok` |
 | `decide` | 832–883 | `decision_tokens`; the `for attempt in range(2)` loop stays **internal** | `decided` \| `invalid` |
 | `record_decision_failure` | 884–897 | fresh `tasks.get`, `+failures`, `invalid_decision_output` | `ok` |
 | `dispatch_decision` | 899–901, 925–927, 1037–1039, 1103 | write-free classifier owning Phase 14's dispatch table | 9 routes |
@@ -163,7 +172,7 @@ retry and consume recursion budget for a non-decision.
 | `tool_admission` | 429–505 | G1–G5; no durable write; emits `state.denial` or falls through | `deny` \| `ok` |
 | `repeat_guard` | 506–536 | G6 `loop_detected`; G7 fresh `tasks.get` (line 515), revise vs fail | `revise` \| `fail` \| `ok` |
 | `prepare_dispatch` | 538–597 | G8–G12; `get_plan` raises `ValueError` → error edge | `deny` \| `ok` |
-| `dispatch_action` | 598–629 | `tasks.dispatch_action` (mutex untouched), G13, replay, confirmation fork | `deny` \| `replay` \| `awaiting_confirmation` \| `ok` |
+| `dispatch_action` | 598–629 | `tasks.dispatch_action` (mutex untouched), G13, replay, confirmation `interrupt()` and resume validation | `deny` \| `replay` \| `ok` |
 | `execute_dispatched_action` | 630–652 | `_execute_action` + read-interval checkpoint | `ok` |
 | `deny_tool_decision` | shared: 431, 449, 471, 480, 498, 547, 564, 590, 618 | `_deny_decision_or_revise` if `denial["revisable"]`, else `deny_decision` | `ok` |
 
@@ -219,18 +228,18 @@ flowchart TD
 
   subgraph P4["Phase 4 — pending-action re-entry"]
     load_pending_action -->|verify_external| verify_external_action
-    load_pending_action -->|resume_confirmed| resume_confirmed_action
     verify_external_action -->|resolved| record_external_verdict
   end
   load_pending_action -->|end| E
   verify_external_action -->|verify_unavailable| E
   verify_external_action -->|pending| E
   record_external_verdict --> E
-  resume_confirmed_action --> E
 
-  load_context -->|plan| plan_task --> E
+  load_context -->|plan| retrieve_context_parallel
   load_context -->|end| E
-  load_context -->|running| load_observations
+  load_context -->|running| retrieve_context_parallel
+  retrieve_context_parallel -->|plan| plan_task --> E
+  retrieve_context_parallel -->|running| load_observations
   load_observations -->|revise| revise_plan
   load_observations -->|fail| fail_task
   load_observations -->|ok| select_step
@@ -261,7 +270,8 @@ flowchart TD
   repeat_guard -->|revise| revise_plan
   repeat_guard -->|fail| fail_task
   dispatch_action -->|replay| E
-  dispatch_action -->|awaiting_confirmation| E
+  dispatch_action -.->|interrupt| approval([durable approval pause])
+  approval -.->|Command resume| dispatch_action
   execute_dispatched_action --> E
   deny_tool_decision --> E
 
@@ -348,9 +358,9 @@ both verbatim; file an issue, do not normalise here.
 
 `criteria_cache` (801) is a single-slot memo keyed by nothing, populated
 conditionally at 812 and read at 946. Benign today because both readers pass the
-same `step`. Encode as `keep_first` — strictly safer, since `state["active_step"]`
-is written once by `select_step`, making the object identity a graph invariant
-instead of a closure accident. Two hard requirements:
+same `step`. Encode it as an ordinary last-value state channel: `prepare_decision`
+writes it before either reader, and a new iteration overwrites it rather than
+accumulating checkpoint state. Two hard requirements:
 
 1. `prepare_decision` retains the short-circuit (compute only when the step has an
    observation), or `evaluate_completion` computes it fresh exactly as today.
@@ -367,13 +377,9 @@ All ~20 `return`s become edges to `END`, not error edges. Notable mappings:
 |---|---|
 | 691 `verify_action` raised (**swallowed today**) | `verify_external_action` → `verify_unavailable` → END. **Not** an error edge. |
 | 629 idempotent replay | `dispatch_action` → `replay` → END |
-| implicit 652 confirmation required | `dispatch_action` → **`awaiting_confirmation`** → END |
+| implicit 652 confirmation required | `dispatch_action` → `interrupt()`; `Command(resume=...)` re-enters the node, then follows `ok` |
 | 443/461/478/487/505, 554/576/597, 625 | → `deny_tool_decision` → END |
 | 536, 785, 994 | → shared `revise_plan` / `fail_task` → END |
-
-`awaiting_confirmation` gets its own route value even though it currently goes to
-END like everything else. **That naming is load-bearing for Stage 2** — it is the
-exact line where `interrupt()` will be inserted.
 
 ## Error edges
 
@@ -420,9 +426,7 @@ committed plan")` from `prepare_dispatch` (584); `IllegalTransition`/
 
 ---
 
-# Stage 2 — checkpointer and interrupts (outline)
-
-Planned, not detailed here. Land only after Stage 1 is proven equivalent.
+# Stage 2 — checkpointer and interrupts (implemented)
 
 - **Checkpointer**: a `BaseCheckpointSaver` subclass implementing `aget_tuple`,
   `alist`, `aput`, `aput_writes`, with `thread_id = task_id`. It must go through
@@ -432,18 +436,33 @@ Planned, not detailed here. Land only after Stage 1 is proven equivalent.
   `recover.reconcile` keep their exact current meaning. Note the existing
   `checkpoints` table is write-only audit — nothing reads it back — so Stage 2 is
   also building the restore path that does not exist today.
-- **Confirmation as interrupt**: `dispatch_action`'s `awaiting_confirmation` route
-  calls `interrupt({action_id, tool_id, disclosure})` instead of ending. Resumption
-  becomes `Command(resume=…)`, and `resume_confirmed_action` is **deleted**.
+- **Confirmation as interrupt**: `dispatch_action` calls
+  `interrupt({action_id, tool_id, disclosure})` instead of ending. Resumption
+  uses `Command(resume=…)`, and `resume_confirmed_action` is **deleted**.
   `tasks.confirm_action` and the job enqueue remain the trigger.
 - **The gateway gate still applies.** `gateway.execute` independently re-verifies
   `action_id`, `arguments_hash`, `disclosure_hash`, `idempotency_key`, and
   `confirmed_at`. Any resume path must still satisfy it.
 
-**Stage 1 must not foreclose:** no runtime handles or live exceptions in state;
-keep `awaiting_confirmation` a distinct route; keep `resume_confirmed_action` a
-separate node; keep `select_step` separate (double-spend risk on resume);
-`thread_id = task_id` from day one; `_build_graph(checkpointer=None)` as a factory
+Implementation uses migration `0014_graph_checkpoints.sql`,
+`harness/store/graph_checkpoints.py`, and the LangGraph-only adapter in
+`harness/agent/checkpoint.py`. `graph_checkpoint_writes` is the companion table
+needed for LangGraph's pending interrupt/resume writes; both tables are joined to
+`tasks` and remain separate from the audit `checkpoints` table.
+
+**Resume compatibility policy:** every snapshot carries
+`GRAPH_CHECKPOINT_SCHEMA_VERSION`. Node/channel/state changes that are not
+resume-compatible must bump that version. A missing matching interrupt or a
+version mismatch on a suspended confirmation fails closed before tool execution;
+there is no reconstruction, procedural fallback, or best-effort execution of a
+confirmed action. A checkpoint left at a completed iteration boundary is derived
+orchestration state and is discarded/rebuilt from Nous' durable task rows after a
+version bump. Operators must drain/cancel in-flight confirmations or provide an
+explicit checkpoint migration before deploying an incompatible graph.
+
+**Stage 2 invariants carried forward:** no runtime handles or live exceptions in
+state; keep `select_step` separate from the resumed node (double-spend risk);
+`thread_id = task_id`; `_build_graph(checkpointer=None)` remains a factory
 parameter; routers stay pure; no accumulating reducers.
 
 ---

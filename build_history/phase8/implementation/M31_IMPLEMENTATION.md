@@ -30,7 +30,7 @@
   or invalid enums resolve to durable; a user-stated date always wins.
   With the lifecycle disabled the extraction schema, prompt, and messages
   are byte-identical to the pre-Phase-8 surface (asserted by test),
-  preserving the LoRA harvest capture contract.
+  preserving the established structured-output contract.
 - **Sweep** (`lifecycle.sweep`, riding the existing job machinery): a
   `lifecycle_sweep` job is enqueued by `schedule_maintenance` only while
   enabled (deduplicated, ≥24 h apart) and handled by the idle-gated

@@ -1,5 +1,90 @@
 # Decisions
 
+## LangGraph migration Phase 4 parallel context retrieval authorized (2026-07-26)
+
+Peter explicitly authorized the design document's migration Phases 3 and 4 and
+directed the necessary governance amendment. Phase 3 is already delivered by
+Stage 2: approval pauses are durable LangGraph interrupts resumed through
+`Command`. This entry activates Phase 4 with a narrower executable meaning than
+the rationale diagram: it covers only the three context inputs the agent already
+loads on a running iteration. It does not authorize GitHub/Docs retrievers or any
+new source.
+
+`retrieve_context_parallel` now owns one semantic-memory branch alongside
+read-only `core.served` and `tasks.recent_observations` siblings. The semantic
+branch remains the only model-bearing branch; its embedding and optional
+relevance-judge calls are unchanged and sequential, and the decision generation
+does not begin until all context inputs settle. Results are assigned by declared
+source order and passed to the unchanged `assemble_agent_context`, so completion
+order cannot reorder the prompt. Planning iterations still load only the context
+they used before.
+
+This is a second narrow amendment to BUILD_SPEC_PHASE4 §9's LangGraph exception,
+not a §7 activation. Retrieval algorithms, RRF ranking, relevance admission,
+trust, sensitivity/partition filters, token budgets, and prompt order remain
+unchanged. No dependency, config switch, worker concurrency, new source, or
+parallel model operation is added. The Phase 4 Part II ledger remains fully
+gated.
+
+The concurrency failure boundary is explicit. The node awaits every sibling with
+`return_exceptions=True`, then re-raises the first failure in declared source
+order through the existing error edge. That prevents orphaned semantic work from
+writing a late retrieval event after the iteration has failed. Context loading
+now completes before `select_step`, so a context failure spends no step; this is
+an intentional strengthening over the former core/observation reads inside
+`prepare_decision`.
+
+The new node and state channels are not resume-compatible with Stage 2 schema
+version 1, so `GRAPH_CHECKPOINT_SCHEMA_VERSION` is bumped to 2. Completed
+iteration-boundary state reconstructs from durable rows under the recorded
+policy. Any version-1 suspended approval fails closed and must be drained,
+cancelled, or explicitly migrated before this graph is deployed.
+
+The broader alternatives were declined: no parallel embeddings or generations
+(single resident-model pressure), no changes inside shared chat retrieval, and
+no speculative retriever framework. Acceptance must prove real overlap of the
+two non-model reads with the single semantic branch, fixed merge order, exact
+error re-raise before step spend, and all existing agent behavior.
+
+## LangGraph Stage 2 checkpoint and resume policy implemented (2026-07-26)
+
+Peter directed implementation of Stage 2 after Stage 1's equivalence gate passed.
+Migration 0014 therefore adds `graph_checkpoints` and the companion
+`graph_checkpoint_writes` table, both joined to `tasks` and deliberately separate
+from the existing `checkpoints` audit table. The LangGraph adapter lives under
+`harness/agent/` to preserve the dependency boundary; all SQL lives in
+`harness/store/graph_checkpoints.py` and every write uses the existing
+`harness.store.db.transaction` contract.
+
+The confirmation boundary now uses `interrupt()` in `dispatch_action`.
+`tasks.confirm_action` and its `agent_step` enqueue remain the only trigger;
+`run_iteration` resumes the saved node with `Command(resume=...)`. Re-entry is
+safe because `tasks.dispatch_action` first resolves the existing idempotency-key
+row. The node then requires the resume value's exact action ID and re-reads the
+action and task before execution. The old `resume_confirmed_action` node is
+deleted. `select_step` remains upstream of the saved continuation, so resumption
+does not increment `spent.steps`; the gateway's independent action, argument,
+disclosure, idempotency, and confirmation checks are unchanged.
+
+**Resume compatibility policy:** every row records
+`GRAPH_CHECKPOINT_SCHEMA_VERSION`. Any incompatible graph topology, channel, or
+state-schema change must bump that version. A checkpoint at a completed bounded
+iteration is derived state and may be discarded and reconstructed from Nous'
+durable task/action rows. A version mismatch on a suspended confirmation, or a
+confirmed action whose exact interrupt is missing, fails closed before the
+effect: there is no reconstruction or procedural fallback for approvals. A
+deployment containing an incompatible graph must drain/cancel in-flight
+confirmations or ship an explicit checkpoint migration. This chooses diagnosable
+unavailability over executing a confirmed effect from state the runtime cannot
+prove it understands.
+
+`ToolSpec` was removed from graph state while implementing persistence because it
+contains live handler and verification callables. Only durable tool IDs cross a
+checkpoint; resumed nodes resolve them from the invocation's registry. Acceptance
+tests reconstruct the compiled graph before resume and prove one action, one step
+spend, unchanged audit checkpoint behavior, exact interrupt restoration, safe
+boundary reconstruction, and fail-closed missing/mismatched approvals.
+
 ## LangGraph adopted as the agent-iteration orchestration runtime (2026-07-26)
 
 Peter directed adoption of LangGraph as the orchestration runtime underneath the
@@ -41,8 +126,8 @@ that is worth the cost below is the operator's call, and it has been made.
 decision against the golden corpus, not a Phase 4 item)" clause, which now carries
 a narrow ratified exception for the agent-iteration orchestration runtime. Nothing
 else in §9 moves. Multi-agent orchestration remains stop-lined in full, and the
-graph does not approach it: there is one agent, one model call per iteration, and
-nodes are execution phases, not agents or roles. Fine-tuning, payment and account
+graph does not approach it: there is one agent, at most one active model call,
+and nodes are execution phases, not agents or roles. Fine-tuning, payment and account
 actions, browser automation, shell egress, wildcard allowlists, hot-reload, and
 credential scope are all unchanged. §7 survives untouched — this is a governance
 amendment, not a §7 activation, exactly as Phases 5 and 6 were.
@@ -53,7 +138,9 @@ langgraph 1.2.9, langgraph-checkpoint, langgraph-prebuilt, langgraph-sdk,
 langchain-core 1.5.1, langchain-protocol, langsmith 0.10.10, jsonpatch,
 jsonpointer, orjson, ormsgpack, pyyaml, requests, requests-toolbelt, tenacity,
 urllib3, uuid-utils, websockets, xxhash, zstandard, distro, charset-normalizer,
-packaging. The `mcp` amendment traded a thousand lines of protocol plumbing for
+sniffio. (`packaging`, named in the pre-build estimate, was already locked;
+`sniffio` is the actual newly resolved LangSmith dependency.) The `mcp`
+amendment traded a thousand lines of protocol plumbing for
 one maintained dependency; this trade is a different shape and is recorded as
 such. Containment mirrors `mcp` and credentials: `langgraph` and `langchain_core`
 are importable only under `harness/agent/`, enforced by the existing import-scan
@@ -1761,81 +1848,7 @@ bridge-validated stable event IDs and use `external_calendar`. `get_event`,
 `create_event`, and `update_event` are not added: their existing verified
 artifact-memory path remains authoritative. Expanding an existing source now
 updates its exact tool scope and stated purpose atomically with an audit event.
-## LoRA output-shape adapter ratified as a narrow fine-tuning exception (2026-07-23)
 
-Peter ratified `docs/design/DESIGN_LORA_ADAPTER_TUNING.md`, adopting a
-detachable LoRA adapter (trained with Unsloth) as a narrow, permitted exception
-to the `BUILD_SPEC_PHASE4.md` §548 "model fine-tuning" non-goal. The §7
-stop-line questions are answered as proposed. This is the M17 pattern: §548 and
-the `CLAUDE.md` dependency-allowlist hard rule now carry the amended text; the
-design doc remains rationale.
-
-Scope is output *shape*, never *knowledge*. The adapter may be tuned only for
-schema fidelity (`response_format json_schema`, `strict: true`), house tone,
-and the `harness/temporal.py` grounding discipline. Personalization, recency,
-and correctable facts stay in durable memory, which can supersede and delete;
-a weight cannot honor a deletion, so no user knowledge enters it.
-
-The exception is deliberately bounded:
-- **Detachable only.** The adapter is a separate GGUF applied as a runtime
-  overlay via llama.cpp `POST /lora-adapters` at a float scale; scale 0.0 is
-  fully detached with no base redeploy. Merging the adapter into the base is
-  forbidden — it is both irreversible and subject to llama.cpp Issue #7062
-  (random training-data loss on merge-then-convert).
-- **Dataset synthetic/format-only, by hard rule.** No training example is
-  harvested from stored turns or memory. If one ever derives from real turns it
-  must first pass a redaction pass at least as strict as
-  `harness/memory/secrets.py`, at which point the deletion question reopens.
-  Absent that, the adapter is not "stored user content" and the deletion
-  contract does not reach it.
-- **Dependencies stay out of the harness.** unsloth/peft/trl/torch live only in
-  the sibling `training/` tool with its own environment; they are never added
-  to `pyproject.toml` and never importable from `harness/`. The allowlist for
-  the harness is unchanged.
-- **Serving-layer ownership (Phase A).** systemd (`llama-gen.service`) owns
-  which adapter is live and at what scale; the harness is unaware and unchanged.
-  A `[llm].lora_scale` config field (Phase B) is deferred until a need is shown.
-
-This amends no stop line: the three inviolable transaction contracts, the
-secrets rules, and every external-action stop line remain in force unchanged.
-No version bump lands now — the capability is ratified but unbuilt and dormant.
-It ships (as a MINOR version) only when the §5 acceptance gate is green: the
-full structured-output contract suite passing at adapter scale 1.0, an A/B at
-scale 0.0 proving the adapter is the delta, and the temporal-grounding
-regression holding under the adapter.
-## LoRA training data may be harvested from live sessions, under a mandatory redaction pipeline (2026-07-23)
-
-Peter ratified `docs/design/DESIGN_LORA_LIVE_HARVEST_AMENDMENT.md`, overturning
-the synthetic/format-only hard rule set earlier the same day. Live Nous sessions
-may now seed training data, but **only** through the amendment's §3
-redaction-and-abstraction pipeline. This is the M17 pattern: the §6 text is
-carried into `DESIGN_LORA_ADAPTER_TUNING.md` §7 Q1, `BUILD_SPEC_PHASE4.md` §548,
-and the `CLAUDE.md` hard rule; the amendment doc remains rationale.
-
-The §5 stop-line questions are answered as proposed:
-- **Does deletion reach the adapter?** No verbatim fact enters the weights (the
-  §3 pipeline drops sensitive-tier turns whole, drops any example with a detected
-  secret, and abstracts names/places/employers/IDs into synthetic placeholders
-  before training). Deletion is honored by two backstops: the adapter is
-  detachable to scale 0.0 (instant off), and deleted memories/sessions join a
-  persistent harvest-exclusion set feeding a rebuildable adapter.
-- **Accepted residual (recorded explicitly):** between rebuilds, an *abstracted*
-  representation derived from a since-deleted turn may persist in the weights.
-  Ratification accepts this, judged tolerable only because the representation is
-  abstracted (not verbatim-recoverable) and the adapter is detachable and
-  rebuildable. Had the residual been unacceptable, the fallback was the
-  synthetic-via-real-assembly path, which carries no such residual.
-- **What may be harvested:** opt-in sessions only; sensitive-tier turns excluded
-  whole; secrets drop the example; entities abstracted; targets are corrected
-  ideals, never labeled by the failing production model.
-- **Egress:** none opened — local read only; no new off-machine path. The three
-  inviolable transaction contracts are untouched.
-
-Version posture: this is a **stop-line amendment** changing the external-data
-posture, so shipping the harvester is **MAJOR-tier** (full offline suite green +
-every phase-gate posture report regenerated at the version bump). Ratification
-itself builds nothing and bumps no version; the harvester stays unbuilt until
-the parent doc's §5 acceptance gate passes.
 ## Phase 8 ratified early by operator waiver of its entry gate (2026-07-24)
 
 Peter directed Phase 8 (memory lifecycle) implementation to begin immediately,

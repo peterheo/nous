@@ -15,9 +15,12 @@ governs:
   runtime today, and it is Phase 12 scope, gated behind that spec's §0 entry
   gate and the M46 governance milestone. The plan leaves a placeholder comment
   and nothing else.
-- **Parallelism** is **not adopted in either stage**. It is recorded as a
-  possible future use of the graph, not as work this ratification authorizes.
-- **Checkpointing** is Stage 2 only, and lands as a separate `graph_checkpoints`
+- **Parallelism** was not adopted in Stages 1–2. The operator separately
+  ratified migration Phase 4 on 2026-07-26, narrowed to the existing agent
+  context inputs: one semantic-memory branch plus read-only core-memory and
+  recent-observation siblings. There are no concurrent model calls, new
+  retrieval sources, ranking changes, or Section 7 activations.
+- **Checkpointing** landed in Stage 2 as a separate `graph_checkpoints`
   table. The existing `checkpoints` table stays write-only audit and
   `recover.reconcile` keeps its current meaning.
 
@@ -345,7 +348,7 @@ Continue owning: - Memory - Persistence - Tools - Safety - Receipts -
 Provenance - APIs
 
 Delegate only: - Execution flow - State transitions - Interrupt
-handling - Visualization - Future parallel non-LLM execution
+handling - Visualization - Bounded parallel non-LLM execution
 
 This preserves the architectural strengths of Nous while replacing its
 procedural execution loop with an explicit, inspectable, extensible

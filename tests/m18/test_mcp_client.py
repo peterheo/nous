@@ -189,27 +189,39 @@ async def test_manager_connect_change_reconnect_and_shutdown(tmp_path):
     assert manager.connected_names() == []
 
 
-def test_mcp_defaults_ship_disabled_and_sdk_import_boundary():
+def test_mcp_defaults_ship_disabled_and_sdk_import_boundaries():
     assert Settings().mcp == MCPSettings()
     assert Settings().mcp.enabled is False
     root = Path(__file__).parents[2]
-    offenders = []
+    offenders: dict[str, list[str]] = {
+        "mcp": [],
+        "langgraph": [],
+        "langchain_core": [],
+    }
     for path in (root / "harness").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        imports_sdk = any(
-            (
-                isinstance(node, ast.Import)
-                and any(name.name == "mcp" or name.name.startswith("mcp.") for name in node.names)
+        for package, allowed_directory in (
+            ("mcp", "harness/mcp/"),
+            ("langgraph", "harness/agent/"),
+            ("langchain_core", "harness/agent/"),
+        ):
+            imports_sdk = any(
+                (
+                    isinstance(node, ast.Import)
+                    and any(
+                        name.name == package or name.name.startswith(f"{package}.")
+                        for name in node.names
+                    )
+                )
+                or (
+                    isinstance(node, ast.ImportFrom)
+                    and (node.module == package or str(node.module).startswith(f"{package}."))
+                )
+                for node in ast.walk(tree)
             )
-            or (
-                isinstance(node, ast.ImportFrom)
-                and (node.module == "mcp" or str(node.module).startswith("mcp."))
-            )
-            for node in ast.walk(tree)
-        )
-        if imports_sdk and "harness/mcp/" not in path.as_posix():
-            offenders.append(path.relative_to(root).as_posix())
-    assert offenders == []
+            if imports_sdk and allowed_directory not in path.as_posix():
+                offenders[package].append(path.relative_to(root).as_posix())
+    assert offenders == {"mcp": [], "langgraph": [], "langchain_core": []}
 
 
 @pytest.mark.asyncio

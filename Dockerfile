@@ -27,7 +27,9 @@ RUN pip install --no-cache-dir --no-deps -e .
 # the source tree, and is backed by the nous_data volume in compose.
 RUN mkdir -p /data
 WORKDIR /data
-ENV HOME=/data
+ENV HOME=/data \
+    LANGSMITH_TRACING=false \
+    LANGCHAIN_TRACING_V2=false
 
 EXPOSE 8321
 
