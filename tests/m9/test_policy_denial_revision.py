@@ -228,6 +228,38 @@ def test_content_fetch_stage_gains_the_other_registered_backend():
     assert steps[0]["tools"] == ["mcp.firecrawl.scrape", "mcp.exa.get_contents"]
 
 
+def test_augmented_content_fetch_criteria_accept_either_receipt_shape():
+    """A Firecrawl criterion must remain satisfiable when Exa is the fallback."""
+    registry = _external_registry()
+    _register_firecrawl(registry)
+    _register_exa(registry)
+    steps = [
+        {
+            "description": "Fetch the forecast content",
+            "tools": ["mcp.firecrawl.scrape"],
+            "completion_criteria": [
+                {
+                    "text": "Forecast page content was returned.",
+                    "verification": "observational",
+                    "evidence": "latest.output.mcp_result.markdown",
+                }
+            ],
+        }
+    ]
+
+    plan.augment_fetch_steps(
+        steps,
+        registry=registry,
+        allowed_tools={"mcp.firecrawl.scrape", "mcp.exa.get_contents"},
+    )
+
+    assert steps[0]["tools"] == ["mcp.firecrawl.scrape", "mcp.exa.get_contents"]
+    assert [criterion["evidence"] for criterion in steps[0]["completion_criteria"]] == [
+        "latest.output",
+        "latest.ok",
+    ]
+
+
 def test_fetch_step_fallback_is_not_duplicated():
     registry = _external_registry()
     _register_firecrawl(registry)

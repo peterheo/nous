@@ -128,6 +128,27 @@ def test_a_revision_that_edits_the_step_starts_it_clean(tmp_path):
     assert _evidence(database, task.task_id, _seq1_of(database, revised)).passed is False
 
 
+def test_reordering_the_same_tool_set_keeps_step_lineage(tmp_path):
+    """Allowed-tool order is serialization, not a change to the work."""
+    database, task = _task(tmp_path)
+    original_step = dict(SEARCH_STEP, tools=["web_search", "web_fetch"])
+    first = tasks.commit_plan(database, task.task_id, [original_step], trace_id="trace_lineage")
+    _search_once(database, task.task_id, _seq1_of(database, first).step_id)
+
+    reordered_step = dict(original_step, tools=["web_fetch", "web_search"])
+    revised = tasks.commit_plan(
+        database,
+        task.task_id,
+        [reordered_step],
+        trace_id="trace_lineage",
+        revision=True,
+    )
+    replacement = _seq1_of(database, revised)
+
+    assert _evidence(database, task.task_id, replacement).passed is True
+    assert tasks.step_identity(original_step) == tasks.step_identity(reordered_step)
+
+
 def test_a_sibling_step_never_borrows_another_steps_observation(tmp_path):
     """Lineage must widen `latest` across plan versions only, never across steps."""
     database, task = _task(tmp_path)

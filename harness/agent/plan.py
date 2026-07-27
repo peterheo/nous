@@ -134,6 +134,43 @@ def augment_fetch_steps(
                 and registry.get(tool_id) is not None
             ):
                 step["tools"].append(tool_id)
+        if "web_search" not in lookup_tools and len(set(step["tools"])) > 1:
+            _normalize_content_fetch_criteria(step)
+
+
+def _normalize_content_fetch_criteria(step: dict[str, Any]) -> None:
+    """Make an augmented fetch step verifiable through any allowed backend.
+
+    Firecrawl returns ``mcp_result.markdown`` while Exa returns
+    ``mcp_result.results[].text``; HTTP fetches have a third envelope under
+    ``body``. Once fallback augmentation admits more than one backend, a
+    provider-specific path makes the step impossible to complete after a
+    successful alternate call. Require both a successful receipt and a
+    non-empty output at the common envelope boundary instead.
+    """
+    criteria = step["completion_criteria"]
+    normalized_output = False
+    for criterion in criteria:
+        evidence = criterion.get("evidence")
+        if (
+            criterion.get("verification") == "observational"
+            and isinstance(evidence, str)
+            and evidence.startswith("latest.output.")
+        ):
+            criterion["evidence"] = "latest.output"
+            normalized_output = True
+    if normalized_output and not any(
+        criterion.get("verification") == "observational"
+        and criterion.get("evidence") == "latest.ok"
+        for criterion in criteria
+    ):
+        criteria.append(
+            {
+                "text": "The content-fetch receipt reports success.",
+                "verification": "observational",
+                "evidence": "latest.ok",
+            }
+        )
 
 
 def _plan_schema(allowed_tools: list[str]) -> dict[str, Any]:

@@ -858,8 +858,11 @@ def equivalent_step_ids(database: Database, step_id: str) -> list[str]:
     that rewrites the criterion. Keying on criteria too made that repair discard
     the very receipt proving the step was done, so the replacement step was
     unobservable for a new reason and the model revised again until the budget
-    died (task_fab3ee26, 2026-07-27). Editing a step's description or its tools
-    still starts it genuinely clean.
+    died (task_fab3ee26, 2026-07-27). Tool order is not part of the identity:
+    tools are an allow-set for the step, and a revision that serializes the
+    same set in another order must not orphan its receipts (task_523f0522,
+    2026-07-27). Editing a step's description or its tool set still starts it
+    genuinely clean.
     """
     with closing(database.connect()) as connection:
         row = connection.execute(
@@ -870,11 +873,21 @@ def equivalent_step_ids(database: Database, step_id: str) -> list[str]:
         if row is None:
             return [step_id]
         rows = connection.execute(
-            "SELECT s.step_id FROM plan_steps s JOIN plans p ON p.plan_id = s.plan_id "
-            "WHERE p.task_id = ? AND s.description = ? AND s.tools = ? ORDER BY p.version",
-            (row["task_id"], row["description"], row["tools"]),
+            "SELECT s.step_id, s.tools FROM plan_steps s JOIN plans p ON p.plan_id = s.plan_id "
+            "WHERE p.task_id = ? AND s.description = ? ORDER BY p.version",
+            (row["task_id"], row["description"]),
         ).fetchall()
-    return [value["step_id"] for value in rows]
+    tool_identity = _tool_identity(json.loads(row["tools"]))
+    return [
+        value["step_id"]
+        for value in rows
+        if _tool_identity(json.loads(value["tools"])) == tool_identity
+    ]
+
+
+def _tool_identity(tool_ids: list[str]) -> str:
+    """Canonical identity for the unordered allow-set attached to a step."""
+    return canonical_json(sorted(set(tool_ids)))
 
 
 def step_identity(step: Json) -> tuple[str, str]:
@@ -885,7 +898,7 @@ def step_identity(step: Json) -> tuple[str, str]:
     stored one would inherit the other's lineage.
     """
     assert isinstance(step, dict)
-    return (str(step["description"]), canonical_json(step["tools"]))
+    return (str(step["description"]), _tool_identity(step["tools"]))
 
 
 def completed_step_identities(database: Database, task_id: str) -> set[tuple[str, str]]:
@@ -897,7 +910,7 @@ def completed_step_identities(database: Database, task_id: str) -> set[tuple[str
             "WHERE p.task_id = ? AND s.status = 'completed'",
             (task_id,),
         ).fetchall()
-    return {(row["description"], row["tools"]) for row in rows}
+    return {(row["description"], _tool_identity(json.loads(row["tools"]))) for row in rows}
 
 
 def complete_step(
