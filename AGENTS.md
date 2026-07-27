@@ -124,6 +124,46 @@ without a concrete failure or new finding.
 
 - Start a fresh session after completing a coherent major work stage.
 
+### Task-specific model and effort policy
+
+Treat model and effort as session-level choices. Do not switch them repeatedly
+inside an accumulated thread. If a later stage genuinely needs a different
+setting, finish the current coherent stage and start a fresh, narrowly scoped
+session.
+
+Use the lowest effort that reliably satisfies the task. Increase effort for
+ambiguity, interacting invariants, security consequences, or difficult
+verification—not merely for file count or output length.
+
+| Project task | Model | Effort | Use when |
+| --- | --- | --- | --- |
+| Ordinary feature work, bug fixes, behavioral tests, and refactors | `gpt-5.6-sol` | `medium` | Default for implementation. It is appropriate for multi-file changes, tool use, and normal integration reasoning. |
+| Architecture, milestone planning, spec reconciliation, and gate analysis | `gpt-5.6-sol` | `high` | The work must reconcile normative specs, entry gates, stop lines, transaction contracts, or several competing constraints. Plan Mode uses this tier. |
+| Persistence, concurrency, orchestration, security, approvals, egress, secrets, grants, schedules, or destructive-data paths | `gpt-5.6-sol` | `high` | A subtle error could violate a durable contract, cross a trust boundary, or corrupt state. Use for the owning implementation or correctness review, not automatically for every nearby edit. |
+| Difficult debugging and incident/root-cause analysis | `gpt-5.6-sol` | `high` | The failure is intermittent, cross-layer, state-dependent, or remains unexplained after one focused Medium pass. |
+| Focused code review | `gpt-5.6-sol` | `medium` | The diff is bounded and the relevant invariants and acceptance criteria are explicit. |
+| Final milestone, release, security, or cross-system review | `gpt-5.6-sol` | `high` | The review owns final correctness across multiple components or high-impact boundaries. |
+| Repository orientation, read-heavy investigation, dependency mapping, test inventory, and evidence collection | `gpt-5.6-terra` | `low` for a direct lookup; otherwise `medium` | Use only in a fresh, bounded session or the single permitted read-heavy child. Return concise evidence rather than architectural conclusions. |
+| Straightforward low-risk maintenance | `gpt-5.6-terra` | `medium` | A fresh session has explicit acceptance criteria and the task does not touch normative specs, durable state, concurrency, security, or integration contracts. Examples include local documentation improvements and a well-scoped nonbehavioral cleanup. |
+| Mechanical extraction, classification, formatting, or exact transformation | `gpt-5.6-luna` | `low` | The operation is repeatable, easily checked, and requires no architectural or semantic judgment. Never use Luna for final correctness review or for persistence, concurrency, security, integration, or governance work. |
+
+Escalation rules:
+
+- Start with Sol Medium whenever classification is uncertain.
+- Raise Sol from Medium to High only when the task matches a High row or a
+  focused Medium attempt exposes unresolved interacting constraints.
+- Do not automatically use `xhigh` or `max`. Use `xhigh` only with explicit
+  user approval for an exceptional quality-first task after High is
+  insufficient or a representative evaluation shows a meaningful gain. Use
+  `max` only by explicit user request for the hardest single-agent problem.
+- Do not use Ultra for this project. Ultra delegates automatically and
+  conflicts with the one-child, no-full-history policy and the configured
+  `max_threads = 1`.
+- Do not use Fast or Priority processing automatically.
+- A cheaper model is not appropriate when its output would merely require a
+  second Sol pass. The model selected for an owning implementation or review
+  remains responsible for verification.
+
 ### The most important rule
 
 Every child-agent call must use:
