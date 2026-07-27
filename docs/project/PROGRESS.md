@@ -1,5 +1,35 @@
 # Progress
 
+## Stale fetches, dead evidence paths, and emptied revisions (2026-07-27)
+
+Fixed the three faults behind `task_e3d5d58e`, which answered "what's the
+weather for Friday?" with no forecast and reported a May 5 crawl as today's
+conditions. `servers/exa_bridge.py` now sends `maxAgeHours: 0` on `/contents`,
+so a fetch reads the page live instead of Exa's stored crawl, and carries
+`published_date` through so staleness is legible; `evaluate_observational`
+distinguishes an evidence path absent from the receipt from one that resolves
+to null or false, and the refusal now enumerates the paths the receipt actually
+carries, bounded and filtered to paths `plan` will accept; and `validate_plan`
+rejects a revision whose every step is already complete
+(`P5_REVISION_PROGRESS`), which is the last point where a finished plan is
+still distinguishable from an emptied one. Deploying those three alone exposed
+a fourth: `equivalent_step_ids` keyed lineage on the whole step text, so
+rewriting a broken criterion — the only repair available — discarded the
+receipt proving the step was done, and `task_fab3ee26` died on
+`max_plan_revisions` after one tool call. Lineage is now keyed on the work,
+description and tools, amending the 62e2553 rule; a refusal detail phrased as
+an imperative also proved to re-fire every iteration, since details persist in
+`recent_observations`, and must read as a finding. A later run exposed the same
+lifetime bug in repaired `plan_rejected` events: they are now excluded from
+model context once a corrected plan commits, while remaining in the immutable
+audit log. Lookup augmentation now also covers `web_search` steps, giving a
+model that finds snippets insufficient a legal Firecrawl/Exa move inside the
+active step instead of a `tool_not_allowed` denial. Verified live on the
+running deployment: the weather question now returns a real forecast for the
+correct weekday in one tool call, and the AccuWeather URL that served "Tue,
+May 5" returns "Mon, Jul 27". Full offline suite 812 passed, lint and format
+clean.
+
 ## Architecture maintenance: decomposition and bridge consolidation (2026-07-26)
 
 Carried out all six steps of `TECH_DEBT_REMEDIATIONS_2026-07-26.md`, the

@@ -62,6 +62,30 @@ def _register_firecrawl(registry: ToolRegistry) -> None:
     )
 
 
+def _register_exa(registry: ToolRegistry) -> None:
+    registry.register_dynamic(
+        "exa",
+        ToolSpec(
+            tool_id="mcp.exa.get_contents",
+            description="Fetch the contents of one or more URLs.",
+            input_schema={
+                "type": "object",
+                "required": ["urls"],
+                "additionalProperties": False,
+                "properties": {"urls": {"type": "array", "items": {"type": "string"}}},
+            },
+            handler=lambda _workspace, _arguments: None,
+            receipt_class="transactional",
+            side_effect_level="external",
+            provider="MCP server exa",
+            hosts=("api.exa.ai",),
+            data_categories=("requested URL",),
+            mcp_server_id="server_exa",
+            mcp_tool_name="get_contents",
+        ),
+    )
+
+
 def _fetch_plan(tools: list[str]) -> dict:
     return {
         "steps": [
@@ -121,6 +145,52 @@ def test_fetch_step_gains_registered_fallback_tool():
         steps, registry=registry, allowed_tools={"web_fetch", "mcp.firecrawl.scrape"}
     )
     assert steps[0]["tools"] == ["web_fetch", "mcp.firecrawl.scrape"]
+
+
+def test_fetch_step_gains_exa_when_firecrawl_is_withdrawn():
+    """The production state on 2026-07-27: firecrawl disabled, exa still live.
+
+    A one-element fallback tuple left `web_fetch` steps with no legal move once
+    the firecrawl backend died, so every fetch step burned the revision budget
+    on `host_not_allowed` (task_0bc8c304). A second registered fallback keeps
+    the augmentation working when the first backend is gone.
+    """
+    registry = _external_registry()
+    _register_exa(registry)
+    steps = _fetch_plan(["web_fetch"])["steps"]
+    plan.augment_fetch_steps(
+        steps, registry=registry, allowed_tools={"web_fetch", "mcp.exa.get_contents"}
+    )
+    assert steps[0]["tools"] == ["web_fetch", "mcp.exa.get_contents"]
+
+
+def test_fetch_step_gains_every_registered_fallback_in_order():
+    registry = _external_registry()
+    _register_firecrawl(registry)
+    _register_exa(registry)
+    steps = _fetch_plan(["web_fetch"])["steps"]
+    plan.augment_fetch_steps(
+        steps,
+        registry=registry,
+        allowed_tools={"web_fetch", "mcp.firecrawl.scrape", "mcp.exa.get_contents"},
+    )
+    assert steps[0]["tools"] == ["web_fetch", "mcp.firecrawl.scrape", "mcp.exa.get_contents"]
+
+
+def test_search_step_gains_every_registered_content_fallback_in_order():
+    """A model that outgrows snippets must have a legal fetch move in the same step."""
+    registry = _external_registry()
+    _register_firecrawl(registry)
+    _register_exa(registry)
+    steps = _fetch_plan(["web_search"])["steps"]
+
+    plan.augment_fetch_steps(
+        steps,
+        registry=registry,
+        allowed_tools={"web_search", "mcp.firecrawl.scrape", "mcp.exa.get_contents"},
+    )
+
+    assert steps[0]["tools"] == ["web_search", "mcp.firecrawl.scrape", "mcp.exa.get_contents"]
 
 
 def test_fetch_step_fallback_is_not_duplicated():

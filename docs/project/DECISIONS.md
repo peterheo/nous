@@ -1,5 +1,141 @@
 # Decisions
 
+## A fetch tool must not answer from cache, and a dead evidence path must name a live one (2026-07-27)
+
+`task_e3d5d58e` ("what's the weather for Friday?") completed with an answer
+containing no forecast, and — worse — reported `87°/64°` as *today's* high and
+low, calling 2026-07-27 a Tuesday. Both numbers and the weekday came off a
+crawl of AccuWeather dated **Tue, May 5**. The task was confidently wrong
+rather than merely unhelpful, which is the part that makes this more than a
+usability defect. Three separate faults compounded; each is fixed here.
+
+**1. `mcp.exa.get_contents` served Exa's stored crawl.** The bridge posted
+`{"ids": [url], "text": true}` with no freshness control, so `/contents`
+returned whatever Exa last crawled, with nothing in the response saying how old
+it was. This was systemic, not incidental: `task_380154df` earlier the same day
+fetched AccuWeather, weather.com, and timeanddate.com through the same tool,
+got three stale pages, and gave up with "the weather sites returned stale or
+incomplete data" — the honest outcome, reached at a cost of 8 tool calls.
+`maxAgeHours: 0` now fetches the page live. Exa's `livecrawl` is the deprecated
+spelling of the same control and is deliberately not used. A content-fetch tool
+that silently answers from cache is worse than one that fails, so the live
+crawl is preferred and a failure is left visible; `published_date` is also
+carried through now, as `search` has always done, so a stale page is legible as
+stale downstream. Verified live: the same URL that returned "Tue, May 5" now
+returns "Mon, Jul 27" with a 7/27–8/5 forecast.
+
+**2. An unresolvable evidence path was reported as an ordinary miss.** The plan
+verified the fetch step with `latest.output.mcp_result.text`, but the exa
+bridge always wraps its row as `{"results": [...]}`, so the content sat at
+`latest.output.mcp_result.results.0.text` and the criterion could never hold.
+The refusal detail was the bare string `observational evidence`, which names
+neither the problem nor a remedy — the same defect class as the 62e2553
+unobserved-step remedy. `evaluate_observational` now distinguishes "the path is
+absent from the receipt" from "the path resolved to null/false", since only the
+first is repaired by writing a different path, and the refusal enumerates the
+paths the receipt actually carries. Offered paths are bounded (24, depth 6),
+exclude values that would fail anyway, and never name a path `plan` would
+reject, so the remedy is always legal.
+
+**3. A revision could reach done-ness by deleting the work.** Two refusals
+triggered a revision, and the revision returned a single step: the search step
+already completed, byte-identical. Lineage resolved it onto the earlier
+receipt, the plan read as finished, and the agent answered from what it had —
+dropping both the fetch that would have obtained the forecast and the step that
+would have reported it. `validate_plan` now rejects a revision whose every step
+is already complete (`P5_REVISION_PROGRESS`). This is the last point where "the
+plan finished" is still distinguishable from "the plan was emptied". A first
+plan is never subject to the rule, and a revision that keeps completed steps
+and adds work is unaffected.
+
+**Amendment to 62e2553: step lineage is keyed on the work, not the whole step
+text.** That entry made `equivalent_step_ids` match on description, tools, *and*
+completion criteria, so that "an edited step starts clean". Fix 2 above proved
+that too strong. Rewriting a criterion is the only repair for a dead evidence
+path, and under whole-text identity the repair discarded the very receipt
+proving the step was done; the replacement was then unobservable for a fresh
+reason. Deployed with only fixes 1–3, `task_fab3ee26` did exactly this and died
+on `max_plan_revisions` after one tool call, committing three identical plans.
+Identity is now description and tools alone. Criteria say how a step is
+checked, not what it does. Editing a description or a tool list still starts a
+step genuinely clean, which is the property 62e2553 wanted.
+
+**Also learned, and worth stating as a rule.** A refusal detail is an event, so
+it persists in `recent_observations` and is re-read on every later iteration.
+The first version of fix 2 ended "Return revise_plan with the criterion kept
+and its evidence rewritten to one of those" — an imperative, which the model
+re-executed each turn, revising to the same plan until the budget died. Refusal
+details must read as findings, not as standing orders. `tests/maintenance/
+test_unresolvable_evidence_repair.py` asserts this directly.
+
+The same persistence rule applies to plan-validation feedback, but its lifetime
+has a deterministic end. `task_9f3fba1f` repaired an initial
+`P2_EVIDENCE_REQUIRED` rejection and committed a valid plan; the old
+`plan_rejected` event nevertheless remained in every execution prompt, and the
+model committed three byte-identical revisions before its first tool call. The
+event was no longer a finding about the active plan. `recent_observations` now
+admits a `plan_rejected` row only when it is newer than the task's latest
+`plan_committed` or `plan_revised` event. The audit event remains immutable;
+only its query-time eligibility for model context ends when a corrected plan is
+published.
+
+Acceptance tests: `tests/maintenance/test_unresolvable_evidence_repair.py`,
+`tests/maintenance/test_revision_must_do_work.py`,
+`tests/maintenance/test_resolved_plan_rejection.py`, and the `/contents` body
+assertion in `tests/servers/test_firecrawl_exa_bridges.py`. Full offline suite
+812 passed; `ruff check` and `ruff format --check` clean. No schema, HTTP API,
+or §5.1 transaction contract moved, so this is patch-tier.
+
+## The content-fetch fallback is a list, not a single tool (2026-07-27)
+
+The 2026-07-24 entry ratified exactly one content-fetch fallback,
+`mcp.firecrawl.scrape`, so that a `web_fetch` step always had a legal move for
+arbitrary pages. Encoding a one-element list made the whole augmentation
+conditional on one backend surviving. Hours after the unreachable-backend
+withdrawal above disabled `firecrawl`, `augment_fetch_steps` began silently
+adding nothing, and the guarantee it exists to provide was gone with no signal.
+
+`task_0bc8c304` and `task_bf69565a` are the cost. Both planned `web_fetch`
+alone for a weather page, both were denied `host_not_allowed` — correctly, the
+egress allowlist holds only the two infrastructure hosts — and both exhausted
+`max_plan_revisions` re-planning into the same wall. Search was never the
+problem: plan versions 1 and 2 called `web_search` successfully. The tasks died
+for want of any registered way to read a page.
+
+`_FETCH_FALLBACK_TOOLS` now carries `mcp.exa.get_contents` alongside
+`mcp.firecrawl.scrape`. Both are ratified fallbacks; `augment_fetch_steps`
+already skipped any entry that is unregistered or not offered to the plan, so
+adding entries needs no other code change and each backend covers the others'
+absence. `mcp.exa.get_contents` was chosen because it is already a registered,
+enabled, credentialled tool with an ingest adapter
+(`harness/ingest/adapters.py`), and it demonstrably served this exact purpose
+in `task_380154df` at 01:12–01:13 on the same day.
+
+Follow-up task `task_9f3fba1f` exposed the other way the fallback could vanish:
+the planner put `web_search` alone in the lookup step, then correctly judged
+the snippets insufficient and called `mcp.firecrawl.scrape`. Admission denied
+the call as `tool_not_allowed` because augmentation applied only to steps
+naming `web_fetch`. The same fallback list now augments a step naming either
+`web_search` or `web_fetch`, so a model that outgrows snippets has a legal
+content-fetch move without first spending a revision.
+
+This widens availability, which the Phase 5 §9 stop lines constrain, so the
+limits are worth stating: the list is a hardcoded constant, no model output can
+extend it, and every entry must independently be a registered tool that the
+plan was already offered. Nothing here enables a server, relaxes a policy, or
+creates a credential. Adding a *new* backend to the list still requires
+registering and ratifying that server first, as an operator-recorded act.
+
+Peter also asked for Brave as a third backend. It is not built: there is no
+`servers/brave_bridge.py`, no credential, no egress allowlist entry, and no
+Phase 5 ratification. That is new server surface rather than a fix, so it is
+recorded here as requested and left unbuilt.
+
+Acceptance tests: `tests/m9/test_policy_denial_revision.py` — the withdrawn-
+firecrawl case reproduces the production state directly, and the search-step
+case proves both registered content backends are legal in the lookup step. No
+schema, API, or transaction contract moved, so this is patch-tier.
+
 ## Unreachable MCP backends withdraw their own tools (2026-07-27)
 
 `task_380154df` spent two of its three consecutive-failure strikes calling

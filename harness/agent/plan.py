@@ -71,8 +71,8 @@ _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "follow-up search or content-fetch tools in the lookup step or in a fallback step. Do not use "
     "latest.ok as proof that the returned content itself is adequate."
 )
-_FETCH_FALLBACK_TOOLS = ("mcp.firecrawl.scrape",)
-_RECEIPT_FIELDS = frozenset({"error", "ok", "output", "tool_id", "truncated"})
+_FETCH_FALLBACK_TOOLS = ("mcp.firecrawl.scrape", "mcp.exa.get_contents")
+_RECEIPT_FIELDS = validators.RECEIPT_FIELDS
 _EVIDENCE_PATH = re.compile(r"^latest\.(?:error|ok|tool_id|truncated|output(?:\.[A-Za-z0-9_-]+)*)$")
 
 
@@ -102,15 +102,19 @@ def augment_fetch_steps(
     registry: ToolRegistry,
     allowed_tools: set[str],
 ) -> None:
-    """Give web_fetch steps the ratified content-fetch fallback for arbitrary pages.
+    """Give web lookup steps every ratified content-fetch fallback.
 
-    web_fetch only reaches the egress allowlist's infrastructure hosts, so a
-    fetch step planned with it alone has no legal move for search-result URLs
-    (DECISIONS.md 2026-07-24). Mutates steps in place; a fallback tool that is
-    unregistered or not offered to this plan is skipped.
+    web_fetch only reaches the egress allowlist's infrastructure hosts, and
+    web_search snippets may not carry enough current information to answer.
+    A step planned with either tool alone therefore has no legal move for
+    fetching a search-result URL (DECISIONS.md 2026-07-24). Mutates steps in
+    place; a fallback tool that is unregistered or not offered to this plan is
+    skipped — so the list carries every ratified backend rather than one, and a
+    backend withdrawn for being unreachable leaves the others standing
+    (DECISIONS.md 2026-07-27).
     """
     for step in steps:
-        if "web_fetch" not in step["tools"]:
+        if not {"web_search", "web_fetch"}.intersection(step["tools"]):
             continue
         for tool_id in _FETCH_FALLBACK_TOOLS:
             if (
@@ -169,9 +173,34 @@ def validate_plan(
     task: tasks.Task,
     registry: ToolRegistry,
     allowed_tools: set[str] | None = None,
+    completed_identities: set[tuple[str, str]] | None = None,
 ) -> None:
     if not steps or len(steps) > int(task.budgets["max_steps"]):
         raise PlanRejected("P4_STEP_BUDGET")
+    if completed_identities is not None and all(
+        tasks.step_identity(step) in completed_identities for step in steps
+    ):
+        # A revision whose every step is already complete finishes the task the
+        # moment it commits: `equivalent_step_ids` resolves each replacement
+        # onto the receipt its predecessor earned, the plan reads as done, and
+        # the agent answers from whatever it had. task_e3d5d58e revised a
+        # search → fetch → report plan down to the completed search alone and
+        # reported a three-month-old page as today's forecast. This is the last
+        # point where "the plan finished" is still distinguishable from "the
+        # plan was emptied".
+        raise PlanRejected(
+            "P5_REVISION_PROGRESS",
+            {
+                "requirement": (
+                    "A revised plan must contain at least one step that is not already "
+                    "complete. Every step here repeats work this task has already done, so "
+                    "committing it would end the task without addressing what prompted the "
+                    "revision. Keep the completed steps that are still correct and add the "
+                    "step that obtains what is missing."
+                ),
+                "completed_steps": len(completed_identities),
+            },
+        )
     for step in steps:
         criteria = step["completion_criteria"]
         if not criteria:
@@ -291,6 +320,9 @@ async def produce(
     task = tasks.get(database, task_id)
     allowed_tools = allowed_tool_ids(registry, task.goal)
     capability_catalog = registry.capability_catalog(allowed_tools=set(allowed_tools))
+    # Only a revision can empty a plan of its remaining work; a first plan has
+    # no completed steps to rebuild itself from.
+    completed_identities = tasks.completed_step_identities(database, task_id) if revision else None
     for attempt in range(2):
         task = tasks.get(database, task_id)
         core_value = core.served(
@@ -323,7 +355,13 @@ async def produce(
             )
             steps = validate_plan_document(raw)
             augment_fetch_steps(steps, registry=registry, allowed_tools=set(allowed_tools))
-            validate_plan(steps, task=task, registry=registry, allowed_tools=set(allowed_tools))
+            validate_plan(
+                steps,
+                task=task,
+                registry=registry,
+                allowed_tools=set(allowed_tools),
+                completed_identities=completed_identities,
+            )
         except StructuredOutputError:
             last_rule = "P0_STRUCTURED_OUTPUT"
             last_detail = {"reason": "structured output did not match the schema"}

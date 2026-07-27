@@ -258,6 +258,7 @@ def test_exa_calls_search_and_contents_with_key_header_and_cap(tmp_path):
                     {
                         "title": "Content title",
                         "url": "https://result.test",
+                        "publishedDate": "2026-07-27",
                         "text": "B" * 220_000,
                     }
                 ]
@@ -288,6 +289,9 @@ def test_exa_calls_search_and_contents_with_key_header_and_cap(tmp_path):
             assert len(text.encode("utf-8")) <= 200_000
             contents = json.loads(text)
             assert contents["results"][0]["title"] == "Content title"
+            # Freshness has to be visible to the reader, not just requested
+            # upstream (task_e3d5d58e, 2026-07-27).
+            assert contents["results"][0]["published_date"] == "2026-07-27"
             assert contents["truncated"] is True
             assert result["structuredContent"] == contents
         finally:
@@ -301,7 +305,15 @@ def test_exa_calls_search_and_contents_with_key_header_and_cap(tmp_path):
         "contents": {"text": False},
     }
     assert vendor.requests[1]["path"] == "/contents"
-    assert vendor.requests[1]["body"] == {"ids": ["https://result.test"], "text": True}
+    # maxAgeHours=0 fetches the page now. Without it the endpoint serves Exa's
+    # stored crawl, which returned a three-month-old AccuWeather page for a
+    # "weather tomorrow" task and was reported to the user as current
+    # (task_e3d5d58e / task_380154df, 2026-07-27).
+    assert vendor.requests[1]["body"] == {
+        "ids": ["https://result.test"],
+        "text": True,
+        "maxAgeHours": 0,
+    }
 
 
 @pytest.mark.parametrize("bridge", ["firecrawl", "exa"])

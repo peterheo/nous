@@ -173,6 +173,39 @@ def _missing_observation_detail(step: tasks.PlanStep) -> str:
     )
 
 
+def _unresolved_evidence_detail(
+    database: Database, task_id: str, step: tasks.PlanStep, evidence: str
+) -> str:
+    """Answer a dead evidence path with the paths this receipt actually has.
+
+    The step's tool succeeded and the answer is sitting in the receipt, but the
+    criterion addresses a path that is not in it, so no number of further calls
+    can ever complete the step. Reported as the bare "observational evidence"
+    this reads as an ordinary miss: the model retries, refuses twice, and the
+    plan is revised away along with the work (task_e3d5d58e).
+    """
+    receipt = validators.step_observation(database, task_id=task_id, step_id=step.step_id)
+    paths = validators.resolvable_paths(receipt) if receipt is not None else []
+    opening = (
+        f'the evidence path "{evidence}" does not resolve in this step\'s receipt, so this '
+        "criterion can never hold however often the tool succeeds"
+    )
+    if not paths:
+        return (
+            f"{opening}, and the receipt carries no field that could satisfy it either. Only "
+            "a different tool call or a different criterion can settle this step"
+        )
+    # Phrased as a finding, not as an order. This detail is an event, so it
+    # stays in `recent_observations` and is re-read on every later iteration; an
+    # imperative here became a standing instruction the model re-executed,
+    # revising to the same plan until the budget died (task_fab3ee26).
+    return (
+        f"{opening}. Paths that do resolve in it: {', '.join(paths)}. A revision that rewrites "
+        "this criterion's evidence to one of those keeps the observation already recorded for "
+        "this step, because lineage follows the step's description and tools"
+    )
+
+
 def evaluate_criteria(
     database: Database,
     task_id: str,
@@ -205,6 +238,8 @@ def evaluate_criteria(
             detail = result.detail
             if detail == validators.NO_STEP_OBSERVATION:
                 detail = _missing_observation_detail(step)
+            elif detail == validators.UNRESOLVED_EVIDENCE:
+                detail = _unresolved_evidence_detail(database, task_id, step, criterion["evidence"])
             failures.append({"criterion": criterion["text"], "detail": detail})
     return failures, claims
 

@@ -843,7 +843,7 @@ def active_step(database: Database, task_id: str) -> PlanStep | None:
 
 
 def equivalent_step_ids(database: Database, step_id: str) -> list[str]:
-    """Step ids across the task whose plan text is byte-identical to ``step_id``.
+    """Step ids across the task describing the same work as ``step_id``.
 
     A revision mints a fresh `step_id` for every step it writes, including the
     ones it leaves untouched, so work already done for an unchanged step becomes
@@ -852,14 +852,18 @@ def equivalent_step_ids(database: Database, step_id: str) -> list[str]:
     repointed — the lineage is resolved at read time instead, leaving every plan
     version exactly as it was committed.
 
-    Identity is the whole step text: description, tools, and completion
-    criteria, all compared as the canonical JSON already stored. A revision that
-    edits a step in any way therefore gets a genuinely fresh step with no
-    inherited history, and only a step the revision left alone keeps its own.
+    Identity is the work — description and tools — and deliberately not the
+    completion criteria. Criteria say how a step is checked, not what it does,
+    and the only repair for an evidence path that cannot resolve is a revision
+    that rewrites the criterion. Keying on criteria too made that repair discard
+    the very receipt proving the step was done, so the replacement step was
+    unobservable for a new reason and the model revised again until the budget
+    died (task_fab3ee26, 2026-07-27). Editing a step's description or its tools
+    still starts it genuinely clean.
     """
     with closing(database.connect()) as connection:
         row = connection.execute(
-            "SELECT s.description, s.tools, s.completion_criteria, p.task_id "
+            "SELECT s.description, s.tools, p.task_id "
             "FROM plan_steps s JOIN plans p ON p.plan_id = s.plan_id WHERE s.step_id = ?",
             (step_id,),
         ).fetchone()
@@ -867,11 +871,33 @@ def equivalent_step_ids(database: Database, step_id: str) -> list[str]:
             return [step_id]
         rows = connection.execute(
             "SELECT s.step_id FROM plan_steps s JOIN plans p ON p.plan_id = s.plan_id "
-            "WHERE p.task_id = ? AND s.description = ? AND s.tools = ? "
-            "AND s.completion_criteria = ? ORDER BY p.version",
-            (row["task_id"], row["description"], row["tools"], row["completion_criteria"]),
+            "WHERE p.task_id = ? AND s.description = ? AND s.tools = ? ORDER BY p.version",
+            (row["task_id"], row["description"], row["tools"]),
         ).fetchall()
     return [value["step_id"] for value in rows]
+
+
+def step_identity(step: Json) -> tuple[str, str]:
+    """The identity `equivalent_step_ids` matches on, for a step not yet committed.
+
+    Built from the same columns and the same canonical JSON that `commit_plan`
+    writes, so a proposed step and a stored one compare equal exactly when the
+    stored one would inherit the other's lineage.
+    """
+    assert isinstance(step, dict)
+    return (str(step["description"]), canonical_json(step["tools"]))
+
+
+def completed_step_identities(database: Database, task_id: str) -> set[tuple[str, str]]:
+    """Work of every step this task has already completed, in any plan version."""
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT s.description, s.tools FROM plan_steps s "
+            "JOIN plans p ON p.plan_id = s.plan_id "
+            "WHERE p.task_id = ? AND s.status = 'completed'",
+            (task_id,),
+        ).fetchall()
+    return {(row["description"], row["tools"]) for row in rows}
 
 
 def complete_step(
@@ -1574,11 +1600,19 @@ def recent_observations(database: Database, task_id: str, *, limit: int = 12) ->
             "WHERE task_id = ? AND receipt IS NOT NULL ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             (task_id, limit),
         ).fetchall()
+        # A successful plan publication resolves every earlier plan rejection.
+        # Keeping its imperative repair payload in execution context made the
+        # model revise the corrected plan repeatedly (task_9f3fba1f).
         event_rows = connection.execute(
             "SELECT type, payload, created_at FROM events WHERE task_id = ? AND type IN "
             "('invalid_decision_output','action_denied','loop_detected','decision_refused',"
-            "'user_replied','plan_rejected') ORDER BY event_seq DESC LIMIT ?",
-            (task_id, limit),
+            "'user_replied','plan_rejected') "
+            "AND (type != 'plan_rejected' OR event_seq > COALESCE(("
+            "SELECT MAX(boundary.event_seq) FROM events AS boundary "
+            "WHERE boundary.task_id = ? "
+            "AND boundary.type IN ('plan_committed','plan_revised')), 0)) "
+            "ORDER BY event_seq DESC LIMIT ?",
+            (task_id, task_id, limit),
         ).fetchall()
     values = [
         {

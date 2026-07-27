@@ -22,6 +22,19 @@ REGISTERED = frozenset(
 # is repairable — the model can call the tool.
 NO_STEP_OBSERVATION = "no observation for this step"
 
+# The step has a receipt but the criterion addresses a path that is not in it.
+# Distinct from a path that resolves to null/false: only this one is repaired by
+# writing a different path, and calling the tool again cannot help.
+UNRESOLVED_EVIDENCE = "evidence path absent from the receipt"
+
+# The receipt envelope. `plan` validates written evidence against this same set,
+# and `resolvable_paths` will not offer a path outside it.
+RECEIPT_FIELDS = frozenset({"error", "ok", "output", "tool_id", "truncated"})
+
+MAX_RESOLVABLE_PATHS = 24
+_MAX_EVIDENCE_DEPTH = 6
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
+
 
 @dataclass(frozen=True, slots=True)
 class ValidationResult:
@@ -173,9 +186,55 @@ def evaluate(
     return ValidationResult(False, "unknown or malformed validator")
 
 
+def step_observation(database: Database, *, task_id: str, step_id: str) -> dict[str, Any] | None:
+    """The latest receipt for this step, following its lineage across revisions."""
+    return _observation(database, task_id, "latest", step_id=step_id)
+
+
 def has_step_observation(database: Database, *, task_id: str, step_id: str) -> bool:
     """Whether any tool has produced a receipt for this step, lineage included."""
-    return _observation(database, task_id, "latest", step_id=step_id) is not None
+    return step_observation(database, task_id=task_id, step_id=step_id) is not None
+
+
+def resolvable_paths(receipt: Any) -> list[str]:
+    """Evidence paths into ``receipt`` that an observational criterion could satisfy.
+
+    Offered to the model when the path it wrote does not resolve, so that the
+    refusal names the legal alternative instead of only the violation. A
+    criterion passes on a value that is neither absent, null, nor false, so
+    paths to null and false are left out — offering them would move the refusal
+    rather than end it.
+
+    Lists contribute index 0 only: the planner needs the shape, not an
+    enumeration. Depth, count, and segment spelling are all bounded because the
+    keys come from tool output, and a path outside `RECEIPT_FIELDS` or using
+    segments `plan` will not accept is never offered.
+    """
+    found: list[str] = []
+
+    def walk(value: Any, prefix: str, depth: int) -> None:
+        if len(found) >= MAX_RESOLVABLE_PATHS or depth > _MAX_EVIDENCE_DEPTH:
+            return
+        if isinstance(value, dict):
+            items: list[tuple[str, Any]] = [(str(key), item) for key, item in value.items()]
+        elif isinstance(value, list):
+            items = [("0", value[0])] if value else []
+        else:
+            return
+        for key, child in items:
+            if len(found) >= MAX_RESOLVABLE_PATHS:
+                return
+            if _PATH_SEGMENT.fullmatch(key) is None:
+                continue
+            if depth == 1 and key not in RECEIPT_FIELDS:
+                continue
+            path = f"{prefix}.{key}"
+            if child is not None and child is not False:
+                found.append(path)
+            walk(child, path, depth + 1)
+
+    walk(receipt, "latest", 1)
+    return found
 
 
 def evaluate_observational(
@@ -199,6 +258,8 @@ def evaluate_observational(
             False, NO_STEP_OBSERVATION if action_id == "latest" else "observation not found"
         )
     found, value = _field(receipt, path)
-    return ValidationResult(
-        found and value is not None and value is not False, "observational evidence"
-    )
+    if not found:
+        # Repairable only by rewriting the path, so it must not be reported as
+        # the same failure as a path that resolves to nothing useful.
+        return ValidationResult(False, UNRESOLVED_EVIDENCE)
+    return ValidationResult(value is not None and value is not False, "observational evidence")

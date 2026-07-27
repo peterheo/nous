@@ -152,7 +152,14 @@ def tool_get_contents(
     config: argparse.Namespace, arguments: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
     url = _public_url(arguments)
-    response = _post(config, "/contents", {"ids": [url], "text": True})
+    # maxAgeHours=0 fetches the page now. Omitted, /contents serves Exa's stored
+    # crawl with nothing in the response saying how old it is: a "weather
+    # tomorrow" task got a three-month-old AccuWeather page, read the weekday
+    # off it, and reported it to the user as today's forecast (task_e3d5d58e,
+    # 2026-07-27). A fetch tool that silently answers from cache is worse than
+    # one that fails, so prefer the live crawl and let a failure be visible.
+    # `livecrawl` is the deprecated spelling of the same control.
+    response = _post(config, "/contents", {"ids": [url], "text": True, "maxAgeHours": 0})
     rows = response.get("results")
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
         raise BridgeError("upstream_invalid_shape")
@@ -165,6 +172,9 @@ def tool_get_contents(
             "text": text,
             "title": clean_string(row.get("title"), maximum=2000),
             "url": clean_string(row.get("url"), maximum=4096) or url,
+            # Carried through so a stale page is legible as stale downstream;
+            # `search` has always rendered it.
+            "published_date": clean_string(row.get("publishedDate"), maximum=64),
         },
         os.environ.get("MCP_CREDENTIAL", ""),
     )
