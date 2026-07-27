@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from harness.agent import validators
+from harness.agent.execution import build_decision_instruction
 from harness.agent.loop import run_iteration
 from harness.agent.schema import (
     DECISION_SCHEMA_NAME,
@@ -281,3 +282,13 @@ def test_latest_observation_is_scoped_to_its_plan_step(runtime):
 
     assert first_result.passed is True
     assert second_result.passed is False
+
+
+def test_ready_step_instruction_advances_to_a_planned_fallback_stage():
+    instruction = build_decision_instruction(
+        all_steps_complete=False,
+        active_step_ready=True,
+    )
+
+    assert "later plan step" in instruction
+    assert "complete_step" in instruction

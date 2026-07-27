@@ -193,6 +193,41 @@ def test_search_step_gains_every_registered_content_fallback_in_order():
     assert steps[0]["tools"] == ["web_search", "mcp.firecrawl.scrape", "mcp.exa.get_contents"]
 
 
+def test_search_step_does_not_duplicate_an_explicit_later_fetch_stage():
+    """Keep heterogeneous receipts in separate steps when the planner already did."""
+    registry = _external_registry()
+    _register_firecrawl(registry)
+    _register_exa(registry)
+    steps = [
+        *_fetch_plan(["web_search"])["steps"],
+        *_fetch_plan(["mcp.firecrawl.scrape", "mcp.exa.get_contents"])["steps"],
+    ]
+
+    plan.augment_fetch_steps(
+        steps,
+        registry=registry,
+        allowed_tools={"web_search", "mcp.firecrawl.scrape", "mcp.exa.get_contents"},
+    )
+
+    assert steps[0]["tools"] == ["web_search"]
+    assert steps[1]["tools"] == ["mcp.firecrawl.scrape", "mcp.exa.get_contents"]
+
+
+def test_content_fetch_stage_gains_the_other_registered_backend():
+    registry = _external_registry()
+    _register_firecrawl(registry)
+    _register_exa(registry)
+    steps = _fetch_plan(["mcp.firecrawl.scrape"])["steps"]
+
+    plan.augment_fetch_steps(
+        steps,
+        registry=registry,
+        allowed_tools={"mcp.firecrawl.scrape", "mcp.exa.get_contents"},
+    )
+
+    assert steps[0]["tools"] == ["mcp.firecrawl.scrape", "mcp.exa.get_contents"]
+
+
 def test_fetch_step_fallback_is_not_duplicated():
     registry = _external_registry()
     _register_firecrawl(registry)

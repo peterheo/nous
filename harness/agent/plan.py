@@ -113,9 +113,20 @@ def augment_fetch_steps(
     backend withdrawn for being unreachable leaves the others standing
     (DECISIONS.md 2026-07-27).
     """
-    for step in steps:
-        if not {"web_search", "web_fetch"}.intersection(step["tools"]):
+    for index, step in enumerate(steps):
+        lookup_tools = set(step["tools"])
+        if not (
+            {"web_search", "web_fetch"}.intersection(lookup_tools)
+            or lookup_tools.intersection(_FETCH_FALLBACK_TOOLS)
+        ):
             continue
+        if "web_search" in step["tools"] and "web_fetch" not in step["tools"]:
+            later_tools = {tool_id for later in steps[index + 1 :] for tool_id in later["tools"]}
+            if any(tool_id in later_tools for tool_id in _FETCH_FALLBACK_TOOLS):
+                # The planner already kept search and fetch receipts in separate
+                # stages. Do not collapse them back into one step or make the
+                # search step perform the explicitly planned fallback early.
+                continue
         for tool_id in _FETCH_FALLBACK_TOOLS:
             if (
                 tool_id not in step["tools"]

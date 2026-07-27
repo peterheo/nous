@@ -119,18 +119,8 @@ def _observation(
     step_id: str | None = None,
 ) -> dict[str, Any] | None:
     if action_id == "latest":
-        # Follow the step's lineage rather than its identity alone: a plan
-        # revision replaces every step id, so a step the revision left untouched
-        # would otherwise lose the work already done for it and could never be
-        # completed. `equivalent_step_ids` matches on the full step text, so an
-        # edited step still starts clean.
-        scope = None if step_id is None else set(tasks.equivalent_step_ids(database, step_id))
-        actions = [
-            action
-            for action in tasks.list_actions(database, task_id)
-            if action.receipt is not None and (scope is None or action.step_id in scope)
-        ]
-        return actions[-1].receipt if actions else None
+        receipts = _observations(database, task_id, step_id=step_id)
+        return receipts[-1] if receipts else None
     try:
         action = tasks.get_action(database, action_id)
     except tasks.ActionNotFound:
@@ -138,6 +128,24 @@ def _observation(
     if action.task_id != task_id:
         return None
     return action.receipt
+
+
+def _observations(
+    database: Database,
+    task_id: str,
+    *,
+    step_id: str | None,
+) -> list[dict[str, Any]]:
+    """Receipts in durable order, optionally scoped across a step's lineage."""
+    # A revision replaces every step id. Follow work-equivalent ids so criteria
+    # keep the receipts already earned by an unchanged step or a criterion-only
+    # repair, while a description/tool edit still starts clean.
+    scope = None if step_id is None else set(tasks.equivalent_step_ids(database, step_id))
+    return [
+        action.receipt
+        for action in tasks.list_actions(database, task_id)
+        if action.receipt is not None and (scope is None or action.step_id in scope)
+    ]
 
 
 def evaluate(
@@ -248,6 +256,24 @@ def evaluate_observational(
     action_id, separator, path = evidence.partition(".")
     if not separator:
         return ValidationResult(False, "invalid evidence path")
+    receipts = (
+        _observations(database, task_id, step_id=step_id)
+        if action_id == "latest" and step_id is not None
+        else []
+    )
+    if receipts:
+        # A step may legally use tools with different receipt envelopes. Resolve
+        # each path against the newest receipt that carries it: a later MCP fetch
+        # must not erase an earlier HTTP-search observation. When two receipts
+        # carry the same path, the newer value still wins.
+        for receipt in reversed(receipts):
+            found, value = _field(receipt, path)
+            if found:
+                return ValidationResult(
+                    value is not None and value is not False, "observational evidence"
+                )
+        return ValidationResult(False, UNRESOLVED_EVIDENCE)
+
     receipt = _observation(database, task_id, action_id, step_id=step_id)
     if receipt is None:
         # Distinguish "this step has produced no observation at all" from "the

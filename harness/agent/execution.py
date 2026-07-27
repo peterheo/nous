@@ -62,9 +62,11 @@ def build_decision_instruction(
         return (
             "The active step's completion criteria are mechanically satisfied by durable "
             "evidence. Check whether the observation is semantically sufficient for the user's "
-            "actual goal. If it is sufficient, return complete_step. If it is missing requested "
-            "facts, stale, or contradictory, call an allowed tool with better arguments or return "
-            "revise_plan. Do not return finish or repeat an identical tool call."
+            "actual goal. If it is sufficient, return complete_step. If a later plan step is "
+            "already designed to obtain facts missing here, return complete_step now so that "
+            "planned fallback becomes active. Otherwise, if the result is stale, contradictory, "
+            "or incomplete, call a tool allowed by this active step with better arguments or "
+            "return revise_plan. Do not return finish or repeat an identical tool call."
         )
     return "Choose exactly one next decision for the active plan step."
 
