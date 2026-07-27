@@ -152,6 +152,27 @@ def budget_failure(database: Database, task: tasks.Task, *, trace_id: str) -> bo
     return True
 
 
+def _missing_observation_detail(step: tasks.PlanStep) -> str:
+    """Say what to do about an unobserved step, not just that it is unobserved.
+
+    "observation not found" reads, to a model whose context still shows a
+    successful call from another step, like the harness losing a result it can
+    plainly see. It repeats `complete_step` instead of calling the tool, and the
+    step dies unobserved (task_bf69565a).
+    """
+    if not step.tools:
+        return (
+            "no tool has run for this step and the step permits none, so an observational "
+            "criterion can never hold here — return revise_plan"
+        )
+    names = " or ".join(step.tools)
+    return (
+        "no tool has run for this step yet, so there is nothing to observe. A result shown in "
+        f"your context from another step does not count for this one: call {names} for this "
+        "step before completing it"
+    )
+
+
 def evaluate_criteria(
     database: Database,
     task_id: str,
@@ -181,7 +202,10 @@ def evaluate_criteria(
                 step_id=step.step_id,
             )
         if not result.passed:
-            failures.append({"criterion": criterion["text"], "detail": result.detail})
+            detail = result.detail
+            if detail == validators.NO_STEP_OBSERVATION:
+                detail = _missing_observation_detail(step)
+            failures.append({"criterion": criterion["text"], "detail": detail})
     return failures, claims
 
 

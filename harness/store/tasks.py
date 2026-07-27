@@ -842,6 +842,38 @@ def active_step(database: Database, task_id: str) -> PlanStep | None:
     )
 
 
+def equivalent_step_ids(database: Database, step_id: str) -> list[str]:
+    """Step ids across the task whose plan text is byte-identical to ``step_id``.
+
+    A revision mints a fresh `step_id` for every step it writes, including the
+    ones it leaves untouched, so work already done for an unchanged step becomes
+    invisible to its replacement. `step_id` is a primary key and `actions`
+    references it, so the identity cannot be reused and the rows must not be
+    repointed — the lineage is resolved at read time instead, leaving every plan
+    version exactly as it was committed.
+
+    Identity is the whole step text: description, tools, and completion
+    criteria, all compared as the canonical JSON already stored. A revision that
+    edits a step in any way therefore gets a genuinely fresh step with no
+    inherited history, and only a step the revision left alone keeps its own.
+    """
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT s.description, s.tools, s.completion_criteria, p.task_id "
+            "FROM plan_steps s JOIN plans p ON p.plan_id = s.plan_id WHERE s.step_id = ?",
+            (step_id,),
+        ).fetchone()
+        if row is None:
+            return [step_id]
+        rows = connection.execute(
+            "SELECT s.step_id FROM plan_steps s JOIN plans p ON p.plan_id = s.plan_id "
+            "WHERE p.task_id = ? AND s.description = ? AND s.tools = ? "
+            "AND s.completion_criteria = ? ORDER BY p.version",
+            (row["task_id"], row["description"], row["tools"], row["completion_criteria"]),
+        ).fetchall()
+    return [value["step_id"] for value in rows]
+
+
 def complete_step(
     database: Database,
     task_id: str,
@@ -1538,7 +1570,7 @@ def enqueue_step(
 def recent_observations(database: Database, task_id: str, *, limit: int = 12) -> list[Json]:
     with closing(database.connect()) as connection:
         action_rows = connection.execute(
-            "SELECT action_id, tool_id, status, receipt, updated_at FROM actions "
+            "SELECT action_id, step_id, tool_id, status, receipt, updated_at FROM actions "
             "WHERE task_id = ? AND receipt IS NOT NULL ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             (task_id, limit),
         ).fetchall()
@@ -1552,6 +1584,12 @@ def recent_observations(database: Database, task_id: str, *, limit: int = 12) ->
         {
             "kind": "action",
             "action_id": row["action_id"],
+            # Observations are task-wide but completion criteria resolve `latest`
+            # per step, so an observation from another step can look like
+            # evidence the active step does not actually have. Naming the step
+            # each receipt belongs to makes that boundary visible rather than
+            # something the model has to infer from a refusal.
+            "step_id": row["step_id"],
             "tool_id": row["tool_id"],
             "status": row["status"],
             "receipt": json.loads(row["receipt"]),

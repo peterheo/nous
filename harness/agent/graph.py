@@ -12,7 +12,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from harness.agent import plan
+from harness.agent import plan, validators
 from harness.agent.checkpoint import NousSQLiteSaver
 from harness.agent.context import assemble_agent_context
 from harness.agent.execution import (
@@ -852,6 +852,27 @@ async def refuse_completion(state: IterationState, deps: IterationDeps) -> dict[
         event_type="loop_detected",
         payload={"reason": "repeated_completion_refusal", "step_id": step.step_id},
     )
+    if not validators.has_step_observation(
+        deps.database, task_id=state["task_id"], step_id=step.step_id
+    ):
+        # Revising is the wrong remedy here and actively feeds the loop: a
+        # revision writes fresh step ids, so the replacement step is unobserved
+        # for exactly the same reason and the next refusal is identical. The
+        # repair is to call the tool, which the refusal detail now says. Strike
+        # rather than revise so ignoring that is bounded by
+        # `max_consecutive_failures` instead of burning a plan revision.
+        #
+        # Recorded under its own event type on purpose: a second
+        # `decision_refused` row would become the `previous` payload compared
+        # above and would stop the next repeat being detected at all.
+        tasks.record_strike(
+            deps.database,
+            state["task_id"],
+            trace_id=state["trace_id"],
+            event_type="completion_without_tool_call",
+            payload={"step_id": step.step_id, "tools": list(step.tools)},
+        )
+        return {"route": "ok"}
     current = tasks.get(deps.database, state["task_id"])
     if int(current.spent.get("revisions", 0)) < int(current.budgets["max_plan_revisions"]):
         return {"route": "revise"}

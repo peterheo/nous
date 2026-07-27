@@ -17,6 +17,11 @@ REGISTERED = frozenset(
     {"file_exists", "file_contains", "observation_equals", "observation_field_true"}
 )
 
+# `latest` resolved to nothing: no tool has run for this step in any plan
+# version. Distinct from a named action id that does not exist, because this one
+# is repairable — the model can call the tool.
+NO_STEP_OBSERVATION = "no observation for this step"
+
 
 @dataclass(frozen=True, slots=True)
 class ValidationResult:
@@ -101,10 +106,16 @@ def _observation(
     step_id: str | None = None,
 ) -> dict[str, Any] | None:
     if action_id == "latest":
+        # Follow the step's lineage rather than its identity alone: a plan
+        # revision replaces every step id, so a step the revision left untouched
+        # would otherwise lose the work already done for it and could never be
+        # completed. `equivalent_step_ids` matches on the full step text, so an
+        # edited step still starts clean.
+        scope = None if step_id is None else set(tasks.equivalent_step_ids(database, step_id))
         actions = [
             action
             for action in tasks.list_actions(database, task_id)
-            if action.receipt is not None and (step_id is None or action.step_id == step_id)
+            if action.receipt is not None and (scope is None or action.step_id in scope)
         ]
         return actions[-1].receipt if actions else None
     try:
@@ -145,14 +156,12 @@ def evaluate(
             expected_count = 3 if name == "observation_equals" else 2
             if len(arguments) != expected_count:
                 return ValidationResult(False, "invalid validator arguments")
-            receipt = _observation(
-                database,
-                task_id,
-                str(_literal(arguments[0])),
-                step_id=step_id,
-            )
+            target = str(_literal(arguments[0]))
+            receipt = _observation(database, task_id, target, step_id=step_id)
             if receipt is None:
-                return ValidationResult(False, "observation not found")
+                return ValidationResult(
+                    False, NO_STEP_OBSERVATION if target == "latest" else "observation not found"
+                )
             found, value = _field(receipt, str(_literal(arguments[1])))
             if name == "observation_equals":
                 return ValidationResult(
@@ -162,6 +171,11 @@ def evaluate(
     except (OSError, PathDeniedError, ValueError):
         return ValidationResult(False, "validator policy or I/O failure")
     return ValidationResult(False, "unknown or malformed validator")
+
+
+def has_step_observation(database: Database, *, task_id: str, step_id: str) -> bool:
+    """Whether any tool has produced a receipt for this step, lineage included."""
+    return _observation(database, task_id, "latest", step_id=step_id) is not None
 
 
 def evaluate_observational(
@@ -177,7 +191,13 @@ def evaluate_observational(
         return ValidationResult(False, "invalid evidence path")
     receipt = _observation(database, task_id, action_id, step_id=step_id)
     if receipt is None:
-        return ValidationResult(False, "observation not found")
+        # Distinguish "this step has produced no observation at all" from "the
+        # action id you named does not exist". Only the first is repairable by
+        # calling the tool, and `evaluate_criteria` renders it as that
+        # instruction.
+        return ValidationResult(
+            False, NO_STEP_OBSERVATION if action_id == "latest" else "observation not found"
+        )
     found, value = _field(receipt, path)
     return ValidationResult(
         found and value is not None and value is not False, "observational evidence"

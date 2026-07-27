@@ -1134,10 +1134,13 @@ async def test_repeated_completion_refusal_revises_plan(runtime):
     fake.add_structured_sequence(
         DECISION_SCHEMA_NAME,
         [
+            # `zone`, not `timezone`: with the wrong argument name the call is
+            # denied, the step never gets an observation, and this exercises the
+            # unobserved-step path instead of the plan revision it is named for.
             {
                 "decision": "call_tool",
                 "tool_id": "get_current_time",
-                "arguments": {"timezone": "local"},
+                "arguments": {"zone": "local"},
             },
             {"decision": "complete_step"},
             {"decision": "complete_step"},
