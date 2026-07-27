@@ -162,8 +162,22 @@ def validate_decision_document(value: object) -> dict[str, Any]:
             value.get("arguments"), dict
         ):
             raise SchemaValueError("call_tool_fields")
-    if decision in {"ask_user", "fail"} and not isinstance(value.get("message"), str):
-        raise SchemaValueError(f"{decision}_message")
+    if decision == "ask_user" and not isinstance(value.get("message"), str):
+        # A question with no text is useless to the operator, and there is no
+        # sensible default, so this stays a repairable rejection.
+        raise SchemaValueError("ask_user_message")
+    if decision == "fail":
+        # `message` is explanatory only — the task fails either way. Rejecting a
+        # give-up decision over a missing string burnt a consecutive-failure
+        # strike per retry, so a task that asked to fail gracefully died as
+        # "budget exhausted" instead. Default it rather than raise.
+        message = value.get("message")
+        value = dict(value)
+        value["message"] = (
+            message.strip()
+            if isinstance(message, str) and message.strip()
+            else "the model reported failure without a stated reason"
+        )
     if decision == "finish":
         result = value.get("result")
         if not isinstance(result, str) or not result.strip():

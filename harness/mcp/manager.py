@@ -25,6 +25,12 @@ from harness.tools.registry import ToolRegistry, ToolSpec
 
 _SERVER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
+# The one bridge error that means "the upstream this server proxies is not
+# answering" rather than "the model called the tool wrongly". `http_bridge`
+# raises it for URLError/OSError only, and `stdio_mcp` returns its text
+# verbatim, so it is a stable, credential-free signal about server health.
+_UNREACHABLE_REASON = "upstream_transport_error"
+
 
 class MCPHTTPTransport(httpx.AsyncBaseTransport):
     """Adapt SDK HTTP requests to the existing exact-host egress executor."""
@@ -140,6 +146,7 @@ class MCPManager:
         self._clients: dict[str, MCPClient] = {}
         self._tools: dict[str, list[MCPTool]] = {}
         self._configs: dict[str, ServerConfig] = {}
+        self._unreachable: dict[str, int] = {}
 
     def _event(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.database is None:
@@ -363,6 +370,7 @@ class MCPManager:
         old = self._clients.pop(config.name, None)
         self._clients[config.name] = client
         self._configs[config.name] = config
+        self._unreachable.pop(config.name, None)
         if old is not None:
             await old.disconnect()
         self._event("mcp_server_connected", {"name": config.name})
@@ -374,6 +382,7 @@ class MCPManager:
         client = self._clients.pop(name, None)
         self._tools.pop(name, None)
         config = self._configs.pop(name, None)
+        self._unreachable.pop(name, None)
         if self.registry is not None:
             self.registry.swap_dynamic(name, [])
         if client is not None:
@@ -405,7 +414,7 @@ class MCPManager:
             raise RuntimeError("mcp_server_removed")
         if credential is None:
             try:
-                return await client.call_tool(tool, arguments)
+                result = await client.call_tool(tool, arguments)
             except Exception:
                 # Restart the dead session for future actions; never replay the
                 # failed action that exposed the crash.
@@ -415,12 +424,42 @@ class MCPManager:
                 except Exception:
                     pass
                 raise
-        ephemeral = self.client_factory()
-        await ephemeral.connect(replace(config, credential=credential))
-        try:
-            return await ephemeral.call_tool(tool, arguments)
-        finally:
-            await ephemeral.disconnect()
+        else:
+            ephemeral = self.client_factory()
+            await ephemeral.connect(replace(config, credential=credential))
+            try:
+                result = await ephemeral.call_tool(tool, arguments)
+            finally:
+                await ephemeral.disconnect()
+        await self._note_reachability(server, result)
+        return result
+
+    async def _note_reachability(self, server: str, result: MCPCallResult) -> None:
+        """Withdraw a server's tools once its upstream stops answering.
+
+        A stdio bridge is a local process that keeps connecting long after the
+        HTTP backend it proxies has died, so neither `connect` nor the operator
+        `test` surface notices. The tools stay in the catalog, the planner keeps
+        selecting them, and every call spends a task's consecutive-failure
+        budget on a backend that cannot answer.
+
+        This narrows availability and never widens it: nothing here can add,
+        enable, or reconfigure a server, and the trigger is a transport failure
+        the harness observed, never server-supplied content. The
+        `mcp_servers.enabled` row is deliberately left alone, so the withdrawal
+        lasts this process only — a restart reconnects, and the operator can
+        restore it sooner with `mcp ... enable`.
+        """
+        if not (result.is_error and _UNREACHABLE_REASON in result.content):
+            self._unreachable.pop(server, None)
+            return
+        count = self._unreachable.get(server, 0) + 1
+        self._unreachable[server] = count
+        if count < self.settings.unreachable_call_limit:
+            return
+        self._unreachable.pop(server, None)
+        self._event("mcp_server_unreachable", {"name": server, "consecutive_failures": count})
+        await self.disconnect(server)
 
     def client(self, name: str) -> MCPClient | None:
         return self._clients.get(name)

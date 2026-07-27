@@ -131,6 +131,10 @@ class MCPSettings(_Config):
     max_tools_per_server: int = Field(default=64, gt=0)
     description_max_chars: int = Field(default=500, gt=0)
     schema_max_bytes: int = Field(default=16_384, gt=0)
+    # Consecutive unreachable-upstream calls before a server's tools are
+    # withdrawn from the catalog. Below `max_consecutive_failures` (3) so a
+    # dead backend stops costing task strikes before it kills the task.
+    unreachable_call_limit: int = Field(default=2, gt=0)
 
 
 class ScheduleSettings(_Config):

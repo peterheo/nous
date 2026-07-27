@@ -102,6 +102,10 @@ default_output_limit_bytes = 200000
 max_tools_per_server = 64
 description_max_chars = 500
 schema_max_bytes = 16384
+# Consecutive unreachable-upstream calls before a server's tools leave the
+# catalog (2026-07-27). Below max_consecutive_failures so a dead backend stops
+# costing task strikes before it kills the task.
+unreachable_call_limit = 2
 
 [schedules]
 # Enabled 2026-07-25 (DECISIONS.md) — the first production activation of

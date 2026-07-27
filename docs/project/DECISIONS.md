@@ -1,5 +1,47 @@
 # Decisions
 
+## Unreachable MCP backends withdraw their own tools (2026-07-27)
+
+`task_380154df` spent two of its three consecutive-failure strikes calling
+`mcp.firecrawl.scrape` against a backend whose containers had been OOM-dead
+(exit 137) for five days. The blind spot is structural rather than a bug: a
+stdio bridge is a local process that keeps connecting long after the HTTP
+backend it proxies has died, so `connect` — and therefore both the operator
+`enable` and `test` surfaces — report success against a corpse. Only a
+`tools/call` reveals it. Phase 5 has no concept of server health at all, so
+this was raised as a governance question and left unbuilt; Peter directed that
+it be closed.
+
+`MCPManager.call_tool` now counts consecutive results carrying
+`upstream_transport_error` per server and, at `[mcp].unreachable_call_limit`
+(default 2), emits `mcp_server_unreachable` and runs the existing `disconnect`
+path. The default sits below the agent's `max_consecutive_failures` of 3 so a
+dead backend stops costing strikes before it kills a task.
+
+Four properties keep this inside the Phase 5 §9 stop lines rather than amending
+them:
+
+- It only ever narrows availability. Nothing here can add, enable, name, or
+  reconfigure a server, which is what "model-initiated server management" and
+  "automatic policy relaxation" forbid.
+- The trigger is a transport failure the harness observed itself, never
+  server-supplied content. `upstream_transport_error` is raised by
+  `servers/http_bridge.py` for `URLError`/`OSError` only and returned verbatim
+  by `stdio_mcp`, so it is a stable, credential-free health signal and not
+  provider prose.
+- Model-caused errors are excluded by construction. `invalid_argument:*` and
+  every other tool error leave the count untouched, so a tool the model calls
+  wrongly never withdraws a healthy server.
+- The withdrawal is process-local. `mcp_servers.enabled` is deliberately left
+  at 1, so this is not an operator-recorded act: a restart reconnects, and
+  `python -m harness.cli.mcp ... enable <name>` restores it sooner.
+
+Deliberately not built: upstream probing at connect or `test` time. That needs
+a health protocol every bridge implements, which is real new surface with no
+milestone behind it. The consequence stands and is accepted — `test` still
+reports success against a dead backend, and the first task to use the tool is
+the one that pays for discovering otherwise.
+
 ## LangGraph migration Phase 4 parallel context retrieval authorized (2026-07-26)
 
 Peter explicitly authorized the design document's migration Phases 3 and 4 and
