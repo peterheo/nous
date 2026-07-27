@@ -4,7 +4,11 @@ import pytest
 
 from harness.agent import validators
 from harness.agent.loop import run_iteration
-from harness.agent.schema import DECISION_SCHEMA_NAME, PLAN_SCHEMA_NAME
+from harness.agent.schema import (
+    DECISION_SCHEMA_NAME,
+    PLAN_SCHEMA_NAME,
+    decision_repair_guidance,
+)
 from harness.config import AgentSettings, ContextSettings
 from harness.llm.fake import FakeLLM
 from harness.store import db, tasks
@@ -78,7 +82,7 @@ async def test_premature_finish_after_satisfied_tool_step_repairs_to_complete_st
     assert completed.result == "The note says hello."
     assert len(tasks.list_actions(database, task.task_id)) == 1
     repair_prompt = fake.structured_calls[3][1][-1]["content"]
-    assert "active_step_satisfied_requires_complete_step" in repair_prompt
+    assert decision_repair_guidance("active_step_satisfied_requires_complete_step") in repair_prompt
 
 
 @pytest.mark.asyncio
@@ -182,7 +186,10 @@ async def test_completed_but_insufficient_lookup_repairs_to_revised_plan(runtime
         messages for name, messages in fake.structured_calls if name == DECISION_SCHEMA_NAME
     ]
     assert "semantically sufficient" in decision_calls[1][-1]["content"]
-    assert "all_steps_complete_requires_finish_or_revise" in decision_calls[3][-1]["content"]
+    assert (
+        decision_repair_guidance("all_steps_complete_requires_finish_or_revise")
+        in decision_calls[3][-1]["content"]
+    )
 
 
 def test_latest_observation_is_scoped_to_its_plan_step(runtime):

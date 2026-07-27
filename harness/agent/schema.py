@@ -98,6 +98,79 @@ class SchemaValueError(ValueError):
     pass
 
 
+# Every rejection the decision path can produce, paired with what the model has
+# to do differently. Each identifier stays the stable, greppable value recorded
+# in the `invalid_decision_output` event; only the prose reaches the model.
+#
+# The identifiers alone used to be the repair prompt, which is how tasks died
+# one decision from success: told "your decision was rejected:
+# all_steps_complete_requires_finish_or_revise", a model has no way to know
+# which decisions remain legal, so it resent the same shape until the strikes
+# ran out. Every entry here names the legal alternative, not just the fault.
+_DECISION_REPAIR = {
+    "decision_schema_mismatch": (
+        "your output did not match the decision schema. Return one object with a `decision` "
+        "field and only the fields that decision requires"
+    ),
+    "invalid_json": (
+        "your output was not valid JSON. Return one complete JSON object matching the decision "
+        "schema, with no prose before or after it"
+    ),
+    "output_truncated": (
+        "your output was truncated by the output token limit before the JSON was complete. "
+        "Return the same decision with a shorter result: summarize rather than listing every "
+        "detail"
+    ),
+    "decision_shape": (
+        "your object carried a field the decision schema does not define. Send only `decision` "
+        "and the fields that decision itself requires"
+    ),
+    "decision_value": (
+        "`decision` must be exactly one of call_tool, complete_step, revise_plan, ask_user, "
+        "finish, or fail"
+    ),
+    "call_tool_fields": (
+        "call_tool needs both a `tool_id` string naming a tool the active step allows and an "
+        "`arguments` object, even when that object is empty"
+    ),
+    "ask_user_message": (
+        "ask_user needs a `message` holding the question itself — the operator sees this text "
+        "and nothing else, so a missing or empty question cannot be answered"
+    ),
+    "finish_result": (
+        "finish needs a non-empty `result` string carrying the answer the operator will read. "
+        "The answer itself goes in `result`; there is nowhere else it can be returned from"
+    ),
+    "finish_result_meta_summary": (
+        "your `result` described the work instead of carrying its answer. The operator sees "
+        "only this string, so state the actual finding — the dates, values, or text you "
+        "retrieved — rather than reporting that you retrieved it"
+    ),
+    "step_id": "`step_id` must be a string holding the id of the step you are addressing",
+    "all_steps_complete_requires_finish": (
+        "every step in the plan is already complete, so there is no step left to complete. "
+        "Return finish with the answer in `result`, or revise_plan if the completed work "
+        "cannot answer the goal"
+    ),
+    "all_steps_complete_requires_finish_or_revise": (
+        "every step in the plan is already complete, so the only decisions available now are "
+        "finish and revise_plan. If the work answers the goal, return finish with that answer "
+        "in `result` — an honest partial answer that states what you could not determine is "
+        "still a finish. If the plan cannot answer the goal at all, return revise_plan"
+    ),
+    "active_step_satisfied_requires_complete_step": (
+        "the active step's completion criteria are already satisfied, but earlier steps of the "
+        "plan are not. Return complete_step for the active step; finish becomes available once "
+        "every step is done"
+    ),
+}
+
+
+def decision_repair_guidance(reason: str) -> str:
+    """Render a rejection identifier as an instruction the model can act on."""
+    return _DECISION_REPAIR.get(reason, _DECISION_REPAIR["decision_schema_mismatch"])
+
+
 def validate_plan_document(value: object) -> list[dict[str, Any]]:
     if (
         not isinstance(value, dict)

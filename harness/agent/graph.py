@@ -31,6 +31,7 @@ from harness.agent.schema import (
     DECISION_SCHEMA,
     DECISION_SCHEMA_NAME,
     SchemaValueError,
+    decision_repair_guidance,
     validate_decision_document,
 )
 from harness.config import ContextSettings, IngestSettings, MemorySettings
@@ -397,7 +398,10 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
 
 @_node("decide")
 async def decide(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
-    invalid_reason = "structured output did not match the decision schema"
+    # A stable identifier throughout: the event records it, and the retry prompt
+    # renders it through `decision_repair_guidance` so the model is told what to
+    # do differently rather than handed the identifier itself.
+    invalid_reason = "decision_schema_mismatch"
     decision_tokens = int(state["task"].budgets["max_output_tokens_decision"])
     if state["all_steps_complete"]:
         decision_tokens = int(
@@ -411,7 +415,8 @@ async def decide(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
                 {
                     "role": "user",
                     "content": (
-                        f"Your previous decision was rejected: {invalid_reason}. "
+                        "Your previous decision was rejected: "
+                        f"{decision_repair_guidance(invalid_reason)}. "
                         "Return one corrected object matching the same decision schema."
                     ),
                 },
@@ -439,13 +444,9 @@ async def decide(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
                 "route": "decided",
             }
         except TruncatedOutputError:
-            invalid_reason = (
-                "your output was truncated by the output token limit before the JSON was "
-                "complete. Return the same decision with a shorter result: summarize rather "
-                "than listing every detail"
-            )
+            invalid_reason = "output_truncated"
         except StructuredOutputError:
-            invalid_reason = "structured output was not valid JSON for the decision schema"
+            invalid_reason = "invalid_json"
         except SchemaValueError as error:
             invalid_reason = str(error)
     return {"decision": None, "invalid_reason": invalid_reason, "route": "invalid"}
@@ -458,7 +459,13 @@ async def record_decision_failure(state: IterationState, deps: IterationDeps) ->
         state["task_id"],
         trace_id=state["trace_id"],
         event_type="invalid_decision_output",
-        payload={"reason": state["invalid_reason"], "schema": DECISION_SCHEMA_NAME},
+        payload={
+            "reason": state["invalid_reason"],
+            # The repair text the model was actually given. Diagnosing a strike
+            # means reading what it was told, not just what it did wrong.
+            "guidance": decision_repair_guidance(state["invalid_reason"]),
+            "schema": DECISION_SCHEMA_NAME,
+        },
     )
     return {"route": "ok"}
 

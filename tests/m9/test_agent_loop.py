@@ -8,6 +8,7 @@ from harness.agent.schema import (
     EXECUTION_CONTRACT,
     PLAN_SCHEMA_NAME,
     SchemaValueError,
+    decision_repair_guidance,
     validate_decision_document,
 )
 from harness.config import AgentSettings, ContextSettings, MemorySettings
@@ -819,10 +820,12 @@ async def test_invalid_decision_repairs_once(runtime):
     assert not any(
         event.type == "invalid_decision_output" for event in events.list_events(database)
     )
-    assert (
-        "Your previous decision was rejected: decision_shape"
-        in fake.structured_calls[2][1][-1]["content"]
-    )
+    # The repair prompt carries the guidance, not the bare identifier: a model
+    # handed "decision_shape" cannot tell what to send instead.
+    repair = fake.structured_calls[2][1][-1]["content"]
+    assert "Your previous decision was rejected: " in repair
+    assert decision_repair_guidance("decision_shape") in repair
+    assert "decision_shape" not in repair
 
 
 @pytest.mark.asyncio
@@ -872,7 +875,10 @@ async def test_completed_plan_prompts_finish_and_persists_result(runtime):
     finish_messages = fake.structured_calls[-1][1]
     assert any("All plan steps are complete" in message["content"] for message in finish_messages)
     assert any("Do not return complete_step" in message["content"] for message in finish_messages)
-    assert "all_steps_complete_requires_finish" in finish_messages[-1]["content"]
+    assert (
+        decision_repair_guidance("all_steps_complete_requires_finish")
+        in finish_messages[-1]["content"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -1096,7 +1102,7 @@ async def test_finish_repairs_meta_summary_and_persists_only_user_facing_result(
     assert completed.status == "completed"
     assert completed.result == actual_answer
     repair_prompt = fake.structured_calls[-1][1][-1]["content"]
-    assert "finish_result_meta_summary" in repair_prompt
+    assert decision_repair_guidance("finish_result_meta_summary") in repair_prompt
 
 
 @pytest.mark.asyncio
