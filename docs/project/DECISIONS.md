@@ -1,5 +1,39 @@
 # Decisions
 
+## Lookup evidence is durable across receipt shapes and unordered fallback sets (2026-07-27)
+
+`task_a29ecb59` proved that a successful `web_search` was not enough to make a
+lookup task finish. A later MCP fetch became the step's single `latest`
+receipt, so HTTP criteria such as `latest.output.body.results` appeared to
+vanish. The task repeatedly revised and finally died despite holding the
+answer. For `latest.<path>`, observational validation now uses the newest
+receipt in the step's lineage that actually carries that path. A later receipt
+with a different envelope cannot erase durable evidence; when multiple
+receipts carry the same path, the newest value still wins.
+
+The exact post-deploy rerun, `task_523f0522`, exposed two related seams. First,
+augmenting a Firecrawl fetch step with Exa left the criterion tied to
+`mcp_result.markdown`, although Exa returns `mcp_result.results[].text`.
+Augmented content-fetch steps now validate successful, non-empty output at the
+common receipt boundary (`latest.ok` and `latest.output`). Second, a correct
+revision changed `[firecrawl, exa]` to `[exa, firecrawl]`; because lineage used
+the serialized tool list, it discarded the already successful Exa receipt.
+Step tools are an allow-set, so lineage and completed-step identity now
+canonicalize them as an unordered set. A description or tool-set change still
+starts clean.
+
+Lookup augmentation also preserves an explicit later content-fetch stage
+instead of collapsing it into the search step, adds every registered sibling
+backend to a fetch stage, and tells execution to complete the current step
+when the missing facts are deliberately assigned to a later fallback step.
+
+Acceptance is a fresh deployed API task, `task_fb9c6ca9`, using the exact goal
+`Hi Nous, what's the weather for Friday like?`. All four plan steps completed:
+date resolution, HTTP search, Firecrawl-to-Exa fallback, and synthesis. It
+finished with the Falls Church forecast (87°F/68°F, partly sunny, 18% chance of
+precipitation), `revisions=0`, and no repeated Exa call. Full offline suite:
+819 passed, 2 live deselected; repository lint and format checks clean.
+
 ## A fetch tool must not answer from cache, and a dead evidence path must name a live one (2026-07-27)
 
 `task_e3d5d58e` ("what's the weather for Friday?") completed with an answer

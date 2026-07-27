@@ -1,5 +1,27 @@
 # Progress
 
+## Web lookup completion repaired and verified end to end (2026-07-27)
+
+Fixed the remaining web-search completion loop rather than treating an HTTP
+200 as sufficient verification. Observational criteria now retain durable
+evidence across heterogeneous receipts in the same step, while the newest
+receipt carrying a given path still controls that path. Explicit search and
+content-fetch stages remain separate; fallback-only stages gain every
+registered backend; provider-specific fetch criteria are normalized to the
+common successful/non-empty receipt boundary; and step lineage treats allowed
+tool order as immaterial. The execution prompt also advances into a planned
+later fallback instead of trying to fetch through the current search-only
+step.
+
+Two live tasks were followed to terminal state. `task_523f0522` produced the
+correct forecast but exposed a repeated Exa call after a tool-order-only
+revision. After that seam was fixed and rebuilt, the fresh exact rerun
+`task_fb9c6ca9` completed all four steps with `revisions=0`: `web_search`
+returned results, Firecrawl failed closed, Exa returned the live forecast, and
+Nous answered 87°F/68°F, partly sunny, with an 18% precipitation chance.
+Offline verification is 819 passed (2 live deselected), with lint and format
+clean.
+
 ## Stale fetches, dead evidence paths, and emptied revisions (2026-07-27)
 
 Fixed the three faults behind `task_e3d5d58e`, which answered "what's the
