@@ -1,5 +1,37 @@
 # Progress
 
+## Architecture maintenance: decomposition and bridge consolidation (2026-07-26)
+
+Carried out all six steps of `TECH_DEBT_REMEDIATIONS_2026-07-26.md`, the
+architecture-only refactor the code-review remediation deliberately left. No
+feature, schema, stop-line, or transaction-contract change. `create_app()` is
+now composition code over focused `APIRouter` modules with a typed services
+container, and public paths, status codes, response models, lifecycle order,
+and audit events are unchanged; the worker dispatches job kinds through a
+handler map over a typed dependency bundle; `ToolGateway.execute()` splits into
+admission, dispatch, and observation normalization behind the same public
+boundary with its safety-gate order and fail-closed behavior preserved;
+graph-independent primitives moved to `harness/agent/execution.py`, leaving
+`loop.py` as the `run_iteration` facade, with one runtime object owning the
+compiled graph and its single `NousSQLiteSaver` in place of the database-keyed
+graph cache. The three stdio bridges now share `servers/http_bridge.py` for
+origin validation, redirect refusal, bounded reads, and error normalization,
+and Google Calendar moved onto the shared stdio runtime once that runtime could
+describe write tools accurately — it declares per-tool annotations rather than
+a `readOnlyHint` bool. Provider auth, OAuth refresh, URL policy, and credential
+redaction stayed in the adapters, and the stdlib-only import scan was extended
+to cover the shared modules that run inside the bridge processes.
+
+Finishing the bridge migration surfaced one real defect: `exa_bridge`'s
+`get_contents` called `json.loads` after the module's `json` import had been
+dropped, so every call would have raised `NameError` and surfaced as
+`bridge_internal_error` through the runtime's bare-`Exception` handler. Fixed
+with the migration. Step 6 shared deadline expiry between the iteration budget
+check and startup reconciliation, built the checkpoint schema-mismatch refusal
+in one place, and enabled `C901` at threshold 10 behind a reviewed 28-file
+baseline. The offline suite passed with 744 tests (2 live deselected), lint and
+format clean.
+
 ## Code-review remediation (2026-07-26)
 
 Closed the concrete defects from both 2026-07-26 code reviews: chat commits now
