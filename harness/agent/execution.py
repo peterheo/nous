@@ -35,6 +35,7 @@ __all__ = [
     "deny_decision_or_revise",
     "evaluate_criteria",
     "execute_action",
+    "expire_past_deadline",
     "fingerprint_count",
     "prepare_write",
     "write_preconditions",
@@ -92,16 +93,29 @@ def active_step_hint(step: tasks.PlanStep | None) -> dict[str, Any]:
     }
 
 
+def expire_past_deadline(
+    database: Database, task: tasks.Task, *, trace_id: str, summary: str
+) -> None:
+    """Check-point what the task has, then expire it with a partial result.
+
+    Both callers — the iteration's budget check and startup reconciliation —
+    must write the checkpoint before expiring, so the partial result is
+    assembled from durable state rather than from whatever the caller happens
+    to hold. Only the summary differs between them.
+    """
+    tasks.write_checkpoint(database, task.task_id, reason="read_interval", trace_id=trace_id)
+    tasks.force_expire(
+        database,
+        task.task_id,
+        trace_id=trace_id,
+        result=tasks.partial_result(database, task.task_id, summary),
+    )
+
+
 def budget_failure(database: Database, task: tasks.Task, *, trace_id: str) -> bool:
     reason = None
     if tasks.is_past_deadline(task):
-        tasks.write_checkpoint(database, task.task_id, reason="read_interval", trace_id=trace_id)
-        tasks.force_expire(
-            database,
-            task.task_id,
-            trace_id=trace_id,
-            result=tasks.partial_result(database, task.task_id, "deadline exceeded"),
-        )
+        expire_past_deadline(database, task, trace_id=trace_id, summary="deadline exceeded")
         return True
     for spent_key, budget_key in (
         ("steps", "max_steps"),

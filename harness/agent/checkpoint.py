@@ -48,13 +48,24 @@ class NousSQLiteSaver(BaseCheckpointSaver[int]):
         configurable = config["configurable"]
         return str(configurable["thread_id"]), str(configurable.get("checkpoint_ns", ""))
 
+    @staticmethod
+    def _schema_mismatch(
+        row: graph_checkpoints.StoredCheckpoint,
+    ) -> CheckpointCompatibilityError:
+        """Build the one refusal both resume paths raise.
+
+        The text is a tested contract, so the two sites that refuse a resume
+        must not be able to drift apart.
+        """
+        return CheckpointCompatibilityError(
+            "graph checkpoint schema mismatch for "
+            f"{row.task_id}: stored={row.schema_version}, "
+            f"runtime={GRAPH_CHECKPOINT_SCHEMA_VERSION}; resume refused"
+        )
+
     def _load(self, row: graph_checkpoints.StoredCheckpoint) -> CheckpointTuple:
         if row.schema_version != GRAPH_CHECKPOINT_SCHEMA_VERSION:
-            raise CheckpointCompatibilityError(
-                "graph checkpoint schema mismatch for "
-                f"{row.task_id}: stored={row.schema_version}, "
-                f"runtime={GRAPH_CHECKPOINT_SCHEMA_VERSION}; resume refused"
-            )
+            raise self._schema_mismatch(row)
         checkpoint = self.serde.loads_typed((row.checkpoint_type, row.checkpoint))
         metadata = self.serde.loads_typed((row.metadata_type, row.metadata))
         writes = graph_checkpoints.list_writes(
@@ -109,11 +120,7 @@ class NousSQLiteSaver(BaseCheckpointSaver[int]):
         if row is None or row.schema_version == GRAPH_CHECKPOINT_SCHEMA_VERSION:
             return
         if suspended_confirmation:
-            raise CheckpointCompatibilityError(
-                "graph checkpoint schema mismatch for "
-                f"{row.task_id}: stored={row.schema_version}, "
-                f"runtime={GRAPH_CHECKPOINT_SCHEMA_VERSION}; resume refused"
-            )
+            raise self._schema_mismatch(row)
         graph_checkpoints.delete_thread(self.database, thread_id)
 
     async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:

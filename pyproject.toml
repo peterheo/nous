@@ -35,8 +35,55 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W", "UP"]
+select = ["E", "F", "I", "N", "W", "UP", "C901"]
 ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+# Reviewed C901 baseline, recorded 2026-07-26 after the composition roots were
+# decomposed. Every file below was inspected once: the branching is validation
+# rules, policy decisions, or argument parsing whose shape mirrors a real domain
+# rule, and flattening it would hide the rule rather than simplify it. The point
+# of the baseline is that a *new* complex function anywhere else now fails
+# `ruff check .` instead of being noticed at review time.
+#
+# `harness/api/routers/*.py` are here for a different reason: each `build_router`
+# is a factory whose route handlers are nested functions, so mccabe rolls every
+# handler's branches into the enclosing function. The number describes the
+# module, not any one function.
+#
+# Removing an entry is the goal; adding one needs a note in the change that says
+# which domain rule the branching encodes.
+[tool.ruff.lint.per-file-ignores]
+"deploy/nous-reminders/adapter/nous_reminders_adapter/app.py" = ["C901"]
+"harness/agent/execution.py" = ["C901"]
+"harness/agent/plan.py" = ["C901"]
+"harness/agent/recover.py" = ["C901"]
+"harness/agent/schema.py" = ["C901"]
+"harness/api/routers/ingest.py" = ["C901"]
+"harness/api/routers/mcp.py" = ["C901"]
+"harness/api/routers/memory.py" = ["C901"]
+"harness/api/routers/operator.py" = ["C901"]
+"harness/api/routers/schedules.py" = ["C901"]
+"harness/api/routers/tasks.py" = ["C901"]
+"harness/cli/agent_ui.py" = ["C901"]
+"harness/cli/memory.py" = ["C901"]
+"harness/cli/task.py" = ["C901"]
+"harness/eval/external_gates.py" = ["C901"]
+"harness/grants/shapes.py" = ["C901"]
+"harness/jobs/worker.py" = ["C901"]
+"harness/mcp/manager.py" = ["C901"]
+"harness/memory/answers.py" = ["C901"]
+"harness/memory/artifacts.py" = ["C901"]
+"harness/memory/extraction.py" = ["C901"]
+"harness/schedule/cron.py" = ["C901"]
+"harness/store/ingest.py" = ["C901"]
+"harness/store/memories.py" = ["C901"]
+"harness/store/schedules.py" = ["C901"]
+"harness/tools/builtin.py" = ["C901"]
+"harness/tools/gateway.py" = ["C901"]
+"harness/tools/registry.py" = ["C901"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

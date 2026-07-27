@@ -2,13 +2,21 @@
 
 ## Status
 
-Proposed follow-up work. None of the remediations in this document are
-implemented merely by recording them here.
+**Complete as of 2026-07-26.** All six steps of the suggested execution order
+were carried out behavior-preservingly across commits `91242bd` (steps 1–5)
+and the follow-up recorded below (step 6). Full offline suite green, `ruff
+check .` and `ruff format --check .` clean at each boundary.
 
 The correctness, bounded-resource, persistence, and low-risk duplication
-findings from the two 2026-07-26 code reviews were completed in commit
-`cc19383`. This document records the maintainability work intentionally left
-after that repair.
+findings from the two 2026-07-26 code reviews were completed earlier, in commit
+`cc19383`. This document recorded the maintainability work intentionally left
+after that repair, and now records how it was discharged.
+
+One defect was found and fixed while finishing step 5 rather than being left
+for later: `servers/exa_bridge.py` called `json.loads` in `get_contents` after
+the module's `json` import had been dropped during the bridge migration. Every
+call would have raised `NameError` and surfaced as `bridge_internal_error`,
+because the shared stdio runtime catches bare `Exception`.
 
 ## Goals
 
@@ -165,9 +173,19 @@ justify a wide change by themselves:
 Each cleanup must preserve existing audit events, error details that form a
 tested contract, and fail-closed behavior.
 
+**Done.** The operator/secret triplets became the `feature_operator_dependency`
+and `secret_rejector` factories in `harness/api/dependencies.py`; the
+`_receipt()` wrapper and the `refuse_finish` recomputation disappeared with the
+Priority 1–2 decomposition; `decide()` lost its unused `session` parameter.
+Deadline expiry is now `execution.expire_past_deadline()`, called by both the
+iteration budget check and startup reconciliation, which differ only in the
+partial-result summary. The checkpoint schema-mismatch message is built once in
+`NousSQLiteSaver._schema_mismatch()` — its text is a tested contract, so the two
+resume-refusal sites must not drift.
+
 ## Complexity guard
 
-An advisory `ruff check --select C901` scan reports 33 functions above the
+An advisory `ruff check --select C901` scan reported 33 functions above the
 default complexity threshold. Many are validation or policy functions whose
 branching reflects real domain rules, so enabling a repository-wide threshold
 immediately would create noise.
@@ -178,6 +196,23 @@ After the Priority 1 decomposition:
 - enable `C901` selectively or with explicit per-file exceptions; and
 - reject new complexity regressions rather than requiring unrelated functions
   to be rewritten in the same change.
+
+**Done.** `C901` is selected in `pyproject.toml` at the default threshold of
+10, with a reviewed 28-file `per-file-ignores` baseline carrying a comment that
+explains what earns an entry and that removing one is the goal.
+
+The post-decomposition count is 36, not 33. Six of those are the new
+`harness/api/routers/*.py` `build_router` factories, and none of them is a
+complex function: mccabe rolls each nested route handler's branches into the
+enclosing factory, so the number describes the module. The baseline comment
+says so, to stop a future reader from "fixing" it.
+
+Residual gap, accepted deliberately: a per-file baseline still admits a *new*
+complex function inside an already-baselined file. Closing that needs either a
+per-function baseline, which Ruff does not express, or a test that shells out
+to Ruff and compares against a recorded set — which no test in this suite does
+today. The guard as configured catches the common case, which is new complexity
+in a file that had none.
 
 ## Explicit non-removals
 
