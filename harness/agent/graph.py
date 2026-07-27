@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, TypedDict
 from urllib.parse import urlsplit
 
@@ -16,16 +15,16 @@ from langgraph.types import interrupt
 from harness.agent import plan
 from harness.agent.checkpoint import NousSQLiteSaver
 from harness.agent.context import assemble_agent_context
-from harness.agent.loop import (
-    _active_step_hint,
-    _budget_failure,
-    _criteria,
-    _deny_decision_or_revise,
-    _execute_action,
-    _fingerprint_count,
-    _prepare_write,
-    _write_preconditions,
+from harness.agent.execution import (
+    active_step_hint,
+    budget_failure,
     build_decision_instruction,
+    deny_decision_or_revise,
+    evaluate_criteria,
+    execute_action,
+    fingerprint_count,
+    prepare_write,
+    write_preconditions,
 )
 from harness.agent.memory import retrieve_for_task
 from harness.agent.schema import (
@@ -106,8 +105,11 @@ def _node(name: str):
         async def run(state: IterationState, config: RunnableConfig) -> dict[str, Any]:
             deps = _deps(config)
             try:
-                if "task" in state:
-                    assert state["task_version"] == state["task"].version
+                # No version assertion here: `task_version` is written from the
+                # same snapshot as `task`, so comparing them only ever restated
+                # one assignment. Stale-write protection is the store's, through
+                # `tasks.transition(expected_version=...)`, which is checked
+                # against the row rather than against state.
                 return await function(state, deps)
             except GraphBubbleUp:
                 # Interrupts and other graph-control exceptions must reach the
@@ -147,7 +149,7 @@ async def load_task(state: IterationState, deps: IterationDeps) -> dict[str, Any
 
 @_node("budget_guard")
 async def budget_guard(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
-    if _budget_failure(deps.database, state["task"], trace_id=state["trace_id"]):
+    if budget_failure(deps.database, state["task"], trace_id=state["trace_id"]):
         return {"route": "end"}
     return {"route": "pending_action" if state["task"].pending_action_id is not None else "ok"}
 
@@ -364,7 +366,7 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
         action.step_id == step.step_id for action in observed
     )
     if step is not None and has_observation:
-        criteria = _criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
+        criteria = evaluate_criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
     active_step_ready = step is not None and has_observation and not criteria[0]
     instruction = build_decision_instruction(
         all_steps_complete=all_steps_complete,
@@ -501,7 +503,7 @@ async def deny_step_not_active(state: IterationState, deps: IterationDeps) -> di
         trace_id=state["trace_id"],
         tool_id=state["decision"]["tool_id"],
         reason="step_not_active",
-        details=_active_step_hint(state["active_step"]),
+        details=active_step_hint(state["active_step"]),
     )
     return {"route": "ok"}
 
@@ -540,7 +542,7 @@ async def tool_admission(state: IterationState, deps: IterationDeps) -> dict[str
                 "denial": {"tool_id": tool_id, "reason": temporal_error, "revisable": False},
                 "route": "deny",
             }
-    if spec.side_effect_level != "none" and not _write_preconditions(deps.database, task, step):
+    if spec.side_effect_level != "none" and not write_preconditions(deps.database, task, step):
         return {
             "denial": {
                 "tool_id": tool_id,
@@ -550,7 +552,7 @@ async def tool_admission(state: IterationState, deps: IterationDeps) -> dict[str
             "route": "deny",
         }
     arg_hash = tasks.arguments_hash(arguments)
-    repeats = _fingerprint_count(
+    repeats = fingerprint_count(
         deps.database,
         task.task_id,
         tool_id,
@@ -616,7 +618,7 @@ async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[s
     requires_confirmation = False
     if tool_id == "write_file":
         try:
-            intent_hash, prior_state, requires_confirmation = _prepare_write(
+            intent_hash, prior_state, requires_confirmation = prepare_write(
                 deps.database, deps.gateway, task, arguments
             )
         except (ArgumentsInvalidError, OSError) as error:
@@ -692,7 +694,7 @@ async def dispatch_action(state: IterationState, deps: IterationDeps) -> dict[st
             prior_state=state["prior_state"],
             requires_confirmation=state["requires_confirmation"],
             prior_state_loader=(
-                (lambda: _prepare_write(deps.database, deps.gateway, task, state["arguments"])[1:])
+                (lambda: prepare_write(deps.database, deps.gateway, task, state["arguments"])[1:])
                 if spec.tool_id == "write_file"
                 else None
             ),
@@ -741,7 +743,7 @@ async def execute_dispatched_action(state: IterationState, deps: IterationDeps) 
     assert action is not None and step is not None
     spec = deps.registry.get(action.tool_id)
     assert spec is not None
-    await _execute_action(
+    await execute_action(
         deps.database,
         deps.gateway,
         action,
@@ -770,7 +772,7 @@ async def deny_tool_decision(state: IterationState, deps: IterationDeps) -> dict
     denial = state["denial"]
     assert denial is not None
     if denial["revisable"]:
-        await _deny_decision_or_revise(
+        await deny_decision_or_revise(
             deps.database,
             deps.llm,
             deps.registry,
@@ -801,7 +803,7 @@ async def refuse_complete_step(state: IterationState, deps: IterationDeps) -> di
         state["task_id"],
         trace_id=state["trace_id"],
         event_type="decision_refused",
-        payload={"reason": reason} | _active_step_hint(state["active_step"]),
+        payload={"reason": reason} | active_step_hint(state["active_step"]),
     )
     return {"route": "ok"}
 
@@ -812,7 +814,7 @@ async def evaluate_completion(state: IterationState, deps: IterationDeps) -> dic
     assert step is not None
     criteria = state.get("criteria")
     if criteria is None:
-        criteria = _criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
+        criteria = evaluate_criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
     return {"criteria": criteria, "route": "failures" if criteria[0] else "ok"}
 
 
@@ -919,7 +921,7 @@ async def refuse_finish(state: IterationState, deps: IterationDeps) -> dict[str,
         ):
             payload["blocked_by"] = "asserted_criteria_require_complete_step"
         elif first.status == "active":
-            failures, _claims = _criteria(
+            failures, _claims = evaluate_criteria(
                 deps.database, state["task_id"], first, deps.gateway.workspace
             )
             if failures:
@@ -1186,7 +1188,44 @@ def _build_graph(checkpointer=None):
     return graph.compile(checkpointer=checkpointer)
 
 
-@lru_cache(maxsize=32)
-def iteration_graph(database: Database):
-    """Return a durable Stage 2 graph bound to one Nous database."""
-    return _build_graph(checkpointer=NousSQLiteSaver(database))
+@dataclass(frozen=True, slots=True)
+class IterationRuntime:
+    """The compiled graph for one database and the saver it writes through.
+
+    Compiling is not free and the graph is stateless between invocations, so
+    it is reused; the point of holding the saver alongside it is that there is
+    exactly one serializer per database. Building a second saver to prepare or
+    delete a thread would leave two objects believing they own the same
+    checkpoint rows.
+    """
+
+    database: Database
+    saver: NousSQLiteSaver
+    graph: Any
+
+
+# Production has one database. The bound exists so a long test session cannot
+# accumulate a runtime per temporary database; `clear_runtimes` is the explicit
+# release used when a test simulates a process restart.
+_MAX_RUNTIMES = 8
+_RUNTIMES: dict[Database, IterationRuntime] = {}
+
+
+def runtime_for(database: Database) -> IterationRuntime:
+    """Return the durable Stage 2 runtime bound to one Nous database."""
+    existing = _RUNTIMES.get(database)
+    if existing is not None:
+        return existing
+    if len(_RUNTIMES) >= _MAX_RUNTIMES:
+        del _RUNTIMES[next(iter(_RUNTIMES))]
+    saver = NousSQLiteSaver(database)
+    runtime = IterationRuntime(
+        database=database, saver=saver, graph=_build_graph(checkpointer=saver)
+    )
+    _RUNTIMES[database] = runtime
+    return runtime
+
+
+def clear_runtimes() -> None:
+    """Drop every cached runtime, as a process restart would."""
+    _RUNTIMES.clear()

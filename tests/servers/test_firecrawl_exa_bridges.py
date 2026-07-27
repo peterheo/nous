@@ -24,6 +24,10 @@ SERVERS = {
     "firecrawl": ROOT / "servers" / "firecrawl_bridge.py",
     "exa": ROOT / "servers" / "exa_bridge.py",
 }
+SHARED_MODULES = (
+    ROOT / "servers" / "http_bridge.py",
+    ROOT / "servers" / "stdio_mcp.py",
+)
 SECRET = "exa-secret-value-that-must-never-be-echoed"
 
 
@@ -391,6 +395,7 @@ def test_bridge_import_allowlist_and_no_dependency_change():
     allowed = {
         "__future__",
         "argparse",
+        "http_bridge",
         "ipaddress",
         "json",
         "os",
@@ -399,7 +404,10 @@ def test_bridge_import_allowlist_and_no_dependency_change():
         "typing",
         "urllib",
     }
-    for path in SERVERS.values():
+    # The shared runtime and HTTP utility are scanned alongside the bridges:
+    # they run inside the same stdlib-only process, so a dependency added
+    # there would escape a scan that covered only the provider adapters.
+    for path in (*SERVERS.values(), *SHARED_MODULES):
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source)
         imported = {

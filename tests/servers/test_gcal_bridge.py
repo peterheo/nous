@@ -193,10 +193,15 @@ def test_handshake_exposes_exact_narrow_catalog_and_writes_nothing(tmp_path):
             }
             assert all(tool["inputSchema"]["additionalProperties"] is False for tool in tools)
             by_name = {tool["name"]: tool for tool in tools}
-            assert by_name["list_events"]["annotations"]["readOnlyHint"] is True
-            assert by_name["get_event"]["annotations"]["readOnlyHint"] is True
-            assert by_name["create_event"]["annotations"]["readOnlyHint"] is False
-            assert by_name["update_event"]["annotations"]["readOnlyHint"] is False
+            # Full payloads, not just readOnlyHint: the bridge now serves its
+            # annotations through the shared stdio runtime, whose default is
+            # read-only, so a write must never be able to fall back to it.
+            read = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
+            write = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+            assert by_name["list_events"]["annotations"] == read
+            assert by_name["get_event"]["annotations"] == read
+            assert by_name["create_event"]["annotations"] == write
+            assert by_name["update_event"]["annotations"] == write
             create_description = by_name["create_event"]["description"]
             assert "infrastructure-generated" in create_description
             assert "caller-supplied" not in create_description
@@ -628,9 +633,11 @@ def test_bridge_is_stdlib_only_and_has_no_write_or_subprocess_surface():
         "__future__",
         "argparse",
         "datetime",
+        "http_bridge",
         "json",
         "os",
         "re",
+        "stdio_mcp",
         "sys",
         "time",
         "typing",

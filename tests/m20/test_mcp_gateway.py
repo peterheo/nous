@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import pytest
 
 from harness.agent import recover
-from harness.agent.loop import _execute_action, _fingerprint_count, run_iteration
+from harness.agent.execution import execute_action, fingerprint_count
+from harness.agent.loop import run_iteration
 from harness.agent.schema import DECISION_SCHEMA_NAME, PLAN_SCHEMA_NAME
 from harness.config import AgentSettings, ContextSettings, MCPSettings
 from harness.llm.fake import FakeLLM
@@ -348,7 +349,7 @@ async def test_agent_persists_generated_provider_id_before_confirmation(tmp_path
     )
     assert prepared == action.arguments
     assert (
-        _fingerprint_count(
+        fingerprint_count(
             database,
             action.task_id,
             action.tool_id,
@@ -488,7 +489,7 @@ async def test_failed_verifiable_write_preserves_error_without_lookup(tmp_path):
 
     gateway.execute = failed_execute
     gateway.verify_action = verify_action
-    await _execute_action(database, gateway, action, trace_id="trace_test")
+    await execute_action(database, gateway, action, trace_id="trace_test")
 
     completed = tasks.get_action(database, action.action_id)
     assert lookups == []

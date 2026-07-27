@@ -14,42 +14,27 @@ import json
 import os
 import sys
 from typing import Any
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request
 
+from http_bridge import (
+    BridgeError,
+    base_origin,
+    clean_string,
+    encoded,
+    read_json,
+    redact,
+    required_string,
+)
 from stdio_mcp import run_server
 
 SERVER_NAME = "nous-exa-bridge"
 SERVER_VERSION = "1.1.0"
 OUTPUT_LIMIT_BYTES = 200_000
-UPSTREAM_LIMIT_BYTES = 5_000_000
-
-
-class BridgeError(RuntimeError):
-    """A stable, credential-free error safe to return over MCP."""
-
-
-class _NoRedirects(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def _base_origin(value: str) -> str:
-    parsed = urlsplit(value)
-    local_http = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1"}
-    if (
-        parsed.scheme not in {"http", "https"}
-        or (parsed.scheme == "http" and not local_http)
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-        or parsed.path not in {"", "/"}
-    ):
-        raise argparse.ArgumentTypeError("--base must be one HTTP(S) origin without credentials")
-    return value.rstrip("/")
+    return base_origin(value, message="--base must be one HTTP(S) origin without credentials")
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -58,29 +43,9 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _clean_string(value: object, *, maximum: int) -> str:
-    return value[:maximum] if isinstance(value, str) else ""
-
-
-def _redact(value: object, credential: str) -> object:
-    if not credential:
-        return value
-    if isinstance(value, str):
-        return value.replace(credential, "[REDACTED]")
-    if isinstance(value, list):
-        return [_redact(item, credential) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _redact(item, credential) for key, item in value.items()}
-    return value
-
-
-def _encoded(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-
-
 def _render_contents(result: dict[str, Any], credential: str) -> str:
-    value = _redact({"results": [result], "truncated": False}, credential)
-    rendered = _encoded(value)
+    value = redact({"results": [result], "truncated": False}, (credential,))
+    rendered = encoded(value)
     if len(rendered.encode("utf-8")) <= OUTPUT_LIMIT_BYTES:
         return rendered
 
@@ -93,11 +58,11 @@ def _render_contents(result: dict[str, Any], credential: str) -> str:
         middle = (low + high + 1) // 2
         candidate_row = dict(rows[0], text=content[:middle])
         candidate = {"results": [candidate_row], "truncated": True}
-        if len(_encoded(candidate).encode("utf-8")) <= OUTPUT_LIMIT_BYTES:
+        if len(encoded(candidate).encode("utf-8")) <= OUTPUT_LIMIT_BYTES:
             low = middle
         else:
             high = middle - 1
-    return _encoded({"results": [dict(rows[0], text=content[:low])], "truncated": True})
+    return encoded({"results": [dict(rows[0], text=content[:low])], "truncated": True})
 
 
 def _post(config: argparse.Namespace, path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -106,7 +71,7 @@ def _post(config: argparse.Namespace, path: str, payload: dict[str, Any]) -> dic
         raise BridgeError("credential_required")
     request = Request(
         f"{config.base}{path}",
-        data=_encoded(payload).encode("utf-8"),
+        data=encoded(payload).encode("utf-8"),
         headers={
             "accept": "application/json",
             "content-type": "application/json",
@@ -114,33 +79,11 @@ def _post(config: argparse.Namespace, path: str, payload: dict[str, Any]) -> dic
         },
         method="POST",
     )
-    try:
-        with build_opener(_NoRedirects).open(request, timeout=30) as response:
-            body = response.read(UPSTREAM_LIMIT_BYTES + 1)
-    except HTTPError as error:
-        raise BridgeError(f"upstream_http_error:{error.code}") from None
-    except (URLError, OSError):
-        raise BridgeError("upstream_transport_error") from None
-    if len(body) > UPSTREAM_LIMIT_BYTES:
-        raise BridgeError("upstream_response_too_large")
-    try:
-        value = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise BridgeError("upstream_invalid_json") from None
-    if not isinstance(value, dict):
-        raise BridgeError("upstream_invalid_shape")
-    return value
-
-
-def _required_string(arguments: dict[str, Any], name: str, maximum: int) -> str:
-    value = arguments.get(name)
-    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
-        raise BridgeError(f"invalid_argument:{name}")
-    return value
+    return read_json(request)
 
 
 def _public_url(arguments: dict[str, Any]) -> str:
-    value = _required_string(arguments, "url", 4096)
+    value = required_string(arguments, "url", 4096)
     parsed = urlsplit(value)
     if (
         parsed.scheme not in {"http", "https"}
@@ -171,7 +114,7 @@ def _result_count(arguments: dict[str, Any]) -> int:
 def tool_search(
     config: argparse.Namespace, arguments: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    query = _required_string(arguments, "query", 10_000)
+    query = required_string(arguments, "query", 10_000)
     count = _result_count(arguments)
     response = _post(
         config,
@@ -187,18 +130,18 @@ def tool_search(
             continue
         results.append(
             {
-                "author": _clean_string(row.get("author"), maximum=2000),
-                "published_date": _clean_string(row.get("publishedDate"), maximum=100),
+                "author": clean_string(row.get("author"), maximum=2000),
+                "published_date": clean_string(row.get("publishedDate"), maximum=100),
                 "score": row.get("score") if isinstance(row.get("score"), int | float) else None,
-                "title": _clean_string(row.get("title"), maximum=2000),
-                "url": _clean_string(row.get("url"), maximum=4096),
+                "title": clean_string(row.get("title"), maximum=2000),
+                "url": clean_string(row.get("url"), maximum=4096),
             }
         )
     # structuredContent mirrors the text so the harness gateway can redact a
     # single dirty result instead of failing the whole observation when one
     # URL trips the entropy detector.
-    value = _redact({"results": results}, os.environ.get("MCP_CREDENTIAL", ""))
-    rendered = _encoded(value)
+    value = redact({"results": results}, (os.environ.get("MCP_CREDENTIAL", ""),))
+    rendered = encoded(value)
     if len(rendered.encode("utf-8")) > OUTPUT_LIMIT_BYTES:
         raise BridgeError("output_limit_exceeded")
     assert isinstance(value, dict)
@@ -220,8 +163,8 @@ def tool_get_contents(
     rendered = _render_contents(
         {
             "text": text,
-            "title": _clean_string(row.get("title"), maximum=2000),
-            "url": _clean_string(row.get("url"), maximum=4096) or url,
+            "title": clean_string(row.get("title"), maximum=2000),
+            "url": clean_string(row.get("url"), maximum=4096) or url,
         },
         os.environ.get("MCP_CREDENTIAL", ""),
     )

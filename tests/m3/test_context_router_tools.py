@@ -175,24 +175,24 @@ def test_overflow_keeps_history_a_contiguous_newest_suffix():
 
 
 def test_router_is_rules_only_and_offers_tools_only_for_file_requests():
-    greeting = decide("hello there", None)
+    greeting = decide("hello there")
     assert greeting.use_retrieval is False
     assert greeting.candidate_tools == []
     assert greeting.retrieval_queries == []
 
-    factual = decide("What city hosts the marathon?", None)
+    factual = decide("What city hosts the marathon?")
     assert factual.use_retrieval is True
     assert factual.candidate_tools == []
     assert factual.retrieval_queries == ["What city hosts the marathon?"]
 
-    assertion = decide("My employer is Capital One.", None)
+    assertion = decide("My employer is Capital One.")
     assert assertion.use_retrieval is False
     assert assertion.retrieval_queries == []
 
-    file_request = decide("Read notes/today.txt", None)
+    file_request = decide("Read notes/today.txt")
     assert file_request.candidate_tools == ["read_file"]
 
-    search_request = decide("Search files for release_date", None)
+    search_request = decide("Search files for release_date")
     assert search_request.candidate_tools == ["search_files"]
 
 

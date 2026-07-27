@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from harness.agent import loop as loop_module
+from harness.agent import execution as execution_module
 from harness.agent.loop import run_iteration
 from harness.agent.schema import DECISION_SCHEMA_NAME, PLAN_SCHEMA_NAME
 from harness.config import AgentSettings, ContextSettings
@@ -70,7 +70,7 @@ def runtime(tmp_path, monkeypatch):
     gateway = ToolGateway(database, registry, workspace)
 
     evaluations: list[str] = []
-    real = loop_module.validators.evaluate
+    real = execution_module.validators.evaluate
 
     def spy(database, *, task_id, workspace, validator, step_id):
         evaluations.append(step_id)
@@ -78,7 +78,7 @@ def runtime(tmp_path, monkeypatch):
             database, task_id=task_id, workspace=workspace, validator=validator, step_id=step_id
         )
 
-    monkeypatch.setattr(loop_module.validators, "evaluate", spy)
+    monkeypatch.setattr(execution_module.validators, "evaluate", spy)
     return database, workspace, registry, gateway, evaluations
 
 

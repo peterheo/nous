@@ -12,7 +12,7 @@ from harness.agent.checkpoint import (
     CheckpointResumeError,
     NousSQLiteSaver,
 )
-from harness.agent.graph import _build_graph, iteration_graph
+from harness.agent.graph import _build_graph, clear_runtimes, runtime_for
 from harness.agent.loop import run_iteration
 from harness.agent.schema import DECISION_SCHEMA_NAME, PLAN_SCHEMA_NAME
 from harness.config import AgentSettings, ContextSettings
@@ -120,7 +120,7 @@ async def test_confirmation_interrupt_survives_graph_reconstruction_without_doub
     before = tasks.get(database, task.task_id)
     assert before.spent["steps"] == 1
 
-    graph = iteration_graph(database)
+    graph = runtime_for(database).graph
     config = {"configurable": {"thread_id": task.task_id}}
     snapshot = await graph.aget_state(config)
     assert [item.value for item in snapshot.interrupts] == [
@@ -159,7 +159,7 @@ async def test_confirmation_interrupt_survives_graph_reconstruction_without_doub
     assert audit_rows == 1
 
     tasks.confirm_action(database, task.task_id, action.action_id, trace_id="trace_stage2_confirm")
-    iteration_graph.cache_clear()  # Simulate a process restart before the queued resume job.
+    clear_runtimes()  # Simulate a process restart before the queued resume job.
     await run_iteration(
         database,
         fake,
@@ -185,7 +185,7 @@ async def test_incompatible_checkpoint_fails_closed_before_confirmed_effect(tmp_
             "UPDATE graph_checkpoints SET schema_version = ? WHERE task_id = ?",
             (GRAPH_CHECKPOINT_SCHEMA_VERSION + 1, task.task_id),
         )
-    iteration_graph.cache_clear()
+    clear_runtimes()
 
     with pytest.raises(CheckpointCompatibilityError, match="resume refused"):
         await run_iteration(
@@ -246,7 +246,7 @@ async def test_incompatible_boundary_checkpoint_reconstructs_from_durable_task_r
             "UPDATE graph_checkpoints SET schema_version = ? WHERE task_id = ?",
             (GRAPH_CHECKPOINT_SCHEMA_VERSION + 1, task.task_id),
         )
-    iteration_graph.cache_clear()
+    clear_runtimes()
 
     await run_iteration(
         database,
@@ -276,7 +276,7 @@ async def test_missing_interrupt_fails_closed_before_confirmed_effect(tmp_path):
     database, registry, gateway, fake, task, action, target = await _interrupt_overwrite(tmp_path)
     tasks.confirm_action(database, task.task_id, action.action_id, trace_id="trace_stage2_confirm")
     await NousSQLiteSaver(database).adelete_thread(task.task_id)
-    iteration_graph.cache_clear()
+    clear_runtimes()
 
     with pytest.raises(CheckpointResumeError, match="no matching graph interrupt"):
         await run_iteration(

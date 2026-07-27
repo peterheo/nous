@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness.diagnostics import MAX_DETAIL_CHARS, describe_error, safe_detail
+from harness.jobs import handlers as handlers_module
 from harness.jobs import worker as worker_module
 from harness.jobs.worker import ActivityTracker, Worker
 from harness.llm.fake import FakeLLM
@@ -63,7 +64,7 @@ async def test_job_failure_records_why(database) -> None:
 async def test_job_failure_detail_is_redacted(database, monkeypatch) -> None:
     jobs.enqueue(database, kind="embed", payload={"memory_id": "mem_1"})
     monkeypatch.setattr(
-        worker_module.memories,
+        handlers_module.memories,
         "get",
         lambda _database, _memory_id: SimpleNamespace(value="anything"),
     )

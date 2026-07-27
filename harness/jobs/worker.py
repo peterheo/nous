@@ -15,10 +15,9 @@ from harness.config import (
 )
 from harness.diagnostics import describe_error, get_logger
 from harness.ids import new_id
+from harness.jobs import handlers
 from harness.llm.client import LLMProvider
-from harness.memory import consolidate, summarize
-from harness.memory.extraction import extract_job
-from harness.store import events, jobs, memories
+from harness.store import events, jobs
 from harness.store.db import Database, transaction
 from harness.tools.gateway import ToolGateway
 from harness.tools.registry import ToolRegistry
@@ -112,6 +111,26 @@ class Worker:
         # how many times it has had to recover from an unexpected failure.
         self.last_iteration_at = time.monotonic()
         self.crash_count = 0
+
+    def job_deps(self) -> handlers.JobDeps:
+        """Bundle what the enrichment handlers read.
+
+        Rebuilt per dispatch rather than cached at construction, so a test or
+        an operator that swaps something on the worker is not shadowed by a
+        stale copy.
+        """
+        return handlers.JobDeps(
+            database=self.database,
+            llm=self.llm,
+            registry=self.agent_registry,
+            artifact_memory_settings=self.artifact_memory_settings,
+            lifecycle_settings=self.lifecycle_settings,
+            embedding_dimension=self.embedding_dimension,
+            embedding_document_prefix=self.embedding_document_prefix,
+            recent_turn_budget=self.recent_turn_budget,
+            core_memory_budget=self.core_memory_budget,
+            large_diff_fraction=self.large_diff_fraction,
+        )
 
     def _maintenance_is_due(self) -> bool:
         """Rate-limit the maintenance scan; it is the only unbounded hot path.
@@ -212,104 +231,17 @@ class Worker:
                     self.lifecycle_settings is not None and self.lifecycle_settings.enabled
                 ),
             )
-        job = jobs.claim_next(
-            self.database,
-            kinds={
-                "distill_action",
-                "distill_answer",
-                "extract",
-                "embed",
-                "summarize",
-                "consolidate",
-                "lifecycle_sweep",
-            },
-        )
+        job = jobs.claim_next(self.database, kinds=set(handlers.HANDLED_KINDS))
         if job is None:
             return False
         trace_id = str(job.payload.get("trace_id") or new_id("trace"))
         session_id_value = job.payload.get("session_id")
         session_id = str(session_id_value) if session_id_value is not None else None
         try:
-            if job.kind == "distill_action":
-                if self.agent_registry is None or self.artifact_memory_settings is None:
-                    raise ValueError("artifact memory worker is not configured")
-                from harness.memory.artifacts import distill_action
-
-                distill_action(
-                    self.database,
-                    self.agent_registry,
-                    settings=self.artifact_memory_settings,
-                    action_id=str(job.payload["action_id"]),
-                    source_event_id=str(job.payload["source_event_id"]),
-                    trace_id=trace_id,
-                )
-            elif job.kind == "distill_answer":
-                if self.artifact_memory_settings is None:
-                    raise ValueError("artifact memory worker is not configured")
-                from harness.memory.answers import distill_answer
-
-                await distill_answer(
-                    self.database,
-                    self.llm,
-                    settings=self.artifact_memory_settings,
-                    task_id=str(job.payload["task_id"]),
-                    source_event_id=str(job.payload["source_event_id"]),
-                    trace_id=trace_id,
-                )
-            elif job.kind == "extract":
-                await extract_job(
-                    self.database,
-                    self.llm,
-                    payload=job.payload,
-                    trace_id=trace_id,
-                    lifecycle=self.lifecycle_settings,
-                )
-            elif job.kind == "lifecycle_sweep":
-                # A leftover queued sweep after the operator disables the
-                # lifecycle completes as a no-op: no transitions while off.
-                if self.lifecycle_settings is not None and self.lifecycle_settings.enabled:
-                    from harness.memory.lifecycle import sweep
-
-                    sweep(self.database, trace_id=trace_id)
-            elif job.kind == "embed":
-                memory_id = str(job.payload["memory_id"])
-                memory = memories.get(self.database, memory_id)
-                embedding = await self.llm.embed(f"{self.embedding_document_prefix}{memory.value}")
-                memories.write_embedding(
-                    self.database,
-                    memory_id,
-                    embedding,
-                    dimension=self.embedding_dimension,
-                )
-            elif job.kind == "summarize":
-                if self.recent_turn_budget is None:
-                    raise ValueError("summarize worker has no recent-turn budget")
-                await summarize.run(
-                    self.database,
-                    self.llm,
-                    session_id=str(job.payload["session_id"]),
-                    recent_budget=self.recent_turn_budget,
-                    trace_id=trace_id,
-                )
-            else:
-                # Core blocks are partitioned like the memories they summarize
-                # (Phase 8 §6.4). With the lifecycle disabled only the default
-                # partition exists, so this is one rebuild exactly as before.
-                partitions = (
-                    memories.PARTITIONS
-                    if self.lifecycle_settings is not None and self.lifecycle_settings.enabled
-                    else ("personal",)
-                )
-                for partition in partitions:
-                    await consolidate.run(
-                        self.database,
-                        self.llm,
-                        token_budget=self.core_memory_budget,
-                        large_diff_fraction=self.large_diff_fraction,
-                        trace_id=trace_id,
-                        lifecycle=self.lifecycle_settings,
-                        partition=partition,
-                    )
+            handler = handlers.HANDLERS.get(job.kind)
+            if handler is None:  # pragma: no cover - claim set forbids it
+                raise ValueError(f"no handler for job kind {job.kind!r}")
+            await handler(self.job_deps(), job, trace_id)
         except asyncio.CancelledError:
             jobs.release(self.database, job.job_id)
             raise

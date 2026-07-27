@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
 
 _WORD = re.compile(r"[A-Za-z0-9_.-]+")
 _PATH = re.compile(r"(?:^|\s)(?:\.?\.?/|~/|[\w.-]+/[\w./-]+|[\w.-]+\.[A-Za-z0-9]{1,12})(?:\s|$)")
@@ -79,7 +78,7 @@ def is_transient_smalltalk(message: str) -> bool:
     return len(words) < 4 and not has_noun
 
 
-def decide(message: str, session: Any) -> RouteDecision:  # noqa: ARG001 - reserved for rules
+def decide(message: str) -> RouteDecision:
     """Choose retrieval and offered read-only tools from message text alone."""
     words = _WORD.findall(message)
     lowercase = [word.lower() for word in words]

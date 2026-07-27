@@ -60,9 +60,9 @@ def test_a_stopped_worker_degrades_health(client, app):
 
 
 def test_a_stalled_worker_degrades_health(client, app, monkeypatch):
-    import harness.api.app as app_module
+    import harness.api.routers.health as health_module
 
-    monkeypatch.setattr(app_module, "WORKER_STALL_SECONDS", -1.0)
+    monkeypatch.setattr(health_module, "WORKER_STALL_SECONDS", -1.0)
 
     body = client.get("/health").json()
 

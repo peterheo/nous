@@ -16,15 +16,22 @@ import re
 import sys
 import time
 from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import quote, urlencode
+from urllib.request import Request
 
-PROTOCOL_VERSION = "2025-11-25"
+from http_bridge import (
+    BridgeError,
+    UpstreamHTTPError,
+    base_origin,
+    encoded,
+    read_json,
+    redact,
+)
+from stdio_mcp import run_server
+
 SERVER_NAME = "nous-gcal-bridge"
 SERVER_VERSION = "1.0.0"
 OUTPUT_LIMIT_BYTES = 200_000
-UPSTREAM_LIMIT_BYTES = 5_000_000
 MAX_WINDOW = dt.timedelta(days=62)
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -35,36 +42,8 @@ _access_token = ""
 _access_token_expiry = 0.0
 
 
-class BridgeError(RuntimeError):
-    """A stable, credential-free error safe to return over MCP."""
-
-
-class UpstreamHTTPError(BridgeError):
-    def __init__(self, status: int) -> None:
-        super().__init__(f"upstream_http_error:{status}")
-        self.status = status
-
-
-class _NoRedirects(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _base_origin(value: str) -> str:
-    parsed = urlsplit(value)
-    local_http = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1"}
-    if (
-        parsed.scheme not in {"http", "https"}
-        or (parsed.scheme == "http" and not local_http)
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-        or parsed.path not in {"", "/"}
-    ):
-        raise argparse.ArgumentTypeError("base must be one HTTPS origin without credentials")
-    return value.rstrip("/")
+    return base_origin(value, message="base must be one HTTPS origin without credentials")
 
 
 def _primary_calendar(value: str) -> str:
@@ -79,10 +58,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--token-base", required=True, type=_base_origin)
     parser.add_argument("--calendar", required=True, type=_primary_calendar)
     return parser.parse_args(argv)
-
-
-def _encoded(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _credential() -> dict[str, str]:
@@ -127,35 +102,19 @@ def _secret_values() -> tuple[str, ...]:
 
 
 def _redact(value: object) -> object:
-    secrets = _secret_values()
-    if isinstance(value, str):
-        for secret in secrets:
-            value = value.replace(secret, "[REDACTED]")
-        return value
-    if isinstance(value, list):
-        return [_redact(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _redact(item) for key, item in value.items()}
-    return value
+    """Scrub every credential this bridge holds, including the live token.
+
+    Unlike the single-key bridges the secret set is dynamic — it grows an
+    access token once one has been fetched — so it is recomputed per call
+    rather than bound at startup.
+    """
+    return redact(value, _secret_values())
 
 
-def _read_json(request: Request) -> dict[str, Any]:
-    try:
-        with build_opener(_NoRedirects).open(request, timeout=30) as response:
-            body = response.read(UPSTREAM_LIMIT_BYTES + 1)
-    except HTTPError as error:
-        raise UpstreamHTTPError(error.code) from None
-    except (URLError, OSError):
-        raise BridgeError("upstream_transport_error") from None
-    if len(body) > UPSTREAM_LIMIT_BYTES:
-        raise BridgeError("upstream_response_too_large")
-    try:
-        value = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise BridgeError("upstream_invalid_json") from None
-    if not isinstance(value, dict):
-        raise BridgeError("upstream_invalid_shape")
-    return value
+def _redact_text(text: str) -> str:
+    clean = _redact(text)
+    assert isinstance(clean, str)
+    return clean
 
 
 def _refresh_access_token(config: argparse.Namespace) -> str:
@@ -179,7 +138,7 @@ def _refresh_access_token(config: argparse.Namespace) -> str:
         method="POST",
     )
     try:
-        response = _read_json(request)
+        response = read_json(request)
     except UpstreamHTTPError as error:
         raise BridgeError(f"token_http_error:{error.status}") from None
     token = response.get("access_token")
@@ -215,11 +174,11 @@ def _api_request_once(
     url = f"{config.api_base}{path}"
     if query:
         url = f"{url}?{urlencode(query)}"
-    data = _encoded(payload).encode("utf-8") if payload is not None else None
+    data = encoded(payload).encode("utf-8") if payload is not None else None
     headers = {"accept": "application/json", "authorization": f"Bearer {token}"}
     if data is not None:
         headers["content-type"] = "application/json"
-    return _read_json(Request(url, data=data, headers=headers, method=method))
+    return read_json(Request(url, data=data, headers=headers, method=method))
 
 
 def _api_request(
@@ -363,7 +322,7 @@ def _project_event(value: object) -> dict[str, str]:
 def _render(value: dict[str, Any], *, structured: bool) -> tuple[str, dict[str, Any] | None]:
     redacted = _redact(value)
     assert isinstance(redacted, dict)
-    text = _encoded(redacted)
+    text = encoded(redacted)
     if len(text.encode("utf-8")) > OUTPUT_LIMIT_BYTES:
         raise BridgeError("output_limit_exceeded")
     return text, redacted if structured else None
@@ -405,11 +364,11 @@ def tool_list_events(
     value: dict[str, Any] = {"results": results, "truncated": len(rows) > max_results}
     redacted = _redact(value)
     assert isinstance(redacted, dict)
-    rendered = _encoded(redacted)
+    rendered = encoded(redacted)
     while len(rendered.encode("utf-8")) > OUTPUT_LIMIT_BYTES and redacted["results"]:
         redacted["results"].pop()
         redacted["truncated"] = True
-        rendered = _encoded(redacted)
+        rendered = encoded(redacted)
     if len(rendered.encode("utf-8")) > OUTPUT_LIMIT_BYTES:
         raise BridgeError("output_limit_exceeded")
     return rendered, redacted
@@ -532,7 +491,14 @@ _TIME_SCHEMA = {
     "description": "YYYY-MM-DD for all-day events, or RFC 3339 with an explicit UTC offset.",
 }
 
-TOOLS: dict[str, tuple[str, dict[str, Any], Any, bool]] = {
+# The two writes are non-destructive by MCP's meaning of the word: create is
+# idempotent on a caller-supplied event ID and update patches only four fields
+# of an existing event. Neither deletes nor overwrites unrelated calendar data,
+# so each carries an explicit annotation rather than the read-only default.
+_READ = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
+_WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+
+TOOLS: dict[str, tuple[str, dict[str, Any], Any, dict[str, Any]]] = {
     "list_events": (
         "List up to 25 events in a bounded RFC 3339 time window on the pinned calendar.",
         {
@@ -552,7 +518,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any, bool]] = {
             "additionalProperties": False,
         },
         tool_list_events,
-        True,
+        _READ,
     ),
     "get_event": (
         "Get one event by its stable event ID from the pinned calendar.",
@@ -563,7 +529,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any, bool]] = {
             "additionalProperties": False,
         },
         tool_get_event,
-        True,
+        _READ,
     ),
     "create_event": (
         "Create an attendee-free event with an infrastructure-generated idempotent event ID.",
@@ -581,7 +547,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any, bool]] = {
             "additionalProperties": False,
         },
         tool_create_event,
-        False,
+        _WRITE,
     ),
     "update_event": (
         "Patch only title, times, description, or location on one pinned-calendar event.",
@@ -599,104 +565,20 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any, bool]] = {
             "additionalProperties": False,
         },
         tool_update_event,
-        False,
+        _WRITE,
     ),
 }
 
 
-def _respond(request_id: Any, result: dict[str, Any]) -> None:
-    sys.stdout.write(_encoded({"jsonrpc": "2.0", "id": request_id, "result": result}) + "\n")
-    sys.stdout.flush()
-
-
-def _respond_error(request_id: Any, code: int, message: str) -> None:
-    payload = {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
-    sys.stdout.write(_encoded(payload) + "\n")
-    sys.stdout.flush()
-
-
-def _tool_result(
-    request_id: Any,
-    *,
-    text: str,
-    is_error: bool,
-    structured: dict[str, Any] | None = None,
-) -> None:
-    result: dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": is_error}
-    if structured is not None:
-        result["structuredContent"] = structured
-    _respond(request_id, result)
-
-
-def _call(config: argparse.Namespace, request_id: Any, params: object) -> None:
-    if not isinstance(params, dict):
-        _tool_result(request_id, text="invalid_call", is_error=True)
-        return
-    entry = TOOLS.get(params.get("name"))
-    if entry is None:
-        _tool_result(request_id, text="unknown_tool", is_error=True)
-        return
-    arguments = params.get("arguments", {})
-    if not isinstance(arguments, dict):
-        _tool_result(request_id, text="invalid_arguments", is_error=True)
-        return
-    try:
-        text, structured = entry[2](config, arguments)
-    except BridgeError as error:
-        clean = _redact(str(error))
-        assert isinstance(clean, str)
-        _tool_result(request_id, text=clean, is_error=True)
-    except Exception:
-        _tool_result(request_id, text="bridge_internal_error", is_error=True)
-    else:
-        _tool_result(request_id, text=text, is_error=False, structured=structured)
-
-
 def main() -> None:
-    config = _parse_args(sys.argv[1:])
-    for line in sys.stdin:
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(message, dict) or "id" not in message:
-            continue
-        request_id = message["id"]
-        method = message.get("method")
-        if method == "initialize":
-            _respond(
-                request_id,
-                {
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                },
-            )
-        elif method == "ping":
-            _respond(request_id, {})
-        elif method == "tools/list":
-            _respond(
-                request_id,
-                {
-                    "tools": [
-                        {
-                            "name": name,
-                            "description": entry[0],
-                            "inputSchema": entry[1],
-                            "annotations": {
-                                "readOnlyHint": entry[3],
-                                "destructiveHint": False,
-                                "openWorldHint": True,
-                            },
-                        }
-                        for name, entry in TOOLS.items()
-                    ]
-                },
-            )
-        elif method == "tools/call":
-            _call(config, request_id, message.get("params"))
-        else:
-            _respond_error(request_id, -32601, f"method not found: {method}")
+    run_server(
+        config=_parse_args(sys.argv[1:]),
+        tools=TOOLS,
+        server_name=SERVER_NAME,
+        server_version=SERVER_VERSION,
+        bridge_error=BridgeError,
+        redact=_redact_text,
+    )
 
 
 if __name__ == "__main__":

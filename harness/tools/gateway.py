@@ -11,10 +11,10 @@ from typing import Any
 
 from harness.config import CredentialSettings, EgressSettings
 from harness.mcp.client import MCPProtocolError, McpRequest
-from harness.memory import secrets
 from harness.store import events, tasks
 from harness.store import mcp as mcp_store
 from harness.store.db import Database, transaction
+from harness.tools import observation
 from harness.tools.credentials import (
     CredentialUnavailable,
     FileCredentials,
@@ -23,6 +23,7 @@ from harness.tools.credentials import (
 )
 from harness.tools.egress import EgressDenied, EgressExecutor
 from harness.tools.external import ExternalRequest
+from harness.tools.observation import drop_redacted_results
 from harness.tools.receipts import receipt_envelope
 from harness.tools.registry import (
     ArgumentsInvalidError,
@@ -101,129 +102,33 @@ def _validate_paths(workspace: Path, spec: ToolSpec, arguments: dict[str, Any]) 
     return checked
 
 
-def _cap_output(output: Any, limit: int) -> tuple[Any, bool]:
-    encoded = json.dumps(output, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(encoded) <= limit:
-        return output, False
-    # A normalized string envelope keeps arbitrary result shapes bounded and
-    # leaves ample room for JSON escaping and gateway metadata.
-    source = encoded.decode("utf-8", errors="ignore")
-    target = max(0, limit - 128)
-    low, high = 0, len(source)
-    while low < high:
-        middle = (low + high + 1) // 2
-        candidate = {"preview": source[:middle]}
-        size = len(json.dumps(candidate, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        if size <= target:
-            low = middle
-        else:
-            high = middle - 1
-    return {"preview": source[:low]}, True
+class _AdmissionDeniedError(Exception):
+    """Admission refused a call; ``reason`` is the audited denial reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
-def _drop_redacted_results(output: Any) -> tuple[Any, int, list[str]]:
-    """Split detector hits out of a results[] body: (filtered output, dropped, patterns)."""
-    if not isinstance(output, dict):
-        return output, 0, []
-    body = output.get("body")
-    container = "body"
-    if not isinstance(body, dict) or not isinstance(body.get("results"), list):
-        body = output.get("mcp_result")
-        container = "mcp_result"
-    if isinstance(body, list):
-        results = body
-        direct_list = True
-    elif isinstance(body, dict) and isinstance(body.get("results"), list):
-        results = body["results"]
-        direct_list = False
-    else:
-        return output, 0, []
-    kept: list[Any] = []
-    patterns: list[str] = []
-    for item in results:
-        match = secrets.check(json.dumps(item, ensure_ascii=False, default=str))
-        if match is None:
-            kept.append(item)
-        else:
-            patterns.append(match.pattern)
-    if not patterns:
-        return output, 0, []
-    if direct_list:
-        filtered = {**output, container: kept, "redacted_results": len(patterns)}
-    else:
-        filtered = {
-            **output,
-            container: {**body, "results": kept, "redacted_results": len(patterns)},
-        }
-    return filtered, len(patterns), patterns
+def _failure_reason(error: Exception) -> str:
+    """Map an execution failure to its audited reason.
 
-
-def _redact_observation(value: Any) -> tuple[Any, int, list[str]]:
-    if isinstance(value, str):
-        result = secrets.redact(value)
-        return result.value, result.count, list(result.patterns)
-    if isinstance(value, list):
-        output: list[Any] = []
-        count = 0
-        patterns: list[str] = []
-        for item in value:
-            clean, item_count, item_patterns = _redact_observation(item)
-            output.append(clean)
-            count += item_count
-            patterns.extend(item_patterns)
-        return output, count, patterns
-    if isinstance(value, dict):
-        output: dict[Any, Any] = {}
-        count = 0
-        patterns: list[str] = []
-        for key, item in value.items():
-            clean_key, key_count, key_patterns = _redact_observation(key)
-            clean_item, item_count, item_patterns = _redact_observation(item)
-            output[clean_key] = clean_item
-            count += key_count + item_count
-            patterns.extend(key_patterns)
-            patterns.extend(item_patterns)
-        return output, count, patterns
-    return value, 0, []
-
-
-def _json_string_spans(value: str) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
-    start: int | None = None
-    escaped = False
-    for index, character in enumerate(value):
-        if start is None:
-            if character == '"':
-                start = index + 1
-            continue
-        if escaped:
-            escaped = False
-        elif character == "\\":
-            escaped = True
-        elif character == '"':
-            spans.append((start, index))
-            start = None
-    return spans
-
-
-def _redact_serialized_strings(value: str) -> tuple[str, int, list[str]]:
-    redacted = value
-    count = 0
-    patterns: list[str] = []
-    for start, end in reversed(_json_string_spans(value)):
-        result = secrets.redact(value[start:end])
-        if result.count:
-            redacted = f"{redacted[:start]}{result.value}{redacted[end:]}"
-            count += result.count
-            patterns.extend(result.patterns)
-    return redacted, count, patterns
-
-
-def _serialized_secret(value: str) -> secrets.SecretMatch | None:
-    for start, end in _json_string_spans(value):
-        if match := secrets.check(value[start:end]):
-            return match
-    return None
+    The order is the original except-chain order and must stay that way: a
+    provider error that is also a protocol error is reported as the narrower
+    one it was raised as.
+    """
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, EgressDenied | CredentialUnavailable):
+        return str(error)
+    if isinstance(error, MCPProtocolError):
+        text = str(error)
+        if "unsupported_server_request" in text:
+            return "mcp_unsupported_server_request"
+        if "mcp_server_removed" in text:
+            return "mcp_server_removed"
+        return "mcp_error"
+    return "execution_error"
 
 
 class ToolGateway:
@@ -295,18 +200,21 @@ class ToolGateway:
                 payload=payload,
             )
 
-    async def execute(
+    def _admit(
         self,
         tool_id: str,
         arguments: object,
         *,
         allowed_tools: set[str],
-        trace_id: str,
-        session_id: str | None,
-        action_id: str | None = None,
-        task_id: str | None = None,
-        idempotency_key: str | None = None,
-    ) -> ToolResult:
+        action_id: str | None,
+        task_id: str | None,
+        idempotency_key: str | None,
+    ) -> tuple[ToolSpec, dict[str, Any]]:
+        """Decide whether this call may run at all, in the original gate order.
+
+        Raises :class:`_AdmissionDeniedError` with the reason to audit. Every gate is
+        fail-closed: nothing here may return a spec it has not fully cleared.
+        """
         try:
             spec, validated = self.prepare(
                 tool_id,
@@ -318,13 +226,13 @@ class ToolGateway:
             reason = str(error)
             if reason not in {"tool_not_allowed", "path_denied"}:
                 reason = "invalid_arguments"
-            return self._deny(tool_id, reason, trace_id, session_id)
+            raise _AdmissionDeniedError(reason) from error
 
         if spec.mcp_server_id is not None:
             current = self.registry.get(tool_id)
             server = mcp_store.get_server(self.database, spec.mcp_server_id)
             if current is not spec or server is None or not server.enabled:
-                return self._deny(tool_id, "mcp_server_removed", trace_id, session_id)
+                raise _AdmissionDeniedError("mcp_server_removed")
 
         if spec.side_effect_level == "external":
             try:
@@ -345,13 +253,104 @@ class ToolGateway:
                     )
                 ):
                     raise ValueError
-            except (ValueError, tasks.ActionNotFound):
-                return self._deny(
-                    tool_id,
-                    "external_action_not_authorized",
-                    trace_id,
-                    session_id,
-                )
+            except (ValueError, tasks.ActionNotFound) as error:
+                raise _AdmissionDeniedError("external_action_not_authorized") from error
+
+        return spec, validated
+
+    async def _run_local(self, spec: ToolSpec, validated: dict[str, Any]) -> Any:
+        cancellation = threading.Event()
+        token = set_cancellation_event(cancellation)
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(spec.handler, self.workspace, validated),
+                timeout=spec.timeout_s,
+            )
+        finally:
+            # Cancelling an asyncio.to_thread await does not stop its worker
+            # thread. Bounded builtins poll this signal and stop promptly
+            # after the gateway deadline.
+            cancellation.set()
+            reset_cancellation_event(token)
+
+    async def _dispatch(
+        self,
+        spec: ToolSpec,
+        validated: dict[str, Any],
+        *,
+        trace_id: str,
+        session_id: str | None,
+        action_id: str | None,
+        task_id: str | None,
+        idempotency_key: str | None,
+    ) -> Any:
+        """Run an admitted call, local or external, under the spec's deadline."""
+        if spec.side_effect_level != "external":
+            return await self._run_local(spec, validated)
+        if spec.receipt_class == "fire_and_forget":
+            if action_id is None:
+                raise ValueError("fire_and_forget requires a durable action")
+            if not tasks.record_send_attempt(self.database, action_id, trace_id=trace_id):
+                raise ValueError("send attempt is already ambiguous")
+        return await asyncio.wait_for(
+            self._execute_external(
+                spec,
+                validated,
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+                idempotency_key=idempotency_key,
+            ),
+            timeout=spec.timeout_s,
+        )
+
+    def _fail(
+        self,
+        tool_id: str,
+        error: Exception,
+        *,
+        trace_id: str,
+        session_id: str | None,
+    ) -> ToolResult:
+        reason = _failure_reason(error)
+        self._event(
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="tool_failed",
+            payload={"reason": reason, "tool_id": tool_id},
+        )
+        if reason == "mcp_unsupported_server_request":
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="mcp_unsupported_server_request",
+                payload={"tool_id": tool_id},
+            )
+        return ToolResult(ok=False, tool_id=tool_id, error=reason)
+
+    async def execute(
+        self,
+        tool_id: str,
+        arguments: object,
+        *,
+        allowed_tools: set[str],
+        trace_id: str,
+        session_id: str | None,
+        action_id: str | None = None,
+        task_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> ToolResult:
+        try:
+            spec, validated = self._admit(
+                tool_id,
+                arguments,
+                allowed_tools=allowed_tools,
+                action_id=action_id,
+                task_id=task_id,
+                idempotency_key=idempotency_key,
+            )
+        except _AdmissionDeniedError as denial:
+            return self._deny(tool_id, denial.reason, trace_id, session_id)
 
         self._event(
             trace_id=trace_id,
@@ -360,166 +359,51 @@ class ToolGateway:
             payload={"tool_id": tool_id},
         )
         try:
-            if spec.side_effect_level == "external":
-                if spec.receipt_class == "fire_and_forget":
-                    if action_id is None:
-                        raise ValueError("fire_and_forget requires a durable action")
-                    if not tasks.record_send_attempt(self.database, action_id, trace_id=trace_id):
-                        raise ValueError("send attempt is already ambiguous")
-                output = await asyncio.wait_for(
-                    self._execute_external(
-                        spec,
-                        validated,
-                        trace_id=trace_id,
-                        session_id=session_id,
-                        task_id=task_id,
-                        idempotency_key=idempotency_key,
-                    ),
-                    timeout=spec.timeout_s,
-                )
-            else:
-                cancellation = threading.Event()
-                token = set_cancellation_event(cancellation)
-                try:
-                    output = await asyncio.wait_for(
-                        asyncio.to_thread(spec.handler, self.workspace, validated),
-                        timeout=spec.timeout_s,
-                    )
-                finally:
-                    # Cancelling an asyncio.to_thread await does not stop its
-                    # worker thread. Bounded builtins poll this signal and stop
-                    # promptly after the gateway deadline.
-                    cancellation.set()
-                    reset_cancellation_event(token)
-        except TimeoutError:
-            self._event(
+            output = await self._dispatch(
+                spec,
+                validated,
                 trace_id=trace_id,
                 session_id=session_id,
-                event_type="tool_failed",
-                payload={"reason": "timeout", "tool_id": tool_id},
+                action_id=action_id,
+                task_id=task_id,
+                idempotency_key=idempotency_key,
             )
-            return ToolResult(ok=False, tool_id=tool_id, error="timeout")
-        except (EgressDenied, CredentialUnavailable) as error:
-            reason = str(error)
-            self._event(
-                trace_id=trace_id,
-                session_id=session_id,
-                event_type="tool_failed",
-                payload={"reason": reason, "tool_id": tool_id},
-            )
-            return ToolResult(ok=False, tool_id=tool_id, error=reason)
-        except MCPProtocolError as error:
-            if "unsupported_server_request" in str(error):
-                reason = "mcp_unsupported_server_request"
-            elif "mcp_server_removed" in str(error):
-                reason = "mcp_server_removed"
-            else:
-                reason = "mcp_error"
-            self._event(
-                trace_id=trace_id,
-                session_id=session_id,
-                event_type="tool_failed",
-                payload={"reason": reason, "tool_id": tool_id},
-            )
-            if reason == "mcp_unsupported_server_request":
-                self._event(
-                    trace_id=trace_id,
-                    session_id=session_id,
-                    event_type="mcp_unsupported_server_request",
-                    payload={"tool_id": tool_id},
-                )
-            return ToolResult(ok=False, tool_id=tool_id, error=reason)
-        except Exception:
-            self._event(
-                trace_id=trace_id,
-                session_id=session_id,
-                event_type="tool_failed",
-                payload={"reason": "execution_error", "tool_id": tool_id},
-            )
-            return ToolResult(ok=False, tool_id=tool_id, error="execution_error")
+        except Exception as error:
+            return self._fail(tool_id, error, trace_id=trace_id, session_id=session_id)
 
-        mcp_tool_failed = isinstance(output, dict) and output.pop("_mcp_tool_error", False) is True
-        provider_failed = (
-            spec.side_effect_level == "external"
-            and isinstance(output, dict)
-            and isinstance(output.get("status_code"), int)
-            and output["status_code"] >= 300
+        normalized = observation.normalize(
+            output,
+            output_limit_bytes=spec.output_limit_bytes,
+            max_redactions=self.max_observation_redactions,
+            external=spec.side_effect_level == "external",
         )
-        secret_failed = isinstance(output, dict) and output.get("redacted") is True
-        if not secret_failed:
-            redacted_output, redaction_count, redaction_patterns = _redact_observation(output)
-            serialized = json.dumps(redacted_output, ensure_ascii=False, default=str)
-            serialized, serialized_count, serialized_patterns = _redact_serialized_strings(
-                serialized
+        if normalized.redaction_count:
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="tool_tokens_redacted",
+                payload={
+                    "tool_id": tool_id,
+                    "count": normalized.redaction_count,
+                    "patterns": sorted(set(normalized.redaction_patterns)),
+                },
             )
-            serialized_invalid = False
-            if serialized_count:
-                redaction_count += serialized_count
-                redaction_patterns.extend(serialized_patterns)
-                try:
-                    redacted_output = json.loads(serialized)
-                except json.JSONDecodeError:
-                    serialized_invalid = True
-                else:
-                    serialized = json.dumps(redacted_output, ensure_ascii=False, default=str)
-            remaining = (
-                secrets.SecretMatch(redaction_patterns[0])
-                if serialized_invalid
-                else _serialized_secret(serialized)
-            )
-            if redaction_count:
-                self._event(
-                    trace_id=trace_id,
-                    session_id=session_id,
-                    event_type="tool_tokens_redacted",
-                    payload={
-                        "tool_id": tool_id,
-                        "count": redaction_count,
-                        "patterns": sorted(set(redaction_patterns)),
-                    },
-                )
-            if redaction_count > self.max_observation_redactions or remaining is not None:
-                pattern = (
-                    remaining.pattern
-                    if remaining is not None
-                    else redaction_patterns[0]
-                    if redaction_patterns
-                    else "unknown"
-                )
-                output = {"redacted": True, "secret_pattern": pattern}
-                if isinstance(redacted_output, dict) and isinstance(
-                    redacted_output.get("status_code"), int
-                ):
-                    output["status_code"] = redacted_output["status_code"]
-                secret_failed = True
-            else:
-                output = redacted_output
-        output, truncated = _cap_output(output, spec.output_limit_bytes)
-        failure_reason = (
-            "mcp_tool_error"
-            if mcp_tool_failed
-            else "provider_http_error"
-            if provider_failed
-            else "secret_detected"
-            if secret_failed
-            else None
-        )
         self._event(
             trace_id=trace_id,
             session_id=session_id,
-            event_type="tool_failed" if failure_reason else "tool_completed",
+            event_type="tool_failed" if normalized.failure_reason else "tool_completed",
             payload=(
-                {"reason": failure_reason, "tool_id": tool_id}
-                if failure_reason
-                else {"tool_id": tool_id, "truncated": truncated}
+                {"reason": normalized.failure_reason, "tool_id": tool_id}
+                if normalized.failure_reason
+                else {"tool_id": tool_id, "truncated": normalized.truncated}
             ),
         )
         return ToolResult(
-            ok=failure_reason is None,
+            ok=normalized.ok,
             tool_id=tool_id,
-            output=output,
-            truncated=truncated,
-            error=failure_reason,
+            output=normalized.output,
+            truncated=normalized.truncated,
+            error=normalized.failure_reason,
         )
 
     async def _execute_external(
@@ -577,7 +461,7 @@ class ToolGateway:
                     credential, "[REDACTED]"
                 )
                 envelope = json.loads(serialized)
-            filtered, dropped, patterns = _drop_redacted_results(envelope)
+            filtered, dropped, patterns = drop_redacted_results(envelope)
             if dropped:
                 self._event(
                     trace_id=trace_id,
@@ -647,7 +531,7 @@ class ToolGateway:
         # A detector hit inside one results[] item costs that item, not the
         # tool: the dirty item is dropped before the envelope scan so clean
         # siblings stay usable evidence. Nothing redacted is ever returned.
-        filtered, dropped, patterns = _drop_redacted_results(output)
+        filtered, dropped, patterns = drop_redacted_results(output)
         if dropped:
             if not filtered["body"]["results"]:
                 return {
