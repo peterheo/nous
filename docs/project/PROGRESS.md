@@ -14,7 +14,13 @@ and grants nothing else: RFC1918, loopback, and link-local stay denied for
 every host. `EgressSettings` rejects a ratified host that was never
 allowlisted at load rather than leaving it silently inert. Deploying this code
 against a config without the key will deny reminders, so ship them together.
-Suite 440 passed, 6 live deselected; ruff clean.
+Suite 440 passed, 6 live deselected; ruff clean. Deployed and verified live
+the same day (`build_history/phase9/verification/TAILNET_EGRESS_2026-07-28.md`):
+the reminders host reaches the tailnet, the public search host is denied
+`tailnet_address`, and a ratified host is still denied RFC1918. The deploy
+also surfaced a general hazard — `config.toml` is bind-mounted, so a new key
+is live before the image is rebuilt, and `extra="forbid"` means the old code
+refuses to boot against it. Commit config with code and deploy promptly.
 
 ## Test suite rebuilt guidance-first (2026-07-28)
 
