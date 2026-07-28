@@ -107,7 +107,40 @@ stashing the implementation and re-running, and the evidence-scrub test by
 returning the raw verify output, which put `AKIAIOSFODNN7EXAMPLE` verbatim into
 the stored receipt.
 
-## Not yet done
+## Deployed
 
-`sh deploy/check-nous.sh` and deployment. The change is committed to the tree
-only; the running container still writes the wrapped shape.
+Commit `44929f6`, `docker compose up -d --build nous`, 2026-07-28 ~20:30Z.
+`check-nous.sh` green before and after — status `ok`, worker alive, crashes 0,
+queue 0/0/0, WAL 0 bytes; container `healthy`.
+
+The running image was confirmed to carry the change rather than inferred from
+the build succeeding:
+
+```
+envelope keys: ['error', 'ok', 'output', 'reconciliation', 'tool_id', 'truncated']
+verify normalizes evidence: True
+audits redactions: True
+```
+
+Then a live read-only task, `task_58728572` (*"What is the current time?"*),
+completed with *"The current time is 4:30 PM EDT on Tuesday, July 28, 2026."*
+Its `get_current_time` receipt is the first written by the deployed harness:
+
+```json
+{"error": null, "ok": true,
+ "output": {"date": "2026-07-28", "iso8601": "2026-07-28T16:30:33.053311-04:00",
+            "timezone": "America/New_York", "weekday": "Tuesday", …},
+ "reconciliation": null, "tool_id": "get_current_time", "truncated": false}
+```
+
+Six keys, `output` carrying the tool's own payload at the documented depth, and
+`reconciliation: null` because no verifier ran — which is the whole point: the
+key is unconditional, so a path into `output` no longer depends on how the tool
+is classified.
+
+**Not yet exercised live: a verified external mutation.** Every such tool holds
+`confirmation_policy: "always"`, so producing one means confirming a real
+reminder or calendar write. The completed, did-not-happen, pending, unavailable,
+and evidence-scrub paths are covered offline against a real gateway; the first
+live confirmation will be the first production receipt carrying a non-null
+`reconciliation`. Worth a look when it happens.

@@ -34,7 +34,12 @@ never change what was observed, and redactions audited on
 no offline coverage at all; it now has nine tests across both write sites, all
 four verdicts, three receipt generations, and an echoed credential that reaches
 neither the receipt nor an event. Suite 457 passed, 6 live deselected; ruff
-check and format clean.
+check and format clean. Deployed the same day as commit `44929f6`
+(`build_history/phase4/verification/RECEIPT_RECONCILIATION_ENVELOPE.md`):
+health green before and after, the running image confirmed to carry the change,
+and `task_58728572` producing the first six-key receipt in production. A
+verified external mutation has not yet run live, since every such tool requires
+a real confirmation.
 
 ## Phase 9 non-timebound M36 readiness completed (2026-07-28)
 
