@@ -1,9 +1,10 @@
 # Plan: reconciliation evidence stops moving the tool payload
 
 Status: **not started.** Directed by Peter 2026-07-28 after the
-`task_91235450` diagnosis, choosing the durable-contract repair over the cheap
-guidance patch. This is a plan, not a spec: no MUST/MUST NOT authority, no
-stop-line amendments (`CLAUDE.md` → *Repository layout*).
+`task_91235450` diagnosis, and re-ratified the same day once the two approaches
+were compared side by side (§*Alternative considered and rejected*). This is a
+plan, not a spec: no MUST/MUST NOT authority, no stop-line amendments
+(`CLAUDE.md` → *Repository layout*).
 
 Prerequisite reading: `build_history/phase4/implementation/
 CRITERION_NOT_YET_DECIDABLE_REPAIR.md` (commit `7e27eb9`), which fixed the
@@ -62,7 +63,7 @@ a bug, that is a second fix and should be its own commit — do not fold it in
 silently. If it is deliberate, say so in the DECISIONS.md entry, because it
 means no criterion can ever address a side-effecting tool's own output.
 
-## Proposed change
+## The change (ratified)
 
 Make `reconciliation` a **sixth top-level receipt field** rather than a wrapper
 inside `output`:
@@ -74,6 +75,13 @@ inside `output`:
 
 Why this and not something else:
 
+- **An evidence path stops depending on tool policy.** This is the decisive
+  reason, and it is about drift rather than about today. Phases 9–12 exist in
+  large part to move ratified mutations off `confirmation_policy: "always"`.
+  Under the current shape, the day that flips for a tool its receipt silently
+  reshapes and every criterion written against it breaks — while the guidance
+  becomes wrong in the opposite direction. With `output` holding the tool's own
+  payload unconditionally, a policy change is invisible to evidence paths.
 - `output` keeps the tool's own payload at its documented depth, so
   `latest.output.mcp_result.<field>` becomes true again and the guidance's
   "exactly three envelope shapes" stops being a lie. No fourth shape to teach.
@@ -84,6 +92,31 @@ Why this and not something else:
   **atomicity, not JSON nesting** — co-writing a sibling key in the same
   `complete_action` call satisfies it verbatim. Confirm this reading holds
   before proceeding; it is the hinge of the whole plan.
+
+## Alternative considered and rejected
+
+**Teach the planner the fourth shape.** Add to `_OBSERVATION_GUIDANCE`: when a
+tool's catalog entry shows `receipt_class: verifiable` **and**
+`side_effect_level: external` **and** `confirmation_policy: always`, its payload
+nests one level deeper under `result`. One string edit and one eval case; no
+code change, no spec amendment, no backward-compatibility surface.
+
+This is genuinely writeable — `registry.capability_catalog` (`registry.py:230`)
+already exposes all three fields to the planner, so the model has the
+information the rule needs. Rejected anyway, for two reasons:
+
+1. It makes writing an evidence path a three-field conditional, asked of the
+   component that has now produced this same envelope-shape defect twice in the
+   series (5th, 2026-07-27; 8th, 2026-07-28). Adding a branch to a rule the
+   model already gets wrong unconditionally is not obviously an improvement.
+2. It does not survive the policy drift described above.
+
+Recorded so it is not re-litigated cold. Note the two do not conflict: if the
+live bug needs closing before this lands, the guidance edit is a legitimate
+stopgap that gets deleted when the change below ships.
+
+**Calibration, so this plan is not oversold:** for `task_91235450` itself both
+approaches work equally well. The advantage here is structural, not local.
 
 ## Work items
 
@@ -141,6 +174,20 @@ Then `sh deploy/check-nous.sh`, a `build_history/phase4/verification/` record,
 and a `PROGRESS.md` paragraph.
 
 ## Explicitly out of scope
+
+**`mcp_result` opacity — this change does not fix it, and must not be described
+as if it does.** The MCP bridges return `mcp_result` as a dict for some tools
+(`list_events`) and as a JSON *string* for others (`get_event`,
+`create_event`), depending on whether the server answered with structured
+content or a text block. Under the current shape *and* under the change above,
+`latest.output[.result].mcp_result` resolves to that string, passes as
+non-null, and cannot be addressed into — so `…mcp_result.id` fails either way.
+
+The practical consequence is worth stating plainly: a create-event criterion
+stays close to "the call returned `ok`" whichever shape wins. That is a third
+defect, orthogonal to this one, living in the bridges rather than the receipt
+envelope. It is the reason `task_91235450`'s criterion was doomed even with a
+correct prefix.
 
 **Conditional steps have no vocabulary for "moot."** A step whose criterion
 asserts an effect contingent on a runtime finding is unsatisfiable when the
