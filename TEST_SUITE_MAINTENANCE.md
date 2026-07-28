@@ -9,8 +9,8 @@ entry of 2026-07-27.
 
 | | Now | Previous suite |
 |---|---:|---:|
-| Test functions | 257 | — |
-| Collected nodes | 430 (+6 live, deselected) | 835 |
+| Test functions | 261 | — |
+| Collected nodes | 440 (+6 live, deselected) | 835 |
 | Test files | 24 | 122 |
 | Wall time | ~12 s | ~11.3 s |
 
@@ -34,13 +34,18 @@ docstring naming the invariant that required it.
 | `integration/` | ~35 | 30 |
 | `crash/` | ~25 | 22 |
 | `scheduler/` | ~20 | 21 |
-| `security/` | ~35 | 34 |
+| `security/` | ~35 | 38 † |
 | `evals/` | ~10 | 12 |
 | `contract/` | ~15 | 11 |
 | `recovery/` | ~8 | 8 |
 | `observability/` | ~12 | 11 |
 | `live/` | ~6 | 5 |
-| **Total** | **~266** | **257** |
+| **Total** | **~266** | **261** |
+
+† `security/` is over budget by the tailnet ratification path, justified in
+the `tests/security/test_ssrf.py` module docstring: it is an authorization
+decision on the egress boundary, one of the six paths `tests/CLAUDE.md` says
+justifies near-exhaustive negative coverage.
 
 Recount after any substantial addition:
 
@@ -76,13 +81,11 @@ identified in the 2026-07-20 audit would have saved about one second of a
 Open findings pinned by a passing test, so they cannot change unnoticed. Each
 names what would close it.
 
-- **CGNAT / tailnet egress** (`tests/security/test_ssrf.py`) — `_vet_addresses`
-  denies on `is_private or is_loopback or is_link_local`, and Python's
-  `ipaddress` does not classify 100.64.0.0/10 as private, so an allowlisted
-  hostname resolving into Tailscale's range is reachable. The host allowlist
-  and the tool's declared hosts still apply, so this is a missing layer, not a
-  missing wall. Closing it means adding the CGNAT check plus a ratified
-  exception for the reminders host — which needs a DECISIONS.md entry.
+The CGNAT/tailnet egress gap recorded here on 2026-07-28 was **closed** the
+same day (DECISIONS.md): the tailnet is denied by default and
+`[egress].tailnet_hosts` ratifies the one reminders host. Its tests moved from
+asserting the gap to asserting the rule.
+
 - **Hex tokens in URL paths** (`tests/unit/test_secrets.py`) — hex's
   16-character alphabet caps folded entropy at exactly 4.0 against a strict
   4.0 floor. The gateway's per-result redaction guards this in practice.

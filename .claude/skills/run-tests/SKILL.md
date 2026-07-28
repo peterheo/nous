@@ -49,7 +49,7 @@ defect is fixed.
 version bumps. Non-negotiable, all three:
 
 ```sh
-.venv/bin/pytest -q            # ~430 passed, 6 deselected, ~13 s
+.venv/bin/pytest -q            # ~440 passed, 6 deselected, ~14 s
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 ```

@@ -8,6 +8,14 @@ The denial is layered: the name-level policy (scheme, allowlist, declared
 hosts) runs before any I/O, and the address-level policy vets every
 resolved answer and then pins the connection to the vetted literal — so a
 name that resolves differently on the second lookup cannot be reached.
+
+*Budget note:* this file carries `tests/security/` past its ~35-function
+envelope. The overage is the tailnet ratification path (DECISIONS.md
+2026-07-28), which is an authorization decision on the egress boundary —
+one of the six paths `tests/CLAUDE.md` says justifies near-exhaustive
+negative coverage. Four of the five added functions are denials: unratified,
+ratified-but-for-another-host, ratified-yet-still-private, and an
+orphaned ratification that fails at load.
 """
 
 from __future__ import annotations
@@ -30,10 +38,18 @@ def resolver_for(address: str):
     return lambda host, port: [(family, socket.SOCK_STREAM, 6, "", (address, port))]
 
 
-def executor(database, *, address="93.184.216.34", enabled=True, hosts=(ALLOWED,), transport=None):
+def executor(
+    database,
+    *,
+    address="93.184.216.34",
+    enabled=True,
+    hosts=(ALLOWED,),
+    tailnet_hosts=(),
+    transport=None,
+):
     return EgressExecutor(
         database,
-        EgressSettings(enabled=enabled, allowed_hosts=hosts),
+        EgressSettings(enabled=enabled, allowed_hosts=hosts, tailnet_hosts=tailnet_hosts),
         transport=transport or httpx.MockTransport(lambda request: httpx.Response(200, json={})),
         resolver=resolver_for(address),
     )
@@ -86,27 +102,79 @@ async def test_a_private_destination_is_denied_whatever_it_is_called(
     assert denials(database) == ["private_address"], equivalence_class
 
 
-@pytest.mark.parametrize("address", ["100.64.0.1", "100.101.102.103"])
-async def test_the_cgnat_tailnet_range_is_a_recorded_gap(database, address):
-    """**Open finding**, asserted so it cannot change unnoticed.
+@pytest.mark.parametrize(
+    ("address", "equivalence_class"),
+    [
+        ("100.64.0.1", "CGNAT lower bound"),
+        ("100.101.102.103", "CGNAT interior — a typical Tailscale address"),
+        ("100.127.255.254", "CGNAT upper bound"),
+        ("fd7a:115c:a1e0::1", "Tailscale IPv6 prefix"),
+    ],
+)
+async def test_a_tailnet_address_is_denied_unless_the_host_is_ratified(
+    database, address, equivalence_class
+):
+    """The gap recorded on 2026-07-28, now closed. Python's ``ipaddress``
+    does not classify RFC 6598 CGNAT as private, so being on the allowlist
+    was previously enough for a public hostname to reach the tailnet.
 
-    ``tdd.md`` §19 names tailnet addresses as a class that must be denied,
-    but ``_vet_addresses`` denies on ``ip.is_private or is_loopback or
-    is_link_local``, and Python's ``ipaddress`` does not classify
-    100.64.0.0/10 as private. So an allowlisted hostname resolving into the
-    CGNAT range — which is exactly Tailscale's range, and this deployment is
-    tailscale-served — is reachable today.
-
-    The remaining controls are real: the host allowlist and the tool's
-    declared hosts both have to pass first, so this is not an open relay. It
-    is a missing layer, not a missing wall. Closing it means adding the
-    CGNAT check to ``_vet_addresses`` alongside a ratified exception for the
-    reminders host, which needs a DECISIONS.md entry.
+    Membership in ``allowed_hosts`` is deliberately *not* enough: the whole
+    point is that a public name must not be able to point inside the tailnet.
     """
-    response = await attempt(executor(database, address=address))
+    with pytest.raises(EgressDenied):
+        await attempt(executor(database, address=address))
+
+    assert denials(database) == ["tailnet_address"], equivalence_class
+
+
+async def test_ratifying_one_host_does_not_ratify_another(database):
+    """The exception is keyed on the host being connected to, not on the
+    fact that some tailnet host was ratified somewhere in the config."""
+    other = "some.other.host.test"
+
+    with pytest.raises(EgressDenied):
+        await attempt(
+            executor(
+                database,
+                address="100.101.102.103",
+                hosts=(ALLOWED, other),
+                tailnet_hosts=(other,),
+            )
+        )
+
+    assert denials(database) == ["tailnet_address"]
+
+
+@pytest.mark.parametrize("address", ["100.101.102.103", "fd7a:115c:a1e0::1"])
+async def test_a_ratified_tailnet_host_may_reach_the_tailnet(database, address):
+    """The reminders service is tailscale-served, so the deny rule needs a
+    narrow exception or `create_reminder` stops working. It is per-host and
+    operator-recorded (`[egress].tailnet_hosts`, DECISIONS.md 2026-07-28)."""
+    response = await attempt(executor(database, address=address, tailnet_hosts=(ALLOWED,)))
 
     assert response.status_code == 200
     assert denials(database) == []
+
+
+@pytest.mark.parametrize("address", ["10.0.0.5", "192.168.1.5", "127.0.0.1", "169.254.169.254"])
+async def test_ratification_grants_nothing_beyond_the_tailnet(database, address):
+    """A ratified host gets to reach the tailnet and nothing else. If the
+    exception widened to every private range it would be a hole rather than
+    a door."""
+    with pytest.raises(EgressDenied):
+        await attempt(executor(database, address=address, tailnet_hosts=(ALLOWED,)))
+
+    assert denials(database) == ["private_address"]
+
+
+def test_the_default_posture_ratifies_nothing_and_orphans_fail_at_load():
+    """A deployment that does not need the tailnet cannot reach it by
+    accident, and a host ratified but never allowlisted fails at boot rather
+    than being silently inert until the first reminder."""
+    assert EgressSettings().tailnet_hosts == ()
+
+    with pytest.raises(ValueError, match="tailnet_hosts not in allowed_hosts"):
+        EgressSettings(allowed_hosts=(ALLOWED,), tailnet_hosts=("never.allowlisted.test",))
 
 
 async def test_dns_rebinding_cannot_win_the_second_lookup(database):

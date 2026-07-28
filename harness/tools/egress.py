@@ -20,6 +20,22 @@ class EgressDenied(ValueError):  # noqa: N818 - event/domain term from the build
     pass
 
 
+# Tailscale's assigned ranges. Python's `ipaddress` does not treat RFC 6598
+# CGNAT space as private, so without this an allowlisted *public* hostname
+# that resolves into the tailnet would be reachable — the gap recorded on
+# 2026-07-28. The IPv6 prefix is inside `fd00::/8` and so is already caught by
+# `is_private`; it is named here so a ratified host can reach it too, rather
+# than silently working over IPv4 only.
+_TAILNET_RANGES = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+
+
+def _is_tailnet(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip in network for network in _TAILNET_RANGES)
+
+
 Resolver = Callable[[str, int], list[tuple[Any, ...]]]
 
 
@@ -159,12 +175,32 @@ class EgressExecutor:
         session_id: str | None,
         task_id: str | None,
     ) -> str:
-        """Reject any private answer and return the address to connect to."""
+        """Reject any private answer and return the address to connect to.
+
+        A tailnet answer is decided by exactly one rule: it is denied unless
+        the host is named in `[egress].tailnet_hosts`, which is an
+        operator-recorded ratification of one specific destination. Being on
+        `allowed_hosts` is not enough — the point of the check is that a
+        public hostname must not be able to point into the tailnet.
+
+        Everything else keeps the original rule, and a ratified tailnet host
+        gets no relief from it: RFC1918, loopback, and link-local stay denied
+        for every host without exception.
+        """
         vetted: str | None = None
         for item in resolved:
             address = item[4][0]
             ip = ipaddress.ip_address(address)
-            if ip.is_private or ip.is_loopback or ip.is_link_local:
+            if _is_tailnet(ip):
+                if host not in self.settings.tailnet_hosts:
+                    self._deny(
+                        "tailnet_address",
+                        trace_id=trace_id,
+                        session_id=session_id,
+                        task_id=task_id,
+                        host=host,
+                    )
+            elif ip.is_private or ip.is_loopback or ip.is_link_local:
                 self._deny(
                     "private_address",
                     trace_id=trace_id,

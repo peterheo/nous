@@ -1,5 +1,21 @@
 # Progress
 
+## Tailnet egress gap closed (2026-07-28)
+
+Closed the CGNAT finding recorded by the suite rebuild the same day. Python's
+`ipaddress` does not treat RFC 6598 space (100.64.0.0/10) as private, so any
+allowlisted hostname resolving into Tailscale's range was reachable —
+including a public Cloudflare Worker whose DNS this deployment does not
+control. Egress now denies Tailscale's IPv4 and IPv6 ranges with reason
+`tailnet_address` unless the destination host is named in the new
+`[egress].tailnet_hosts`, which ratifies `peter-sys.tail8078de.ts.net` alone
+so `create_reminder` keeps working. The exception is keyed on the destination
+and grants nothing else: RFC1918, loopback, and link-local stay denied for
+every host. `EgressSettings` rejects a ratified host that was never
+allowlisted at load rather than leaving it silently inert. Deploying this code
+against a config without the key will deny reminders, so ship them together.
+Suite 440 passed, 6 live deselected; ruff clean.
+
 ## Test suite rebuilt guidance-first (2026-07-28)
 
 Rebuilt `tests/` from empty after the previous 122-file, 835-node suite was

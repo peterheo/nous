@@ -6,7 +6,7 @@ import os
 import tomllib
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class _Config(BaseModel):
@@ -110,7 +110,26 @@ class AgentSettings(_Config):
 class EgressSettings(_Config):
     enabled: bool = False
     allowed_hosts: tuple[str, ...] = ()
+    # Hosts ratified to resolve into the tailnet (RFC 6598 CGNAT and
+    # Tailscale's IPv6 prefix), which is otherwise denied because Python's
+    # `ipaddress` does not classify CGNAT as private. Each entry is a specific
+    # operator-recorded destination and must also appear in `allowed_hosts`;
+    # membership here grants nothing on its own. Defaults empty, so a
+    # deployment that does not need the tailnet cannot reach it.
+    tailnet_hosts: tuple[str, ...] = ()
     max_observation_redactions: int = Field(default=10, ge=0)
+
+    @model_validator(mode="after")
+    def _ratified_hosts_are_allowlisted(self) -> EgressSettings:
+        """A ratified host that is not allowlisted is inert, not permissive —
+        the name-level check denies it first. Failing at load anyway, because
+        an operator who wrote it there believes the host is reachable, and
+        discovering otherwise at the first reminder is worse than at boot.
+        """
+        orphaned = sorted(set(self.tailnet_hosts) - set(self.allowed_hosts))
+        if orphaned:
+            raise ValueError(f"tailnet_hosts not in allowed_hosts: {', '.join(orphaned)}")
+        return self
 
 
 class ProviderSettings(_Config):

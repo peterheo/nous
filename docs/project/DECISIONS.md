@@ -1,5 +1,49 @@
 # Decisions
 
+## Tailnet egress denied by default, with one ratified host (2026-07-28)
+
+Closes the gap recorded the same day by `tests/security/test_ssrf.py`.
+`EgressExecutor._vet_addresses` denied on `ip.is_private or is_loopback or
+is_link_local`, and Python's `ipaddress` does not classify RFC 6598 CGNAT
+space (100.64.0.0/10) as private. That is exactly Tailscale's IPv4 range, so
+any host on `[egress].allowed_hosts` whose name resolved into the tailnet was
+reachable — including `nous-search.nous-provider.workers.dev`, a public
+Cloudflare Worker whose DNS this deployment does not control. The host
+allowlist and the tool's declared hosts still had to pass first, so it was a
+missing layer rather than an open relay, but the layer is the one `tdd.md`
+§19 explicitly names.
+
+A blanket denial was not available: `peter-sys.tail8078de.ts.net` is both
+`[providers].reminder_host` and an allowlisted egress host, so denying CGNAT
+outright would have broken `create_reminder`, a live fire-and-forget tool.
+
+**The rule.** A resolved address inside Tailscale's ranges — 100.64.0.0/10
+and `fd7a:115c:a1e0::/48` — is denied with reason `tailnet_address` unless
+the host being connected to appears in the new `[egress].tailnet_hosts`.
+The exception is keyed on the destination host, not on the presence of any
+ratified host in the config, and it is narrow: a ratified host gets to reach
+the tailnet and nothing else, so RFC1918, loopback, and link-local stay
+denied for every host without exception. `allowed_hosts` membership is
+deliberately insufficient, because the whole point is that a public name must
+not be able to point inside the tailnet. `tailnet_hosts` defaults empty, so a
+deployment that does not need the tailnet cannot reach it by accident.
+
+`peter-sys.tail8078de.ts.net` is ratified in `config.toml`; it is the only
+entry. The IPv6 prefix is inside `fd00::/8` and was already denied by
+`is_private`; naming it here lets a ratified host reach it too, rather than
+silently working over IPv4 only.
+
+A `tailnet_hosts` entry absent from `allowed_hosts` is inert rather than
+permissive — the name-level check denies it first — but `EgressSettings` now
+rejects it at load anyway, because an operator who wrote it there believes
+the host is reachable and should learn otherwise at boot, not at the first
+reminder.
+
+**Deployment ordering matters.** The new code denies the tailnet until
+`tailnet_hosts` is set. Deploying this harness against a `config.toml` that
+lacks the key will break reminders with `egress_denied: tailnet_address`.
+Ship the config with the code.
+
 ## Test suite rebuilt guidance-first; hypothesis and pytest-cov added (2026-07-28)
 
 Peter removed the whole `tests/` tree (122 files, ~23,000 lines, 835 offline

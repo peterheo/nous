@@ -83,6 +83,10 @@ allowed_hosts = [
   "nous-search.nous-provider.workers.dev",
   "peter-sys.tail8078de.ts.net",
 ]
+# Ratified tailnet destinations (DECISIONS.md 2026-07-28). Egress denies the
+# CGNAT range by default; this is the one host permitted to resolve into it.
+# It must also appear in allowed_hosts above.
+tailnet_hosts = ["peter-sys.tail8078de.ts.net"]
 
 [providers]
 search_host = "nous-search.nous-provider.workers.dev"
