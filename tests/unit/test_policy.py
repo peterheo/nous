@@ -1,0 +1,296 @@
+"""Tool registration policy (invariant 7).
+
+The gateway can only execute what the registry holds, so a registry that
+accepts an unsafe combination has already lost the argument. This is the
+security-critical file where §11's 1 happy : 5–10 denial ratio applies.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from harness.tools.registry import ToolRegistrationError, ToolRegistry, ToolSpec
+
+GENERATED_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "event_id": {
+            "type": "string",
+            "format": "base32hex_id",
+            "x-nous-generated": "idempotency-sha256-hex-32",
+        },
+    },
+    "required": ["title", "event_id"],
+}
+
+
+def spec(**kwargs) -> ToolSpec:
+    kwargs.setdefault("tool_id", "sample_tool")
+    kwargs.setdefault("description", "A sample tool")
+    kwargs.setdefault("input_schema", {"type": "object", "properties": {}})
+    kwargs.setdefault("handler", lambda *_: {"ok": True})
+    return ToolSpec(**kwargs)
+
+
+def external(**kwargs) -> ToolSpec:
+    kwargs.setdefault("side_effect_level", "external")
+    kwargs.setdefault("provider", "example")
+    kwargs.setdefault("hosts", ("api.example.test",))
+    kwargs.setdefault("data_categories", ("query",))
+    return spec(**kwargs)
+
+
+@pytest.fixture
+def registry() -> ToolRegistry:
+    return ToolRegistry(allowed_hosts={"api.example.test"})
+
+
+# --------------------------------------------------------------------------
+# Namespace closure
+# --------------------------------------------------------------------------
+
+
+def test_the_mcp_namespace_is_reserved_and_dynamic_tools_must_prove_identity(registry):
+    """If a builtin could register as ``mcp.*``, every MCP-scoped rule
+    downstream would be bypassable by naming."""
+    with pytest.raises(ToolRegistrationError, match="reserved mcp namespace"):
+        registry.register(spec(tool_id="mcp.gcal.create_event"))
+
+    with pytest.raises(ToolRegistrationError, match="invalid MCP namespace"):
+        registry.register_dynamic(
+            "gcal", spec(tool_id="mcp.other.create", mcp_server_id="s1", mcp_tool_name="create")
+        )
+
+    with pytest.raises(ToolRegistrationError, match="missing MCP identity"):
+        registry.register_dynamic("gcal", spec(tool_id="mcp.gcal.create"))
+
+    assert registry.tool_ids() == []
+
+
+def test_a_duplicate_id_is_refused_and_only_dynamic_tools_can_be_withdrawn(registry):
+    """A builtin disappearing at runtime would make the capability set
+    depend on something other than the shipped code."""
+    registry.register(spec(tool_id="read_file"))
+
+    with pytest.raises(ToolRegistrationError, match="duplicate tool"):
+        registry.register(spec(tool_id="read_file", description="an impostor"))
+    with pytest.raises(ToolRegistrationError, match="only dynamic tools"):
+        registry.unregister("read_file")
+
+    assert registry.get("read_file").description == "A sample tool"
+
+
+# --------------------------------------------------------------------------
+# Field validation
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"receipt_class": "best_effort"}, "invalid receipt class"),
+        ({"side_effect_level": "destructive"}, "invalid side-effect level"),
+        # There is no "optional" confirmation: a policy the gateway does not
+        # understand must not be storable.
+        ({"confirmation_policy": "optional"}, "invalid confirmation policy"),
+        ({"timeout_s": 0}, "invalid limits"),
+        ({"output_limit_bytes": 0}, "invalid limits"),
+    ],
+)
+def test_an_unrecognized_field_value_is_refused(registry, kwargs, match):
+    with pytest.raises(ToolRegistrationError, match=match):
+        registry.register(spec(**kwargs))
+
+    assert registry.tool_ids() == []
+
+
+# --------------------------------------------------------------------------
+# External tools must disclose, and only to allowlisted hosts
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"provider": None}, "missing disclosure"),
+        ({"hosts": ()}, "missing disclosure"),
+        ({"data_categories": ()}, "missing disclosure"),
+        ({"hosts": ("exfiltration.example.test",)}, "host_not_allowlisted"),
+        (
+            {"hosts": ("api.example.test", "exfiltration.example.test")},
+            "host_not_allowlisted",
+        ),
+    ],
+)
+def test_an_external_tool_must_disclose_fully_and_only_to_allowlisted_hosts(
+    registry, kwargs, match
+):
+    with pytest.raises(ToolRegistrationError, match=match):
+        registry.register(external(**kwargs))
+
+
+@pytest.mark.parametrize("disclosure", [{"provider": "example"}, {"hosts": ("api.example.test",)}])
+def test_a_local_tool_may_not_carry_disclosure(registry, disclosure):
+    """Disclosure on a local tool would let it look external to auditing
+    while bypassing egress control."""
+    with pytest.raises(ToolRegistrationError, match="disclosure on non-external tool"):
+        registry.register(spec(**disclosure))
+
+
+def test_a_verifiable_external_tool_must_ship_a_verifier(registry):
+    """ "Verifiable" without a verifier is a claim, not a capability."""
+    with pytest.raises(ToolRegistrationError, match="verify handler required"):
+        registry.register(external(receipt_class="verifiable"))
+
+    registry.register(external(receipt_class="verifiable", verify=lambda *_: True))
+    assert registry.get("sample_tool") is not None
+
+    # A built disclosure names only a host the tool declared, and a local
+    # tool cannot produce one at all.
+    tool = external(tool_id="other_tool")
+    with pytest.raises(ValueError, match="invalid external disclosure"):
+        tool.disclosure(host="somewhere.else.test", opt_in_source="config")
+    with pytest.raises(ValueError, match="invalid external disclosure"):
+        spec().disclosure(opt_in_source="config")
+    assert tool.disclosure(opt_in_source="config")["host"] == "api.example.test"
+
+
+# --------------------------------------------------------------------------
+# Fire-and-forget and parallel safety
+# --------------------------------------------------------------------------
+
+
+def test_fire_and_forget_always_confirms_never_retries_and_is_never_mcp(registry):
+    """It cannot be verified after the fact, so the user's approval is the
+    only control there is, and a retry would be a duplicate side effect."""
+    with pytest.raises(ToolRegistrationError, match="requires always confirmation"):
+        registry.register(external(receipt_class="fire_and_forget"))
+
+    with pytest.raises(ToolRegistrationError, match="fire_and_forget MCP tools are forbidden"):
+        registry.register_dynamic(
+            "gcal",
+            external(
+                tool_id="mcp.gcal.send",
+                receipt_class="fire_and_forget",
+                confirmation_policy="always",
+                mcp_server_id="s1",
+                mcp_tool_name="send",
+            ),
+        )
+
+    registry.register(
+        external(receipt_class="fire_and_forget", confirmation_policy="always", max_retries=5)
+    )
+    assert registry.get("sample_tool").max_retries == 0
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        {"confirmation_policy": "always"},
+        {"confirmation_policy": "required_when_overwriting"},
+        {"side_effect_level": "local_reversible"},
+        {"memory_distillation": "calendar_event"},
+        {"generated_id_params": ("event_id",), "input_schema": GENERATED_SCHEMA},
+    ],
+)
+def test_a_tool_that_confirms_mutates_or_generates_ids_cannot_be_parallel_safe(registry, unsafe):
+    with pytest.raises(ToolRegistrationError, match="unsafe parallel tool"):
+        registry.register(spec(parallel_safe=True, **unsafe))
+
+
+def test_parallel_safety_is_granted_never_inferred_from_an_mcp_hint(registry):
+    """``readOnlyHint`` is upstream display metadata, not operator authority,
+    and the stdio transports may serialize internally anyway."""
+    with pytest.raises(ToolRegistrationError, match="parallel MCP tools are not ratified"):
+        registry.register_dynamic(
+            "exa",
+            spec(
+                tool_id="mcp.exa.search",
+                parallel_safe=True,
+                mcp_server_id="s1",
+                mcp_tool_name="search",
+            ),
+        )
+
+    registry.register(spec(parallel_safe=True))
+    assert registry.get("sample_tool").parallel_safe is True
+
+
+# --------------------------------------------------------------------------
+# Closed allowlists
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["note", "email", "web_page"])
+def test_a_tool_cannot_invent_its_own_memory_artifact_type(registry, kind):
+    """No tool opts itself into memory through its own output. A new
+    artifact type needs a recorded decision first."""
+    with pytest.raises(ToolRegistrationError, match="invalid memory distillation"):
+        registry.register(spec(memory_distillation=kind))
+
+    registry.register(spec(memory_distillation="calendar_event"))
+    assert registry.get("sample_tool").memory_distillation == "calendar_event"
+
+
+def test_generated_arguments_must_be_fully_declared_and_hidden_from_the_model(registry):
+    """Half-declared, the model could supply the idempotency key itself,
+    which is how a "retry" becomes a second event."""
+    with pytest.raises(ToolRegistrationError, match="invalid generated argument"):
+        registry.register(
+            spec(
+                generated_id_params=("event_id",),
+                input_schema={"type": "object", "properties": {"event_id": {"type": "string"}}},
+            )
+        )
+    with pytest.raises(ToolRegistrationError, match="duplicate generated argument"):
+        registry.register(spec(generated_id_params=("event_id", "event_id")))
+
+    tool = spec(generated_id_params=("event_id",), input_schema=GENERATED_SCHEMA)
+    registry.register(tool)
+
+    public = tool.public_schema()
+    assert "event_id" not in public["input_schema"]["properties"]
+    assert public["input_schema"]["required"] == ["title"]
+
+    public["input_schema"]["properties"]["injected"] = {"type": "string"}
+    assert "injected" not in registry.get("sample_tool").input_schema["properties"]
+
+
+def test_a_failed_dynamic_swap_restores_the_previous_tool_set(registry):
+    """A partially applied swap would leave the catalog describing tools
+    that no longer match the server."""
+    registry.register(spec(tool_id="read_file"))
+    registry.register_dynamic(
+        "gcal", spec(tool_id="mcp.gcal.list", mcp_server_id="s1", mcp_tool_name="list")
+    )
+
+    with pytest.raises(ToolRegistrationError):
+        registry.swap_dynamic(
+            "gcal",
+            [
+                spec(tool_id="mcp.gcal.create", mcp_server_id="s1", mcp_tool_name="create"),
+                spec(tool_id="mcp.gcal.broken", receipt_class="nonsense"),
+            ],
+        )
+    assert registry.tool_ids() == ["mcp.gcal.list", "read_file"]
+
+    registry.swap_dynamic(
+        "gcal", [spec(tool_id="mcp.gcal.new", mcp_server_id="s1", mcp_tool_name="new")]
+    )
+    assert registry.tool_ids() == ["mcp.gcal.new", "read_file"]
+
+
+def test_the_catalog_describes_capabilities_without_granting_them(registry):
+    registry.register(spec(tool_id="read_file"))
+    registry.register(spec(tool_id="write_file", side_effect_level="local_reversible"))
+
+    catalog = {
+        entry["tool_id"]: entry
+        for entry in registry.capability_catalog(allowed_tools={"read_file"})
+    }
+
+    assert catalog["read_file"]["available_for_current_goal"] is True
+    assert catalog["write_file"]["available_for_current_goal"] is False
+    assert [s["tool_id"] for s in registry.schemas(["read_file", "run_shell"])] == ["read_file"]

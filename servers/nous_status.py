@@ -2,7 +2,7 @@
 
 Operator-built first-party server (DECISIONS.md 2026-07-18, first server
 ratification). Audit guarantees, enforced by construction and pinned by
-tests/servers/test_nous_status.py:
+tests/contract/test_provider_bridges.py:
 
 - stdlib only; no third-party imports, no `mcp` SDK
 - no sockets, no subprocesses, no writes — filesystem stat/statvfs reads only

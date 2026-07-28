@@ -129,6 +129,8 @@ class Action:
     disclosure_hash: str | None
     created_at: str
     updated_at: str
+    batch_id: str | None
+    batch_seq: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +219,8 @@ def _action(row: sqlite3.Row) -> Action:
         disclosure_hash=row["disclosure_hash"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        batch_id=row["batch_id"],
+        batch_seq=row["batch_seq"],
     )
 
 
@@ -1174,6 +1178,402 @@ def dispatch_action(
             "SELECT * FROM actions WHERE action_id = ?", (action_id,)
         ).fetchone()
     return _action(row)
+
+
+def _validated_action_batch_keys(calls: list[Json]) -> list[str]:
+    if not 2 <= len(calls) <= 4:
+        raise ValueError("parallel action batch must contain two to four calls")
+    required = {"tool_id", "arguments", "idempotency_key", "external_disclosure"}
+    if any(not isinstance(call, dict) or set(call) != required for call in calls):
+        raise ValueError("invalid parallel action call")
+    keys = [call["idempotency_key"] for call in calls]
+    valid = (
+        all(isinstance(key, str) and key for key in keys)
+        and len(set(keys)) == len(keys)
+        and all(isinstance(call["tool_id"], str) for call in calls)
+        and all(isinstance(call["arguments"], dict) for call in calls)
+    )
+    if not valid:
+        raise ValueError("invalid parallel action call")
+    return keys
+
+
+def _action_batch_replay(
+    connection: sqlite3.Connection,
+    *,
+    keys: list[str],
+    task_id: str,
+    step_id: str,
+) -> list[Action] | None:
+    replay_rows = [
+        connection.execute("SELECT * FROM actions WHERE idempotency_key = ?", (key,)).fetchone()
+        for key in keys
+    ]
+    if not any(row is not None for row in replay_rows):
+        return None
+    if any(row is None for row in replay_rows):
+        raise IllegalTransition("partial parallel action replay")
+    rows = [row for row in replay_rows if row is not None]
+    replay_batch_ids = {row["batch_id"] for row in rows}
+    matches = (
+        len(replay_batch_ids) == 1
+        and None not in replay_batch_ids
+        and all(row["task_id"] == task_id and row["step_id"] == step_id for row in rows)
+        and [row["batch_seq"] for row in rows] == list(range(len(rows)))
+    )
+    if not matches:
+        raise IllegalTransition("parallel action replay mismatch")
+    return [_action(row) for row in rows]
+
+
+def _validated_parallel_disclosure(call: Json) -> tuple[Json | None, str | None]:
+    disclosure = call["external_disclosure"]
+    if disclosure is None:
+        return None, None
+    if not isinstance(disclosure, dict) or disclosure.get("tool_id") != call["tool_id"]:
+        raise ValueError("external disclosure tool mismatch")
+    if disclosure.get("opt_in_source") == "confirmation":
+        raise ValueError("parallel actions cannot require confirmation")
+    return disclosure, content_hash(canonical_json(disclosure))
+
+
+def _insert_action_batch_member(
+    connection: sqlite3.Connection,
+    *,
+    task_row: sqlite3.Row,
+    task_id: str,
+    step_id: str,
+    call: Json,
+    action_id: str,
+    batch_id: str,
+    sequence: int,
+    now: str,
+    trace_id: str,
+) -> None:
+    tool_id = call["tool_id"]
+    arguments = call["arguments"]
+    arg_hash = arguments_hash(arguments)
+    disclosure, disclosure_hash = _validated_parallel_disclosure(call)
+    connection.execute(
+        "INSERT INTO actions(action_id, task_id, step_id, tool_id, arguments, "
+        "arguments_hash, idempotency_key, intent_hash, prior_state, "
+        "requires_confirmation, disclosure_hash, created_at, updated_at, batch_id, "
+        "batch_seq) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?)",
+        (
+            action_id,
+            task_id,
+            step_id,
+            tool_id,
+            canonical_json(arguments),
+            arg_hash,
+            call["idempotency_key"],
+            disclosure_hash,
+            now,
+            now,
+            batch_id,
+            sequence,
+        ),
+    )
+    if disclosure is not None:
+        call_id = new_id("call")
+        connection.execute(
+            "INSERT INTO external_calls(call_id, action_id, tool_id, provider, host, "
+            "data_categories, opt_in_source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                call_id,
+                action_id,
+                tool_id,
+                disclosure["provider"],
+                disclosure["host"],
+                canonical_json(disclosure["data_categories"]),
+                disclosure["opt_in_source"],
+                now,
+            ),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="external_call_recorded",
+            payload={
+                "action_id": action_id,
+                "call_id": call_id,
+                "host": disclosure["host"],
+                "tool_id": tool_id,
+            },
+        )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        session_id=task_row["session_id"],
+        task_id=task_id,
+        event_type="action_dispatched",
+        payload={
+            "action_id": action_id,
+            "arguments_hash": arg_hash,
+            "batch_id": batch_id,
+            "batch_seq": sequence,
+            "tool_id": tool_id,
+        },
+    )
+
+
+def dispatch_action_batch(
+    database: Database,
+    *,
+    task_id: str,
+    step_id: str,
+    calls: list[Json],
+    trace_id: str,
+) -> list[Action]:
+    """Atomically dispatch two to four pre-admitted parallel read actions.
+
+    ``pending_action_id`` remains the compatibility pointer to member zero.
+    The batch columns identify every member for finalization and recovery; no
+    handler may run until this transaction has committed all action rows,
+    external disclosures, audit events, and the task transition.
+    """
+    keys = _validated_action_batch_keys(calls)
+    now = utc_now()
+    batch_id = new_id("batch")
+    action_ids = [new_id("action") for _ in calls]
+    with transaction(database) as connection:
+        replay = _action_batch_replay(connection, keys=keys, task_id=task_id, step_id=step_id)
+        if replay is not None:
+            return replay
+
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if task_row is None:
+            raise TaskNotFound(task_id)
+        if task_row["status"] != "running" or task_row["pending_action_id"] is not None:
+            raise IllegalTransition("task cannot dispatch an action batch")
+        spent = json.loads(task_row["spent"])
+        next_tool_calls = int(spent.get("tool_calls", 0)) + len(calls)
+        if next_tool_calls > int(json.loads(task_row["budgets"])["max_tool_calls"]):
+            raise IllegalTransition("parallel action batch exceeds tool-call budget")
+        spent["tool_calls"] = next_tool_calls
+
+        for sequence, (action_id, call) in enumerate(zip(action_ids, calls, strict=True)):
+            _insert_action_batch_member(
+                connection,
+                task_row=task_row,
+                task_id=task_id,
+                step_id=step_id,
+                call=call,
+                action_id=action_id,
+                batch_id=batch_id,
+                sequence=sequence,
+                now=now,
+                trace_id=trace_id,
+            )
+
+        connection.execute(
+            "UPDATE tasks SET pending_action_id = ?, status = 'waiting_for_tool', spent = ?, "
+            "version = version + 1, updated_at = ? WHERE task_id = ?",
+            (action_ids[0], canonical_json(spent), now, task_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="parallel_actions_dispatched",
+            payload={
+                "action_ids": action_ids,
+                "batch_id": batch_id,
+                "tool_ids": [call["tool_id"] for call in calls],
+            },
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="task_transition",
+            payload={"from": "running", "to": "waiting_for_tool"},
+        )
+        rows = connection.execute(
+            "SELECT * FROM actions WHERE batch_id = ? ORDER BY batch_seq", (batch_id,)
+        ).fetchall()
+    return [_action(row) for row in rows]
+
+
+def list_action_batch(database: Database, action_id: str) -> list[Action]:
+    """Return the declared-order batch containing ``action_id``, or one action."""
+    with closing(database.connect()) as connection:
+        member = connection.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        if member is None:
+            raise ActionNotFound(action_id)
+        if member["batch_id"] is None:
+            return [_action(member)]
+        rows = connection.execute(
+            "SELECT * FROM actions WHERE batch_id = ? ORDER BY batch_seq",
+            (member["batch_id"],),
+        ).fetchall()
+    return [_action(row) for row in rows]
+
+
+def _validate_action_batch_results(rows: list[sqlite3.Row], results: dict[str, Json]) -> None:
+    expected_ids = {row["action_id"] for row in rows}
+    if set(results) != expected_ids:
+        raise ValueError("parallel action results do not match the batch")
+    for action_id, result in results.items():
+        valid = (
+            isinstance(result, dict)
+            and set(result) == {"receipt", "ok"}
+            and isinstance(result["receipt"], dict)
+            and isinstance(result["ok"], bool)
+        )
+        if not valid:
+            raise ValueError(f"invalid result for parallel action {action_id}")
+
+
+def _finalize_action_batch_members(
+    connection: sqlite3.Connection,
+    *,
+    rows: list[sqlite3.Row],
+    results: dict[str, Json],
+    task_row: sqlite3.Row,
+    batch_id: str,
+    trace_id: str,
+    now: str,
+    cancelled: bool,
+) -> Json:
+    spent = json.loads(task_row["spent"])
+    for row in rows:
+        result = results[row["action_id"]]
+        ok = result["ok"]
+        status = "cancelled" if cancelled else ("completed" if ok else "failed")
+        receipt = None if cancelled else canonical_json(result["receipt"])
+        connection.execute(
+            "UPDATE actions SET status = ?, receipt = ?, updated_at = ? WHERE action_id = ?",
+            (status, receipt, now, row["action_id"]),
+        )
+        if not cancelled and ok:
+            spent["consecutive_failures"] = 0
+        elif not cancelled:
+            spent["failures"] = int(spent.get("failures", 0)) + 1
+            spent["consecutive_failures"] = int(spent.get("consecutive_failures", 0)) + 1
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=row["task_id"],
+            event_type="action_denied" if cancelled else "action_completed",
+            payload={
+                "action_id": row["action_id"],
+                "batch_id": batch_id,
+                "batch_seq": row["batch_seq"],
+                "status": status,
+                "tool_id": row["tool_id"],
+            },
+        )
+    return spent
+
+
+def _release_action_batch_task(
+    connection: sqlite3.Connection,
+    *,
+    rows: list[sqlite3.Row],
+    task_row: sqlite3.Row,
+    spent: Json,
+    trace_id: str,
+    now: str,
+    cancelled: bool,
+    side_effect: bool,
+) -> None:
+    task_id = rows[0]["task_id"]
+    if cancelled:
+        connection.execute(
+            "UPDATE tasks SET pending_action_id = NULL, updated_at = ? WHERE task_id = ?",
+            (now, task_id),
+        )
+        return
+    connection.execute(
+        "UPDATE tasks SET pending_action_id = NULL, status = 'running', spent = ?, "
+        "version = version + 1, updated_at = ? WHERE task_id = ?",
+        (canonical_json(spent), now, task_id),
+    )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        session_id=task_row["session_id"],
+        task_id=task_id,
+        event_type="task_transition",
+        payload={"from": task_row["status"], "to": "running"},
+    )
+    if side_effect:
+        _write_checkpoint(
+            connection,
+            task_id=task_id,
+            reason="side_effect",
+            trace_id=trace_id,
+            step_id=rows[0]["step_id"],
+        )
+
+
+def complete_action_batch(
+    database: Database,
+    batch_id: str,
+    *,
+    results: dict[str, Json],
+    trace_id: str,
+    side_effect: bool = False,
+) -> list[Action]:
+    """Persist every batch receipt and release the task in one transaction."""
+    now = utc_now()
+    with transaction(database) as connection:
+        rows = connection.execute(
+            "SELECT * FROM actions WHERE batch_id = ? ORDER BY batch_seq", (batch_id,)
+        ).fetchall()
+        if not rows:
+            raise ActionNotFound(batch_id)
+        if all(row["status"] != "pending" for row in rows):
+            return [_action(row) for row in rows]
+        if any(row["status"] != "pending" for row in rows):
+            raise IllegalTransition("parallel action batch is partially finalized")
+        _validate_action_batch_results(rows, results)
+
+        task_row = connection.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (rows[0]["task_id"],)
+        ).fetchone()
+        if task_row is None:
+            raise TaskNotFound(rows[0]["task_id"])
+        cancelled = task_row["status"] == "cancelled"
+        if not cancelled and (
+            task_row["status"] != "waiting_for_tool"
+            or task_row["pending_action_id"] != rows[0]["action_id"]
+        ):
+            raise IllegalTransition("task is not waiting for this action batch")
+        spent = _finalize_action_batch_members(
+            connection,
+            rows=rows,
+            results=results,
+            task_row=task_row,
+            batch_id=batch_id,
+            trace_id=trace_id,
+            now=now,
+            cancelled=cancelled,
+        )
+        _release_action_batch_task(
+            connection,
+            rows=rows,
+            task_row=task_row,
+            spent=spent,
+            trace_id=trace_id,
+            now=now,
+            cancelled=cancelled,
+            side_effect=side_effect,
+        )
+        updated = connection.execute(
+            "SELECT * FROM actions WHERE batch_id = ? ORDER BY batch_seq", (batch_id,)
+        ).fetchall()
+    return [_action(row) for row in updated]
 
 
 def complete_action(

@@ -3,7 +3,7 @@
 Usage: python -m harness.eval.corpus harvest [--database harness.db]
        python -m harness.eval.corpus add
        python -m harness.eval.corpus count
-       (common: [--facts tests/golden/facts_user.jsonl]
+       (common: [--facts tests/evals/retrieval/facts.jsonl]
                 [--harvested data/corpus_harvested.jsonl])
 
 Harvest automates the bookkeeping — source turns, fact drafts from the
@@ -172,7 +172,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build the gate-1 user corpus.")
     parser.add_argument("command", choices=["harvest", "add", "count"])
     parser.add_argument("--database", default="harness.db")
-    parser.add_argument("--facts", default="tests/golden/facts_user.jsonl")
+    parser.add_argument("--facts", default="tests/evals/retrieval/facts.jsonl")
     parser.add_argument("--harvested", default="data/corpus_harvested.jsonl")
     parser.add_argument(
         "--probe-author",

@@ -22,7 +22,7 @@ from harness.store import graph_checkpoints
 from harness.store.db import Database
 from harness.store.tasks import Action, PlanStep, Task
 
-GRAPH_CHECKPOINT_SCHEMA_VERSION = 2
+GRAPH_CHECKPOINT_SCHEMA_VERSION = 3
 
 
 class CheckpointCompatibilityError(RuntimeError):

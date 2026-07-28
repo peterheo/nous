@@ -1,0 +1,77 @@
+# CLAUDE.md — `tests/unit/`
+
+Deterministic components with no I/O: context assembly, routing rules, tool
+registration policy, the secret detector, the receipt envelope, and the model
+boundary. Fast, numerous, and the place where a guarantee is stated *once* so
+higher layers do not have to restate it.
+
+## Invariants
+
+1. **Context: system policy and the complete current request are never
+   truncated.** Everything else drops in a fixed preservation order —
+   observations, core, recent turns, retrieval, summary.
+2. **Context: exactly one system message, at index 0.** Chat templates
+   silently drop later system messages; the deployed Qwen3.6 template renders
+   only the first two, which once made every retrieved memory invisible.
+3. **Context: every injected item carries source, authority, and
+   provenance.** Nothing arrives in the prompt anonymous.
+4. **Context: the stable prefix is byte-identical across neighboring turns
+   when the stable state has not changed.** This is what makes KV-cache reuse
+   possible. Per-turn content must never ride in the system message.
+5. **Context: if no tools are available this turn, the prompt does not imply
+   any are.** Permanent regression test.
+6. **Router: it decides retrieval and read-only builtins from text alone.**
+   It never calls a model, and no phrasing adds a tool to its candidate set.
+7. **Registry: an unsafe combination cannot be registered at all.** The
+   gateway can only execute what the registry holds, so the registry is where
+   closure is proven — reserved namespaces, disclosure completeness, host
+   allowlisting, fire-and-forget confirmation, parallel-safety grants, the
+   memory-distillation allowlist.
+8. **Secrets: `check` names the pattern, never the value.**
+9. **Model boundary: structured output comes from `response_format
+   json_schema` with a strict schema.** JSON is never parsed out of free
+   text. Decisions decode greedily. Truncation is distinguishable from
+   malformation, because the remedies differ.
+10. **Receipts: the envelope's five keys are always present**, `ok` is the
+    only authority on success, and `truncated` is orthogonal to failure.
+
+## What to test
+
+Table-driven wherever the input is data: router cases, registration
+rejections, receipt shapes, model-boundary rejections.
+
+The **secret detector needs both halves**. True positives across the credential
+families — AWS keys, private keys, JWTs, bearer tokens, password assignments,
+webhook URLs, and the high-entropy backstop. False positives across ordinary
+technical text — UUIDs, URLs, hashes, calendar ids, JSON, tracebacks, file
+paths, identifiers. A detector without a false-positive suite becomes too
+noisy to keep on, and a detector that gets turned off protects nothing. One
+representative case per family on each side; recorded blind spots asserted so
+they cannot move unnoticed.
+
+The **registry is security-critical**, so §11's 1 happy : 5–10 denial ratio
+applies here. It does not apply to the router or the receipt envelope.
+
+The model boundary is tested by asserting the *wire payload* against a fake
+transport, and by proving `harness/llm/fake.py` can force every branch the
+agent loop must survive: tool request, clarification, finish, malformed JSON,
+unknown tool, loud exhaustion.
+
+## What not to test
+
+- FastAPI, pydantic, or `re`. Test your policies, not the libraries.
+- Whether the model is smart. Only the boundary contract.
+- Exact prompt wording, beyond the labels and fences an invariant names.
+- Every budget permutation. One test per preservation-order claim.
+- A separate case per secret regex when the family behaves identically —
+  two AWS shapes, not eight.
+- The gateway's execution decisions. Registration policy is here; execution
+  is `integration/`.
+
+## Budget
+
+**~45 test functions.** Roughly: context 13, registry policy 12, secrets 7
+(each parametrized over its corpus), router 6, model boundary 4, receipts 3.
+
+Fake only the network (a recording `httpx` transport) and the model. The
+context assembler, router, and registry all run for real.

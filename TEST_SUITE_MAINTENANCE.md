@@ -1,203 +1,130 @@
 # Test Suite Maintenance
 
-**Status: audited 2026-07-20; measured and partly executed 2026-07-24.** The
-proposal below is unchanged except where a section is marked DONE. Nothing
-here removes a named safety or recovery contract, changes the meaning of
-`pytest -q`, amends a build spec, or weakens a phase gate.
-
-## Measured runtime (2026-07-24)
-
-Step 2 of the recommended sequence, executed. The suite ran **566 nodes in
-28.3 s**. Test *count* was not the cost; two fixture mechanics were:
-
-| Cause | Cost | Fix | Coverage lost |
-|---|---:|---|---|
-| `ThreadingHTTPServer.shutdown()` blocking on `serve_forever`'s default 0.5 s poll interval, in the two bridge test files | 10.7 s (38%) | `poll_interval=0.01` | none |
-| `db.initialize()` replaying every numbered migration to build a byte-identical empty database, 355 times | 6.3 s (22%) | session schema template + file copy (`tests/conftest.py`) | none |
-| The remaining 566 tests' own assertions | ~11 s | — | — |
-
-`tests/servers` was 29 tests in 13.4 s of which only 2.6 s was CPU — it was
-almost entirely teardown polling, which is also the most likely explanation
-for part of the "teardown hang" observation recorded below. Both fixes are
-applied. Combined with the equivalence-class trims, the suite is now
-**558 nodes in 11.3 s** with every prior assertion intact.
-
-The schema template falls through to the real migration runner whenever a
-test has staged its own migration set or statement parser, or re-initializes
-a database that already has content — so the migration, rollback, and
-idempotence tests still exercise the runner end to end.
-
-The lesson generalizes: measure fixture and teardown mechanics before
-deleting coverage. Removing *every* redundant node identified below would
-have saved roughly one second of the original 28.
+**Status: rebuilt 2026-07-28** on the structure in `tests/CLAUDE.md` and the
+eleven per-directory `CLAUDE.md` files. Plan and rationale:
+`docs/plans/TEST_SUITE_REBUILD_PLAN.md`. Governance: `docs/project/DECISIONS.md`,
+entry of 2026-07-27.
 
 ## Current shape
 
-The offline suite collects **558 test nodes** (436 at the 2026-07-20 audit;
-the growth is Phases 7 and 8, the reduction is the trims below). Parameterized
-cases are not separately maintained test implementations. Collection takes
-less than one second in the current environment.
+| | Now | Previous suite |
+|---|---:|---:|
+| Test functions | 257 | — |
+| Collected nodes | 430 (+6 live, deselected) | 835 |
+| Test files | 24 | 122 |
+| Wall time | ~12 s | ~11.3 s |
 
-Approximate nonblank, noncomment Python lines:
+Roughly half the previous suite's nodes, with the same invariant coverage as
+its stated goal. The previous suite optimized for thoroughness per module;
+this one optimizes for one test per invariant, using equivalence classes
+rather than enumeration. `tests/CLAUDE.md` states the doctrine and the mocking
+rules; each directory's `CLAUDE.md` states its invariants, its stop list, and
+its budget.
 
-| Area | Files | Lines | (2026-07-20) |
-|---|---:|---:|---:|
-| `harness/` | 90 | 17,948 | 15,003 |
-| `servers/` | 4 | 1,429 | 1,381 |
-| `tests/` | 75 | 14,756 | 10,874 |
+## Budgets
 
-The maintenance footprint is therefore material, but the collected count
-alone overstates it. Folding parameterized data into loops merely lowers the
-reported number while preserving almost all runtime and assertions, and it
-makes failures harder to identify. Test-node count is not the optimization
-target.
+Budgets count test *functions*; parametrized cases are data. A budget is a
+ceiling with a reason attached — exceeding one needs a sentence in the module
+docstring naming the invariant that required it.
 
-The 2026-07-20 audit recorded failure or teardown hangs in a small number of
-async/recovery paths on Python 3.14. The bridge-teardown component of that
-observation was the socket-server poll interval and is fixed; on 2026-07-24
-the full suite ran repeatedly and terminated reliably at 558 passed with two
-live tests deselected. Runtime diagnosis and test consolidation remain
-separate workstreams, and deleting unrelated tests would not have repaired
-either stall.
+| Directory | Budget | Actual |
+|---|---:|---:|
+| `unit/` | ~45 | 46 |
+| `store/` | ~55 | 57 |
+| `integration/` | ~35 | 30 |
+| `crash/` | ~25 | 22 |
+| `scheduler/` | ~20 | 21 |
+| `security/` | ~35 | 34 |
+| `evals/` | ~10 | 12 |
+| `contract/` | ~15 | 11 |
+| `recovery/` | ~8 | 8 |
+| `observability/` | ~12 | 11 |
+| `live/` | ~6 | 5 |
+| **Total** | **~266** | **257** |
 
-## Coverage that remains load-bearing
+Recount after any substantial addition:
 
-These contract families should remain in the full offline suite unless a
-recorded architectural decision changes the underlying guarantee:
+```sh
+for d in unit store integration crash scheduler security evals contract recovery observability live; do
+  n=$(find tests/$d -name 'test_*.py' -exec grep -h "^def test_\|^async def test_" {} + | wc -l)
+  echo "$d $n"
+done
+```
 
-- SQLite transaction atomicity, checkpoint recovery, crash seams, receipt
-  reconciliation, exactly-once firing, and ambiguity routing.
-- Confirmation binding to the exact tool, arguments, and disclosure;
-  safe-default approval behavior; and denial of confirmation bypasses.
-- Credential containment, observation redaction and re-scan, egress and SSRF
-  controls, output caps, and prompt-injection containment.
-- Memory provenance, trust ordering, supersession, tombstones, ingestion
-  containment, and human-reviewed promotion.
-- Operator-management authorization, mutation-plus-audit atomicity, MCP
-  snapshot drift, and deny-biased policy restoration.
-- The explicit Phase 2 and Phase 3 scenario matrices. `BUILD_SPEC.md` M7
-  requires the 20 memory scenarios, and `BUILD_SPEC_PHASE3.md` M12 requires
-  twelve agent scenarios (two in each category) plus loop detection. Later
-  phase posture scenarios are likewise part of the regenerable gate evidence.
+## Runtime mechanics worth preserving
 
-Regression tests created by a real production failure are presumed valuable.
-They may be consolidated into a stronger contract test, but should not be
-deleted solely because the original defect is fixed.
+Two fixture costs dominated the previous suite. Both fixes are carried forward
+and both are load-bearing:
 
-## Consolidation candidates
+| Cause | Cost then | Fix |
+|---|---:|---|
+| `ThreadingHTTPServer.shutdown()` blocking on `serve_forever`'s default 0.5 s poll interval, in the bridge tests | 10.7 s of 28 s | `poll_interval=0.01` (`tests/contract/`) |
+| `db.initialize()` replaying every migration to build a byte-identical empty database, hundreds of times | 6.3 s of 28 s | session schema template (`tests/conftest.py`) |
 
-### 1. CLI presentation
+The schema template falls through to the real migration runner whenever a test
+stages its own migration set or statement parser, or re-initializes a database
+that already has content — so `tests/store/test_migrations.py` and
+`tests/recovery/` still exercise the runner end to end.
 
-`tests/test_agent_ui.py` and `tests/test_shell_polish.py` contain many narrow
-assertions over banner wording, prefixes, wrapping, pulse text, help output,
-and related cosmetic details. Preserve the behavioral and safety boundaries:
-durable disclosures, content-free confirmation rendering, safe approval
-default, terminal restoration, cancel/detach behavior, session continuity,
-and actionable connection failures. Combine the remaining presentation
-checks into a smaller set of representative rendering scenarios.
+**The lesson generalizes: measure fixture and teardown mechanics before
+deleting coverage.** In the previous suite, removing every redundant node
+identified in the 2026-07-20 audit would have saved about one second of a
+28-second run.
 
-Expected reduction: roughly 10–15 full-suite nodes.
+## Recorded gaps asserted by tests
 
-### 2. Secret-detector false-positive corpus — DONE (2026-07-24)
+Open findings pinned by a passing test, so they cannot change unnoticed. Each
+names what would close it.
 
-`tests/m4/test_memory_extraction.py` carried 16 ordinary public URLs where
-several spelled the same slug shape (underscore, hyphen, CamelCase) and so
-asserted the same detector branch. Trimmed to 12: every production-tagged
-regression (`task_308bf030`, `task_965f661c`), the recorded blind-spot pair,
-the hex-path case, and one case per distinct slug shape. No detector branch
-and no production regression was dropped.
+- **CGNAT / tailnet egress** (`tests/security/test_ssrf.py`) — `_vet_addresses`
+  denies on `is_private or is_loopback or is_link_local`, and Python's
+  `ipaddress` does not classify 100.64.0.0/10 as private, so an allowlisted
+  hostname resolving into Tailscale's range is reachable. The host allowlist
+  and the tool's declared hosts still apply, so this is a missing layer, not a
+  missing wall. Closing it means adding the CGNAT check plus a ratified
+  exception for the reminders host — which needs a DECISIONS.md entry.
+- **Hex tokens in URL paths** (`tests/unit/test_secrets.py`) — hex's
+  16-character alphabet caps folded entropy at exactly 4.0 against a strict
+  4.0 floor. The gateway's per-result redaction guards this in practice.
+- **Home-relative paths in the router** (`tests/unit/test_router.py`) —
+  `~/anything` is never recognized as a path, so no read tool is offered.
+  Fails safe.
+- **`ok` versus `okay` in the extraction prefilter**
+  (`tests/unit/test_router.py`) — `ok` reaches extraction. Costs one wasted
+  job, never a wrong memory.
 
-Reduction achieved: 4 nodes.
+## Where the secret guard actually sits
 
-A third, newer instance was trimmed with it:
-`tests/m33/test_partition_adversarial.py` parameterized four injection strings
-across two tests, but no partition code path inspects content, so all four
-asserted one branch. Reduced to two classes — a claimed-authority string and one shaped
-like the operator field itself — across both paths. Reduction: 4 nodes.
+Recorded because assuming the wrong layer is the easy mistake
+(`tests/observability/test_audit_completeness.py`):
 
-### 3. Posture-report mechanics
+- Request bodies on the **configuration** surfaces — schedules, MCP servers,
+  ingest sources — are screened by `secret_rejector`.
+- **External content** is screened by `ingest.containment`.
+- `/chat` and `/task` are deliberately **not** screened: they carry the user's
+  own prose, and refusing a message because it resembles a key would make the
+  assistant unusable.
+- `memories.write_candidate` does **not** screen. It is the low-level writer
+  and its callers are trusted. A new writer must bring its own guard.
 
-Phase 4–7 suites separately test similar report requirements: all required
-metrics present, hostile scenarios exercised, zero violations, and Markdown
-rendering. Factor the generic completeness/failure behavior into a shared
-posture-report contract and retain small phase-specific mapping tests. Do not
-merge the underlying security scenarios merely because their report wrappers
-look alike.
+## What must not be deleted
 
-Expected reduction: roughly 5–8 nodes plus duplicated fixture code.
+Contract families that stay in the offline suite unless a recorded decision
+changes the underlying guarantee: transaction atomicity and crash seams,
+confirmation binding and safe defaults, credential containment and redaction
+and egress control, memory provenance and trust ordering, operator
+authorization and audit atomicity, and the Phase 2/3 scenario matrices.
 
-### 4. MCP bridge conformance
+A test born from a real production failure is presumed valuable. Consolidate
+it into a stronger contract test if it has become redundant; do not delete it
+because its original defect is fixed.
 
-Firecrawl, Exa, Google Calendar, and nous-status repeat protocol framing,
-catalog bounds, credential non-echo, opaque upstream errors, import
-allowlisting, no-write behavior, and production-client spawn checks. Extract
-a reusable bridge-conformance harness, then keep provider-specific tests for
-schemas, request projection, reconciliation, and upstream behavior.
+## Adding a test
 
-This should follow or accompany shared bridge infrastructure; deleting tests
-while the bridge implementations remain separate would hide provider-specific
-drift.
-
-Expected reduction after refactoring: roughly 8–12 nodes and substantial
-fixture code.
-
-### 5. Pure schema tables
-
-Some decision-schema and local-tool validators have multiple boundary cases
-expressed as separate parameterized nodes. They may share compact table-driven
-helpers, but all semantic boundary values should remain. This improves source
-maintenance more than runtime or real coverage and therefore has lower
-priority.
-
-## Proposed execution tiers
-
-The full offline acceptance command remains `pytest -q`. A recorded workflow
-change (2026-07-21, `DECISIONS.md`) narrowed *when* the full run is required:
-ordinary feature/bug/refactor work runs only the tests relevant to the change,
-and the full `pytest -q` is required at release ceremonies — milestone
-acceptance, phase-gate regeneration, and version updates. That change did not
-redefine what `pytest -q` collects; it remains the full offline suite and the
-acceptance signal for those ceremonies. A future tiering change should preserve
-that full ceremony signal while adding a faster local command:
-
-| Tier | Intended contents | Target |
-|---|---|---:|
-| Fast local | Deterministic unit and contract tests; no long scenario matrices or process-spawn conformance | 275–325 nodes |
-| Full offline | Every safety, recovery, scenario, and posture test required before merge | 350–380 nodes after consolidation |
-| Live ceremonies | Explicitly selected real-model, provider, deployment, and containment checks | Unchanged; never part of the offline default |
-
-Moving acceptance scenarios out of `pytest -q` would conflict with the
-current project workflow and must not happen as an incidental pytest-marker
-change. If the default command is redefined, update the governing workflow
-and phase-gate regeneration commands in the same recorded decision.
-
-## Recommended sequence
-
-1. Diagnose the Python 3.14 failure/teardown hangs; measure file-level
-   duration only after the suite terminates reliably. PARTLY DONE: the bridge
-   teardown stall was the 0.5 s socket-server poll interval and is fixed; any
-   remaining async/recovery stall is undiagnosed.
-2. Add explicit timing data and identify the slowest 10 tests. Optimize
-   fixtures and process cleanup before deleting coverage. DONE — see
-   "Measured runtime" above; both fixture optimizations landed and the two
-   lowest-risk trims followed.
-3. Consolidate CLI presentation and URL equivalence classes first; they are
-   the lowest-risk reductions. URL classes DONE. CLI presentation NOT DONE
-   and now low priority: `tests/test_agent_ui.py` and
-   `tests/test_shell_polish.py` together run in 0.13 s, so consolidating them
-   is a maintenance decision with no runtime argument behind it.
-4. Refactor shared posture and bridge contracts, then remove only the tests
-   made genuinely redundant by those shared implementations.
-5. Run the full offline suite, all posture generators, and Ruff after each
-   tranche. Record the before/after node count, runtime, and removed contract
-   mapping.
-6. Consider a fast local tier only after the consolidated full suite is green
-   and reproducible.
-
-## Guardrail
-
-A lower number is not success by itself. The useful targets are less fixture
-duplication, faster reliable feedback, clearer failure ownership, and no loss
-of a named safety or recovery contract. A full suite below roughly 350 nodes
-would need coverage or mutation-testing evidence demonstrating that the more
-aggressive reduction did not weaken those contracts.
+1. Read the `CLAUDE.md` in the directory it belongs in.
+2. Name the invariant it protects. If none of the listed invariants fit,
+   either it belongs elsewhere or the invariant list is incomplete — resolve
+   which before writing it.
+3. Check that file's stop list first.
+4. If it pushes the directory over budget, say in the module docstring which
+   invariant required it.

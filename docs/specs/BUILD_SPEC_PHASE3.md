@@ -195,6 +195,13 @@ CREATE TABLE checkpoints (
 );
 ```
 
+Amendment ratified 2026-07-27 (DECISIONS.md), migration `0016`: `actions`
+also carries nullable `batch_id TEXT` and `batch_seq INTEGER`. A non-batch
+action has both NULL. A parallel batch has two to four members sharing one
+`batch_id`, with unique contiguous `batch_seq` values beginning at zero.
+`tasks.pending_action_id` remains the compatibility pointer to member zero;
+the batch columns identify the full in-flight group.
+
 New event types: `task_created`, `task_transition`, `plan_committed`,
 `plan_rejected`, `plan_revised`, `action_dispatched`, `action_completed`,
 `action_denied`, `confirmation_requested`, `confirmation_granted`,
@@ -217,6 +224,16 @@ New event types: `task_created`, `task_transition`, `plan_committed`,
 - **Action completion:** update action status/receipt + clear
   `pending_action_id` + event (+ checkpoint when the action had a side
   effect) — ONE transaction.
+- **Parallel read dispatch (2026-07-27 amendment):** insert every member of
+  one two-to-four-call batch, all external-disclosure rows, set
+  `pending_action_id` to member zero, increment `tool_calls` by the member
+  count, and append dispatch/transition events — ONE transaction committed
+  before any member executes. Partial replay is an error.
+- **Parallel read completion (2026-07-27 amendment):** after every LangGraph
+  branch settles, update every member status/receipt in declared `batch_seq`
+  order, clear `pending_action_id`, and append completion/transition events —
+  ONE transaction. A crash before this boundary leaves all members pending;
+  recovery fails the full read batch atomically so a later attempt may retry.
 
 Never split these. The three Phase 1–2 contracts remain inviolable.
 
@@ -366,14 +383,24 @@ durable state only; they MUST NOT call the model.
 
 While `running`, each iteration: assemble context (6.2) → ONE
 `chat_structured` call with the decision schema `{"decision": "call_tool"|
-"complete_step"|"revise_plan"|"ask_user"|"finish"|"fail", "tool_id"?,
-"arguments"?, "step_id"?, "message"?, "result"?}` → apply:
+"call_tools"|"complete_step"|"revise_plan"|"ask_user"|"finish"|"fail",
+"tool_id"?, "arguments"?, "calls"?, "step_id"?, "message"?, "result"?}` →
+apply:
 
 - `call_tool` — allowed only for tools the ACTIVE step declared (an
   undeclared tool is a gateway policy denial, `tool_not_allowed`). The
   dispatch transaction moves the task to `waiting_for_tool`; the
   completion transaction returns it to `running`. Result appended to
-  observations. Never more than ONE action in flight per task.
+  observations.
+- `call_tools` (2026-07-27 amendment) — exactly two to four independent
+  calls, each declared by the ACTIVE step. Every member's registered
+  `ToolSpec.parallel_safe` MUST be true, confirmation MUST be `not_required`,
+  and fire-and-forget, local mutation, generated-id, memory-distillation, and
+  dynamic MCP tools are forbidden. Admission is all-or-nothing; duplicate
+  tool/argument fingerprints in one batch are denied. LangGraph fans out only
+  after the full batch is durable, then joins every branch before the one
+  completion transaction. Declared order controls receipts and failure
+  counters regardless of completion order.
 - `complete_step` — evaluate the step's criteria: `deterministic` via its
   validator, `observational` against persisted receipts, `asserted`
   recorded as a claim in the step record. If a gating criterion fails, the
@@ -389,6 +416,10 @@ While `running`, each iteration: assemble context (6.2) → ONE
   `result`, transitions to `completed`.
 - `fail` — records the reason, transitions to `failed`, returns partial
   progress in `result`.
+
+There is never more than ONE dispatch group in flight per task: either one
+ordinary action or one bounded parallel-read batch. Confirmations, mutations,
+and calls whose arguments depend on another call's output remain single-flight.
 
 Invalid decision output: one retry with the same schema, then increment
 `consecutive_failures`, emit `invalid_decision_output`, and continue (the

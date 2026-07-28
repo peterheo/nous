@@ -8,7 +8,7 @@ description: Run the Nous test suite at the right scope — which pytest binary 
 ## Use the venv pytest
 
 ```sh
-/root/nous/.venv/bin/pytest -q tests/m9
+/root/nous/.venv/bin/pytest -q tests/store
 ```
 
 The system `pytest` on `PATH` cannot import `sqlite_vec` and fails at
@@ -17,11 +17,15 @@ collection. Every command below assumes `.venv/bin/pytest` and `.venv/bin/ruff`
 pytest settings apply.
 
 The suite is fully offline: deterministic fake LLM (`harness/llm/fake.py`, via
-fixtures), a temp database per test, no real endpoints. It never needs the
-llama.cpp servers. `asyncio_mode = "auto"`, so async tests need no decorator,
-and `-p no:langsmith` plus explicit `LANGSMITH_TRACING=false` /
+the `fake_llm` fixture), a temp database per test, no real endpoints. It never
+needs the llama.cpp servers. `asyncio_mode = "auto"`, so async tests need no
+decorator, and `-p no:langsmith` plus explicit `LANGSMITH_TRACING=false` /
 `LANGCHAIN_TRACING_V2=false` in `tests/conftest.py` keep LangGraph's transitive
 langsmith from turning tests into telemetry — do not remove either.
+
+**Before writing a test, read the `CLAUDE.md` in the directory it belongs in.**
+Each one lists that area's invariants, what not to test there, and its budget.
+`tests/CLAUDE.md` carries the leanness doctrine and the mocking rules.
 
 ## Scope by change type
 
@@ -31,21 +35,21 @@ This is the recorded policy (DECISIONS.md 2026-07-21), not a preference.
 behavior, plus lint on touched files:
 
 ```sh
-.venv/bin/pytest -q tests/m9/test_agent_loop.py
-.venv/bin/pytest -q -k "denial or revision"
+.venv/bin/pytest -q tests/store/test_tasks.py
+.venv/bin/pytest -q -k "confirmation or idempotency"
 .venv/bin/ruff check .
 ```
 
-Always include any regression test guarding the path you are editing.
-Regression tests born from a real production failure are presumed valuable —
-consolidate them into a stronger contract test if needed, but do not delete one
-because its original defect is fixed.
+Always include any regression test guarding the path you are editing. A test
+born from a real production failure is presumed valuable — consolidate it into
+a stronger contract test if needed, but do not delete one because its original
+defect is fixed.
 
 **Release ceremonies** — milestone acceptance, phase-gate regeneration, and
 version bumps. Non-negotiable, all three:
 
 ```sh
-.venv/bin/pytest -q            # ~797 passed, 2 deselected, ~25 s
+.venv/bin/pytest -q            # ~430 passed, 6 deselected, ~13 s
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 ```
@@ -55,49 +59,68 @@ acceptance tests pass.
 
 ## Where the coverage lives
 
-`tests/m<n>/` follows the milestone that built it, so map behavior → milestone,
+Directories are named for behavior, not build order. Map behavior → directory,
 then run that directory.
 
-| Area | Tests |
+| Area | Directory |
 | --- | --- |
-| Store, transactions, migrations | `m1` |
-| Chat, context/router/tools | `m2`, `m3` |
-| Memory extraction, retrieval, embeddings | `m4`, `m5` |
-| Deletion, supersession, summaries, core memory | `m6` |
-| Memory scenarios + golden set (BUILD_SPEC M7: 20 scenarios) | `m7` |
-| Tasks, recovery, write recovery | `m8`, `m10`, `m11` |
-| Agent loop, LangGraph runtime and stages | `m9` |
-| Agent scenarios and gates (12 scenarios + loop detection) | `m12` |
-| External tools, credentials, redaction, egress | `m13`, `m14`, `m15`, `m16` |
-| MCP client, management, gateway, hardening | `m18`–`m21` |
-| Schedules: management, firing, posture | `m23`–`m25` |
-| Ingestion: sources, pipeline, review | `m27`–`m29` |
-| Artifact memory | `m30` |
-| Phase 8 lifecycle, digests, partitions | `m31`–`m33` |
-| Phase 9 grants: corrections, ledger, shapes | `m35` |
-| Answer claims (Stage D) | `tests/answers/` |
-| MCP bridge servers (firecrawl/exa, gcal, nous-status) | `tests/servers/` |
-| Cross-cutting regressions: health, jobs CLI, gateway pipeline, egress pinning, recovery guidance | `tests/maintenance/` |
-| CLI presentation and shell behavior | `tests/test_agent_ui.py`, `tests/test_shell_polish.py` |
+| Context assembly, router, registry policy, secrets, receipts, model boundary | `tests/unit/` |
+| Real SQLite: sessions, tasks, memory, jobs, migrations, property tests | `tests/store/` |
+| Real ASGI + real DB: request flow, agent loop, memory flow, tool flow | `tests/integration/` |
+| Crash matrix, idempotency, write recovery, worker races | `tests/crash/` |
+| Schedules: firing decision, catch-up, clock movement, DST | `tests/scheduler/` |
+| Injection, SSRF, capability escalation, hostile MCP, ingestion, import confinement | `tests/security/` |
+| Rubric evaluator, golden retrieval set | `tests/evals/` |
+| Firecrawl / Exa / status bridges against a fake provider | `tests/contract/` |
+| Backup and restore drill | `tests/recovery/` |
+| Audit completeness and credential-leak sweeps | `tests/observability/` |
+| Commissioning ceremonies against real endpoints | `tests/live/` |
+
+Shared fixtures live in `tests/conftest.py` (`database`, `settings`,
+`agent_settings`, `fake_llm`, `trace_id`). Helpers that fake something we do
+not own live in `tests/support/` — `clock.py`, `crash.py`, `rubric.py`. Data
+fixtures stay at `tests/fixtures/` because the gate generators are invoked
+against those paths.
 
 Contract families that must stay in the full offline suite unless a recorded
 decision changes the underlying guarantee: transaction atomicity and crash
 seams, confirmation binding and safe defaults, credential containment and
 redaction and egress control, memory provenance and trust ordering, operator
-authorization and audit atomicity, and the explicit Phase 2/3 scenario
-matrices. `TEST_SUITE_MAINTENANCE.md` has the audit and the consolidation
-candidates.
+authorization and audit atomicity, and the Phase 2/3 scenario matrices.
 
-## Live smoke (optional, needs the servers)
+## Live ceremonies (optional, needs real endpoints)
 
 ```sh
 .venv/bin/pytest -q -m live
 ```
 
-Two tests, deselected from every default run by
-`pytest_collection_modifyitems`. They hit the configured llama.cpp endpoints,
-so they only pass while `llama-gen.service` and `llama-embed.service` are up.
-Never add a live dependency to an unmarked test.
+Everything under `tests/live/` is auto-marked `live` by
+`pytest_collection_modifyitems` and deselected from every default run. They hit
+the configured llama.cpp endpoints, so they only pass while
+`llama-gen.service` and `llama-embed.service` are up, and they skip cleanly
+when an endpoint or credential is absent. Never add a live dependency to an
+unmarked test.
+
+## Property-based and slow tests
+
+`hypothesis` tests over the task state machine are marked `slow`:
+
+```sh
+.venv/bin/pytest -q -m "not slow"    # fastest inner loop
+```
+
+They are part of the default run; the marker exists so a tight edit loop can
+skip them.
+
+## Coverage
+
+Opt-in, so the default run stays fast. Branch coverage matters most on
+authorization, confirmation, secret handling, egress, tool schema enforcement,
+and receipt reconciliation:
+
+```sh
+.venv/bin/pytest -q --cov --cov-report=term-missing
+```
 
 ## Report generators
 
@@ -109,26 +132,31 @@ Not part of `pytest`; run them at phase gates. Reports land in `docs/gates/`.
 .venv/bin/python -m harness.eval.mcp_gates      tests/fixtures/phase5_scenarios.jsonl --database harness.db --output PHASE5_GATES.md --json-report data/phase5_mcp_report.json
 .venv/bin/python -m harness.eval.schedule_gates tests/fixtures/phase6_scenarios.jsonl --output PHASE6_GATES.md --json-report data/phase6_schedule_report.json
 .venv/bin/python -m harness.eval.ingest_gates   tests/fixtures/phase7_scenarios.jsonl --database harness.db --output PHASE7_GATES.md --json-report data/phase7_ingest_report.json
-.venv/bin/python -m harness.eval.lifecycle_gates tests/fixtures/phase8_scenarios.jsonl --database harness.db   # defaults to docs/gates/PHASE8_GATES.md
+.venv/bin/python -m harness.eval.lifecycle_gates tests/fixtures/phase8_scenarios.jsonl --database harness.db
 ```
 
 Golden retrieval evaluation (50 facts; the generated DB and report are local
 artifacts, do not commit them):
 
 ```sh
-.venv/bin/python -m tests.golden.runner --facts tests/golden/facts.jsonl --report golden-report.json --database golden.db
+.venv/bin/python -m tests.evals.retrieval.runner --report golden-report.json --database golden.db --dimension 8
 ```
+
+`tests/evals/retrieval/test_golden_set.py` runs the same set inside the offline
+suite as a regression gate at recall 1.0.
 
 ## Reading failures
 
 - **Import or collection error** — almost always the wrong pytest binary.
-- **Slow suite** — measure fixture and teardown mechanics before deleting
-  coverage. The two historical costs were `ThreadingHTTPServer.shutdown()`
-  polling and re-running every migration per test; both are fixed
-  (`poll_interval=0.01`, and the session schema template in
-  `tests/conftest.py`). The template still falls through to the real migration
-  runner when a test stages its own migrations or re-initializes a populated
-  database, so the migration, rollback, and idempotence tests remain end to
-  end.
 - **A test wanting a real endpoint** — it is miswritten. Default-suite tests
   use the fake LLM and a temp DB.
+- **Slow suite** — measure fixture and teardown mechanics before deleting
+  coverage. The two historical costs were `ThreadingHTTPServer.shutdown()`
+  polling (fixed with `poll_interval=0.01`) and re-running every migration per
+  test (fixed by the session schema template in `tests/conftest.py`). The
+  template still falls through to the real migration runner when a test stages
+  its own migrations or re-initializes a populated database, so the migration,
+  rollback, and idempotence tests remain end to end.
+- **Budget overage** — a directory's `CLAUDE.md` states a test-function
+  envelope. Exceeding it needs a sentence in the module docstring naming the
+  invariant that required it.

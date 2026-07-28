@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from typing import Any, TypedDict
+from dataclasses import dataclass, field
+from typing import Annotated, Any, TypedDict
 from urllib.parse import urlsplit
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import interrupt
+from langgraph.types import Send, interrupt
 
 from harness.agent import plan, validators
 from harness.agent.checkpoint import NousSQLiteSaver
@@ -23,6 +23,7 @@ from harness.agent.execution import (
     evaluate_criteria,
     execute_action,
     fingerprint_count,
+    ingest_completed_action,
     prepare_write,
     write_preconditions,
 )
@@ -42,7 +43,7 @@ from harness.store.db import Database
 from harness.temporal import relative_calendar_year_error
 from harness.tools.gateway import ToolGateway
 from harness.tools.receipts import receipt_envelope
-from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
+from harness.tools.registry import ArgumentsInvalidError, ToolRegistry, ToolSpec
 
 
 @dataclass(slots=True)
@@ -58,6 +59,20 @@ class IterationDeps:
     embedding_query_prefix: str
     ingest_settings: IngestSettings | None
     failure: BaseException | None = None
+    parallel_failures: dict[str, BaseException] = field(default_factory=dict)
+
+
+def _merge_parallel_results(
+    current: dict[str, dict[str, Any]],
+    update: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Merge fan-out receipts, with an explicit reset at each new batch."""
+    if "__reset__" in update:
+        return {}
+    overlap = set(current).intersection(update)
+    if overlap:
+        raise ValueError(f"duplicate parallel result: {sorted(overlap)[0]}")
+    return current | update
 
 
 class IterationState(TypedDict, total=False):
@@ -69,6 +84,10 @@ class IterationState(TypedDict, total=False):
     observed: list[tasks.Action]
     active_step: tasks.PlanStep | None
     action: tasks.Action | None
+    parallel_calls: list[dict[str, Any]]
+    parallel_actions: list[tasks.Action]
+    parallel_action_id: str
+    parallel_results: Annotated[dict[str, dict[str, Any]], _merge_parallel_results]
     reconciliation: dict[str, Any] | None
     prior_tasks: list[dict[str, object]]
     retrieved_memories: list[ContextItem]
@@ -372,6 +391,13 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
     instruction = build_decision_instruction(
         all_steps_complete=all_steps_complete,
         active_step_ready=active_step_ready,
+        parallel_tool_ids=[
+            tool_id
+            for tool_id in (step.tools if step else [])
+            if (
+                deps.registry.get(tool_id) is not None and deps.registry.get(tool_id).parallel_safe  # type: ignore[union-attr]
+            )
+        ],
     )
     messages = assemble_agent_context(
         settings=deps.context_settings,
@@ -480,8 +506,8 @@ async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[
     directed_elsewhere = step is None or (
         decision.get("step_id") and decision["step_id"] != step.step_id
     )
-    if kind == "call_tool":
-        route = "deny_step_not_active" if directed_elsewhere else "call_tool"
+    if kind in {"call_tool", "call_tools"}:
+        route = "deny_step_not_active" if directed_elsewhere else kind
     elif kind == "complete_step":
         route = "refuse_complete_step" if directed_elsewhere else "complete_step"
     elif kind == "revise_plan":
@@ -504,15 +530,171 @@ async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[
 @_node("deny_step_not_active")
 async def deny_step_not_active(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
     assert state["decision"] is not None
+    decision = state["decision"]
+    tool_id = (
+        decision["tool_id"]
+        if decision["decision"] == "call_tool"
+        else decision["calls"][0]["tool_id"]
+    )
     tasks.deny_decision(
         deps.database,
         state["task_id"],
         trace_id=state["trace_id"],
-        tool_id=state["decision"]["tool_id"],
+        tool_id=tool_id,
         reason="step_not_active",
         details=active_step_hint(state["active_step"]),
     )
     return {"route": "ok"}
+
+
+class _ParallelAdmissionError(ValueError):
+    def __init__(self, tool_id: str, reason: str, *, revisable: bool = False) -> None:
+        super().__init__(reason)
+        self.denial = {"tool_id": tool_id, "reason": reason, "revisable": revisable}
+
+
+def _prepare_parallel_spec(
+    state: IterationState,
+    deps: IterationDeps,
+    call: dict[str, Any],
+) -> tuple[ToolSpec, dict[str, Any]]:
+    task = state["task"]
+    step = state["active_step"]
+    assert step is not None
+    tool_id = call["tool_id"]
+    if tool_id not in step.tools:
+        raise _ParallelAdmissionError(tool_id, "tool_not_allowed", revisable=True)
+    try:
+        spec, arguments = deps.gateway.prepare(
+            tool_id, call["arguments"], allowed_tools=set(step.tools)
+        )
+    except ArgumentsInvalidError as error:
+        raise _ParallelAdmissionError(tool_id, str(error), revisable=True) from error
+    if not spec.parallel_safe:
+        raise _ParallelAdmissionError(tool_id, "tool_not_parallel_safe")
+    if spec.mcp_tool_name in {"create_event", "list_events", "update_event"}:
+        temporal_error = relative_calendar_year_error(
+            arguments,
+            goals=[
+                *(str(value.get("goal", "")) for value in state["prior_tasks"][-2:]),
+                task.goal,
+            ],
+        )
+        if temporal_error is not None:
+            raise _ParallelAdmissionError(tool_id, temporal_error)
+    if spec.side_effect_level != "none" and not write_preconditions(deps.database, task, step):
+        raise _ParallelAdmissionError(tool_id, "gating_criterion_unmet")
+    return spec, arguments
+
+
+def _parallel_repeat_guard(
+    state: IterationState,
+    deps: IterationDeps,
+    spec: ToolSpec,
+    arguments: dict[str, Any],
+    fingerprints: set[tuple[str, str]],
+) -> dict[str, Any] | None:
+    task = state["task"]
+    arg_hash = tasks.arguments_hash(arguments)
+    fingerprint = (spec.tool_id, arg_hash)
+    if fingerprint in fingerprints:
+        raise _ParallelAdmissionError(spec.tool_id, "duplicate_parallel_call")
+    fingerprints.add(fingerprint)
+    repeats = fingerprint_count(
+        deps.database,
+        task.task_id,
+        spec.tool_id,
+        arg_hash,
+        ignored_arguments=spec.generated_id_params,
+    )
+    if repeats >= 2:
+        tasks.record_event(
+            deps.database,
+            task.task_id,
+            trace_id=state["trace_id"],
+            event_type="loop_detected",
+            payload={
+                "arguments_hash": arg_hash,
+                "repeat": repeats + 1,
+                "tool_id": spec.tool_id,
+            },
+        )
+    if repeats < 3:
+        return None
+    if int(task.spent.get("revisions", 0)) < int(task.budgets["max_plan_revisions"]):
+        return {"route": "revise"}
+    return {"route": "fail", "fail_reason": "repeated action loop"}
+
+
+def _parallel_external_disclosure(
+    spec: ToolSpec, arguments: dict[str, Any]
+) -> dict[str, object] | None:
+    if spec.side_effect_level != "external":
+        return None
+    host = spec.hosts[0]
+    if spec.tool_id == "web_fetch":
+        host = urlsplit(arguments["url"]).hostname or ""
+        if host not in spec.hosts:
+            raise _ParallelAdmissionError(spec.tool_id, "host_not_allowed", revisable=True)
+    return spec.disclosure(host=host, opt_in_source="config:egress.enabled")
+
+
+@_node("parallel_tool_admission")
+async def parallel_tool_admission(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    """Admit a bounded all-or-nothing batch of explicitly safe reads."""
+    task = state["task"]
+    step = state["active_step"]
+    decision = state["decision"]
+    assert step is not None and decision is not None
+    raw_calls = decision["calls"]
+    first_tool_id = raw_calls[0]["tool_id"]
+    remaining = int(task.budgets["max_tool_calls"]) - int(task.spent.get("tool_calls", 0))
+    if len(raw_calls) > remaining:
+        return {
+            "denial": {
+                "tool_id": first_tool_id,
+                "reason": "insufficient_parallel_tool_budget",
+                "revisable": False,
+            },
+            "route": "deny",
+        }
+
+    current_plan = tasks.get_plan(deps.database, task.plan_id or "")
+    if current_plan is None:
+        raise ValueError("task has no committed plan")
+    attempt = tasks.action_attempt(deps.database, task.task_id, step.step_id)
+    prepared: list[dict[str, Any]] = []
+    fingerprints: set[tuple[str, str]] = set()
+    for index, call in enumerate(raw_calls):
+        try:
+            spec, arguments = _prepare_parallel_spec(state, deps, call)
+            repeat_route = _parallel_repeat_guard(state, deps, spec, arguments, fingerprints)
+            if repeat_route is not None:
+                return repeat_route
+            external_disclosure = _parallel_external_disclosure(spec, arguments)
+        except _ParallelAdmissionError as error:
+            return {"denial": error.denial, "route": "deny"}
+        key = f"{task.task_id}:{current_plan.version}:{step.seq}:{attempt}:parallel:{index}"
+        try:
+            arguments = deps.registry.bind_idempotency_arguments(spec.tool_id, arguments, key)
+        except ArgumentsInvalidError as error:
+            return {
+                "denial": {
+                    "tool_id": spec.tool_id,
+                    "reason": str(error),
+                    "revisable": False,
+                },
+                "route": "deny",
+            }
+        prepared.append(
+            {
+                "tool_id": spec.tool_id,
+                "arguments": arguments,
+                "idempotency_key": key,
+                "external_disclosure": external_disclosure,
+            }
+        )
+    return {"parallel_calls": prepared, "route": "ok"}
 
 
 @_node("tool_admission")
@@ -772,6 +954,151 @@ async def execute_dispatched_action(state: IterationState, deps: IterationDeps) 
             step_id=step.step_id,
         )
     return {"route": "ok"}
+
+
+@_node("dispatch_parallel_actions")
+async def dispatch_parallel_actions(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    task = state["task"]
+    step = state["active_step"]
+    assert step is not None
+    actions = tasks.dispatch_action_batch(
+        deps.database,
+        task_id=task.task_id,
+        step_id=step.step_id,
+        calls=state["parallel_calls"],
+        trace_id=state["trace_id"],
+    )
+    route = "fanout" if all(action.status == "pending" for action in actions) else "replay"
+    return {
+        "parallel_actions": actions,
+        "parallel_results": {"__reset__": {}},
+        "route": route,
+    }
+
+
+def _fanout_parallel_actions(state: IterationState):
+    """Map a durable batch to one LangGraph branch per action."""
+    route = state["route"]
+    if route == "__error__":
+        return "error"
+    if route == "replay":
+        return "graph_end"
+    if route != "fanout":
+        raise ValueError(f"invalid parallel dispatch route: {route}")
+    return [
+        Send(
+            "execute_parallel_action",
+            {
+                "task_id": state["task_id"],
+                "trace_id": state["trace_id"],
+                "parallel_action_id": action.action_id,
+            },
+        )
+        for action in state["parallel_actions"]
+    ]
+
+
+async def execute_parallel_action(state: IterationState, config: RunnableConfig) -> dict[str, Any]:
+    """Execute one already-durable read branch without model or store finalization."""
+    deps = _deps(config)
+    action_id = state["parallel_action_id"]
+    try:
+        action = tasks.get_action(deps.database, action_id)
+        task = tasks.get(deps.database, action.task_id)
+        result = await deps.gateway.execute(
+            action.tool_id,
+            action.arguments,
+            allowed_tools={action.tool_id},
+            trace_id=state["trace_id"],
+            session_id=task.session_id,
+            action_id=action.action_id,
+            task_id=action.task_id,
+            idempotency_key=action.idempotency_key,
+        )
+    except GraphBubbleUp:
+        raise
+    except Exception as error:
+        # Let every sibling settle, then route the exact first failure through
+        # the graph's ordinary error terminal. Ordinary tool failures are
+        # ToolResult values and are finalized as receipts instead.
+        deps.parallel_failures[action_id] = error
+        return {
+            "parallel_results": {action_id: {"fatal": True, "error_type": type(error).__name__}}
+        }
+    return {
+        "parallel_results": {
+            action_id: {
+                "ok": result.ok,
+                "receipt": result.receipt(),
+            }
+        }
+    }
+
+
+@_node("finalize_parallel_actions")
+async def finalize_parallel_actions(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
+    actions = state["parallel_actions"]
+    for action in actions:
+        failure = deps.parallel_failures.get(action.action_id)
+        if failure is not None:
+            raise failure
+    results = {action.action_id: state["parallel_results"][action.action_id] for action in actions}
+    batch_id = actions[0].batch_id
+    if batch_id is None:
+        raise ValueError("parallel action is missing its batch identity")
+    completed_actions = tasks.complete_action_batch(
+        deps.database,
+        batch_id,
+        results=results,
+        trace_id=state["trace_id"],
+        side_effect=any(
+            deps.registry.get(action.tool_id) is not None
+            and deps.registry.get(action.tool_id).side_effect_level != "none"  # type: ignore[union-attr]
+            for action in actions
+        ),
+    )
+    # Source ingestion may call the resident model. Run it only after every
+    # receipt is durable and in declared order, never inside fan-out branches.
+    for action in completed_actions:
+        await ingest_completed_action(
+            deps.database,
+            deps.llm,
+            action,
+            settings=deps.ingest_settings,
+            trace_id=state["trace_id"],
+        )
+    current = tasks.get(deps.database, state["task_id"])
+    step = state["active_step"]
+    assert step is not None
+    if (
+        all(
+            deps.registry.get(action.tool_id) is not None
+            and deps.registry.get(action.tool_id).side_effect_level == "none"  # type: ignore[union-attr]
+            for action in actions
+        )
+        and int(current.spent.get("steps", 0)) % int(current.budgets["checkpoint_every_read_steps"])
+        == 0
+    ):
+        tasks.write_checkpoint(
+            deps.database,
+            state["task_id"],
+            reason="read_interval",
+            trace_id=state["trace_id"],
+            step_id=step.step_id,
+        )
+    observed = [
+        value for value in tasks.list_actions(deps.database, state["task_id"]) if value.receipt
+    ]
+    repeat = tasks.identical_observation_run(observed)
+    if repeat >= 2:
+        tasks.record_event(
+            deps.database,
+            state["task_id"],
+            trace_id=state["trace_id"],
+            event_type="loop_detected",
+            payload={"reason": "identical_observation", "repeat": repeat},
+        )
+    return {"parallel_results": {"__reset__": {}}, "route": "ok"}
 
 
 @_node("deny_tool_decision")
@@ -1077,11 +1404,15 @@ def _build_graph(checkpointer=None):
         "record_decision_failure": record_decision_failure,
         "dispatch_decision": dispatch_decision,
         "deny_step_not_active": deny_step_not_active,
+        "parallel_tool_admission": parallel_tool_admission,
         "tool_admission": tool_admission,
         "repeat_guard": repeat_guard,
         "prepare_dispatch": prepare_dispatch,
         "dispatch_action": dispatch_action,
         "execute_dispatched_action": execute_dispatched_action,
+        "dispatch_parallel_actions": dispatch_parallel_actions,
+        "execute_parallel_action": execute_parallel_action,
+        "finalize_parallel_actions": finalize_parallel_actions,
         "deny_tool_decision": deny_tool_decision,
         "refuse_complete_step": refuse_complete_step,
         "evaluate_completion": evaluate_completion,
@@ -1156,6 +1487,7 @@ def _build_graph(checkpointer=None):
         "dispatch_decision",
         {
             "call_tool": "tool_admission",
+            "call_tools": "parallel_tool_admission",
             "deny_step_not_active": "deny_step_not_active",
             "complete_step": "evaluate_completion",
             "refuse_complete_step": "refuse_complete_step",
@@ -1167,6 +1499,23 @@ def _build_graph(checkpointer=None):
         },
     )
     _wire(graph, "deny_step_not_active", {"ok": END})
+    _wire(
+        graph,
+        "parallel_tool_admission",
+        {
+            "deny": "deny_tool_decision",
+            "revise": "revise_plan",
+            "fail": "fail_task",
+            "ok": "dispatch_parallel_actions",
+        },
+    )
+    graph.add_conditional_edges(
+        "dispatch_parallel_actions",
+        _fanout_parallel_actions,
+        ["execute_parallel_action", "error", "graph_end"],
+    )
+    graph.add_edge("execute_parallel_action", "finalize_parallel_actions")
+    _wire(graph, "finalize_parallel_actions", {"ok": END})
     _wire(graph, "tool_admission", {"deny": "deny_tool_decision", "ok": "repeat_guard"})
     _wire(
         graph,

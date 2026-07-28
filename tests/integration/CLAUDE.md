@@ -1,0 +1,75 @@
+# CLAUDE.md — `tests/integration/`
+
+Real ASGI application, real temporary SQLite, real router, real context
+assembler, real gateway, real worker. Only the model and the network are
+faked.
+
+This layer proves components are **wired together correctly**. It does not
+re-prove what `unit/` and `store/` already established. If a test here would
+pass with the gateway stubbed out, it belongs in `unit/`.
+
+## Invariants
+
+1. **A valid request creates exactly one task.** An invalid request, an
+   authentication failure, or a rejected body creates no persistent state at
+   all — not a partial row, not an orphan event.
+2. **The same idempotency key does not duplicate work.**
+3. **Task origination is a closed surface.** No other subsystem — not model
+   output, not a tool observation, not retrieved memory, not an MCP
+   description — can originate a task.
+4. **The agent loop is a state machine with bounded termination.** Every
+   budget — steps, tool calls, wall clock, consecutive failures, plan
+   revisions — terminates the task in a legal state with a recorded reason.
+5. **The loop never invents a tool result.** An unknown tool, a denied call,
+   or a malformed decision produces a recorded denial and a strike, not a
+   fabricated observation.
+6. **A memory correction flows end to end**: statement → extraction → the
+   old fact superseded → retrieval returns only the new one.
+7. **An admitted parallel tool batch preserves declared order in its
+   receipts**, spends one agent step plus the actual tool calls, and denies
+   the whole batch if any member is ineligible.
+
+## What to test
+
+**Request flow** — one happy path proving a task, its event, and its queued
+job all exist; then the state-free rejections: missing bearer token, invalid
+token, oversized payload, unsupported content type, malformed id, unknown
+task type. Assert *no rows written*, which is the actual invariant, rather
+than only the status code.
+
+**Agent flow** — the loop as a state machine, driven by scripted fake-model
+decisions. The happy path (`CALL_TOOL → success → CALL_TOOL → success →
+FINISH` gives a completed task, two actions, two observations, checkpoints
+persisted), then the ways it must stop: repeated identical action, max steps,
+tool budget, wall-clock deadline, consecutive failures, malformed decision,
+unknown tool, cancellation mid-wait.
+
+**Memory flow** — the §8 worked example end to end, through the real
+extraction path and the real retriever. Deterministic retrieval filters
+belong here too, because they need a real database: expired excluded,
+tombstoned excluded, superseded excluded, trust filtering applied,
+provenance labels preserved, duplicates merged, no-match returns nothing.
+Ranking *quality* is `evals/`, not here.
+
+**Tool flow** — that the gateway is invoked on the real path and its verdict
+is honored, including the `call_tools` fan-out: real handler overlap, stable
+declared-order receipts, pre-dispatch denial of an unsafe member.
+
+## What not to test
+
+- The gateway contract matrix. Proven once in `unit/`; here, prove it is
+  wired in.
+- Store transaction atomicity. That is `store/`.
+- Crash and restart. That is `crash/`.
+- Every HTTP status code the framework produces on its own.
+- Both an HTTP-level and a service-level version of the same flow.
+- Long scripted agent runs where a three-step script proves the same
+  transition. Script length is not coverage.
+
+## Budget
+
+**~35 test functions.** Roughly: request flow 8, agent loop 14, memory flow 7,
+tool flow 6.
+
+Fake: the model (`harness/llm/fake.py`, scripted sequences), providers, the
+network, and time. Everything else is real, including the database.

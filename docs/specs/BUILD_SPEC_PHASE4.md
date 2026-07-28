@@ -582,6 +582,25 @@ done — it is a standing governance procedure.
   settle before the fixed-order context merge and before `select_step` spends
   the step budget. Phase 4 does not authorize the illustrative GitHub or Docs
   sources in the rationale document.
+  Narrow read-fan-out amendment ratified 2026-07-27 (DECISIONS.md): the agent
+  may issue one `call_tools` decision containing two to four independent calls
+  through LangGraph `Send` branches. Eligibility is an explicit registered
+  capability (`ToolSpec.parallel_safe`), never inferred from description,
+  side-effect naming, or MCP `readOnlyHint`. Confirmation-gated,
+  fire-and-forget, locally mutating, generated-ID, memory-distilling, and all
+  dynamic MCP tools remain single-flight. Every batch member and disclosure
+  MUST be committed before fan-out; every branch MUST settle before receipts
+  are committed together in declared order. The task retains one
+  `pending_action_id`, pointing to batch member zero, and therefore still has
+  only one in-flight dispatch group. Cancellation, restart reconciliation,
+  tool-call budgets, gateway admission, egress disclosure, credential scope,
+  receipt normalization, and observation trust remain binding per member.
+  Source ingestion, when configured, begins only after batch receipt commit
+  and runs serially in `batch_seq` order.
+  This amendment also permits the existing hybrid retrieval implementation to
+  pipeline read-only lexical/vector SQLite work around serial embeddings.
+  Embeddings, relevance judging, planning, and decision generation MUST remain
+  single-flight; result order remains query declaration order.
 
 If any of these seems necessary to pass a test, the test is being
 misread — re-read the milestone before writing code.

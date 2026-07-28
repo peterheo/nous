@@ -1,5 +1,23 @@
 # Progress
 
+## Test suite rebuilt guidance-first (2026-07-28)
+
+Rebuilt `tests/` from empty after the previous 122-file, 835-node suite was
+removed. The governing guideline is now distributed into `tests/CLAUDE.md`
+plus one `CLAUDE.md` per subdirectory, each stating that area's invariants,
+what not to test there, and a test-function budget; `tdd.md` is deleted so no
+second copy can drift. The layout is behavioural rather than milestone-numbered
+— `unit/`, `store/`, `integration/`, `crash/`, `scheduler/`, `security/`,
+`evals/`, `contract/`, `recovery/`, `observability/`, `live/` — and the suite
+is 257 test functions collecting 430 nodes in ~12 s, against the previous 835,
+with every named contract family retained. Property-based tests over the task
+state machine surfaced that `force_expire` legitimately bypasses the transition
+table per §6.1, which was previously written down nowhere. Four behavioural
+gaps are recorded as passing tests so they cannot move unnoticed, one of which
+— CGNAT/tailnet addresses passing egress vetting — is a real security finding
+whose fix needs its own decision entry. Full ceremony green: 430 passed, 6 live
+deselected, Ruff check and format clean.
+
 ## Web lookup completion repaired and verified end to end (2026-07-27)
 
 Fixed the remaining web-search completion loop rather than treating an HTTP

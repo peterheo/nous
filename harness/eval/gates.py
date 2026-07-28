@@ -2,7 +2,7 @@
 
 Usage: python -m harness.eval.gates [--database harness.db]
                                     [--gates-file docs/gates/PHASE2_GATES.md]
-                                    [--facts tests/golden/facts_user.jsonl]
+                                    [--facts tests/evals/retrieval/facts.jsonl]
                                     [--judgments data/injection_judgments.jsonl]
                                     [--golden-report data/golden-user-report.json]
                                     [--latency-report data/latency-report.json]
@@ -169,7 +169,7 @@ def main() -> None:
     )
     parser.add_argument("--database", default="harness.db")
     parser.add_argument("--gates-file", default="docs/gates/PHASE2_GATES.md")
-    parser.add_argument("--facts", default="tests/golden/facts_user.jsonl")
+    parser.add_argument("--facts", default="tests/evals/retrieval/facts.jsonl")
     parser.add_argument("--judgments", default="data/injection_judgments.jsonl")
     parser.add_argument("--judgment-window", default="data/gate2_window.json")
     parser.add_argument("--golden-report", default="data/golden-user-report.json")

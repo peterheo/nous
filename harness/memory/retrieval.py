@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ _SOURCE_TRUST = {
 }
 _ALLOWED_SENSITIVITY = {"public", "personal"}
 _QUERY_TOKEN = re.compile(r"\w+", re.UNICODE)
+_MAX_PARALLEL_RETRIEVAL_READS = 4
 # Function words never carry retrieval signal, but OR-joined they lexically
 # match nearly every stored memory ("my", "is", ...), and RRF then hands
 # those junk matches enough rank credit to bury the vector ordering
@@ -392,6 +394,11 @@ def _fts_query(query: str) -> str:
     return " OR ".join(f'"{token}"' for token in tokens)
 
 
+async def _bounded_sqlite_read(semaphore: asyncio.Semaphore, function, *args):
+    async with semaphore:
+        return await asyncio.to_thread(function, *args)
+
+
 async def search(
     database: Database,
     llm: LLMProvider,
@@ -405,23 +412,60 @@ async def search(
     now: datetime | None = None,
     partition: str = "personal",
 ) -> list[ScoredMemory]:
-    """Run FTS and vector rankings for every query, then fuse and budget them."""
+    """Run FTS and vector rankings for every query, then fuse and budget them.
+
+    SQLite reads are pipelined around the embedding calls: every lexical arm
+    starts first, and each vector arm starts as soon as its (serial) embedding
+    is available. Embeddings remain strictly single-flight, while fixed query
+    order—not completion order—still defines the RRF input.
+    """
     rankings: list[list[memories.Memory]] = []
     admitted_lexically: set[str] = set()
     seen_by_vector: set[str] = set()
     admitted_by_distance: set[str] = set()
-    for query in queries:
-        if not query.strip():
-            continue
-        lexical_query = _fts_query(query)
-        lexical_matches = memories.lexical_rank(
-            database, lexical_query, settings.retrieval_k_lexical
+    active_queries = [query for query in queries if query.strip()]
+    read_slots = asyncio.Semaphore(_MAX_PARALLEL_RETRIEVAL_READS)
+    lexical_tasks = [
+        asyncio.create_task(
+            _bounded_sqlite_read(
+                read_slots,
+                memories.lexical_rank,
+                database,
+                _fts_query(query),
+                settings.retrieval_k_lexical,
+            )
         )
+        for query in active_queries
+    ]
+    vector_tasks: list[asyncio.Task] = []
+    try:
+        # Deliberately serial: the agent contract permits one active
+        # embed/judge/generation call. Vector SQLite work from an earlier query
+        # may overlap the next embedding, but embeddings never overlap.
+        for query in active_queries:
+            embedding = await llm.embed(f"{query_prefix}{query}")
+            vector_tasks.append(
+                asyncio.create_task(
+                    _bounded_sqlite_read(
+                        read_slots,
+                        memories.vector_matches,
+                        database,
+                        embedding,
+                        settings.retrieval_k_vector,
+                    )
+                )
+            )
+        lexical_results = await asyncio.gather(*lexical_tasks)
+        vector_results = await asyncio.gather(*vector_tasks)
+    except BaseException:
+        for pending in [*lexical_tasks, *vector_tasks]:
+            pending.cancel()
+        await asyncio.gather(*lexical_tasks, *vector_tasks, return_exceptions=True)
+        raise
+
+    for lexical_matches, vector_matches in zip(lexical_results, vector_results, strict=True):
         rankings.append(lexical_matches)
         admitted_lexically.update(memory.memory_id for memory in lexical_matches)
-        # The prefix is an embedding-model task marker; it never reaches FTS.
-        embedding = await llm.embed(f"{query_prefix}{query}")
-        vector_matches = memories.vector_matches(database, embedding, settings.retrieval_k_vector)
         rankings.append([match.memory for match in vector_matches])
         seen_by_vector.update(match.memory.memory_id for match in vector_matches)
         admitted_by_distance.update(

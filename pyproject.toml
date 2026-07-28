@@ -18,8 +18,10 @@ nous = "harness.cli.task:main"
 
 [project.optional-dependencies]
 dev = [
+    "hypothesis",
     "pytest",
     "pytest-asyncio",
+    "pytest-cov",
     "ruff",
 ]
 
@@ -89,7 +91,22 @@ max-complexity = 10
 asyncio_mode = "auto"
 addopts = "-p no:langsmith"
 testpaths = ["tests"]
-python_files = ["test_*.py", "live_smoke.py"]
+python_files = ["test_*.py"]
 markers = [
-    "live: requires the configured llama.cpp generation and embedding servers",
+    "live: requires real external endpoints (llama.cpp, or a provider). Everything under tests/live/ is marked automatically by tests/conftest.py and deselected from every default run.",
+    "slow: property-based or matrix tests kept out of the fastest inner loop.",
+]
+
+# §28 asks for near-exhaustive coverage of the security-critical paths rather
+# than a global line number. These are the modules where an untested branch is
+# hardest to justify; `--cov` is opt-in so the default run stays fast.
+[tool.coverage.run]
+branch = true
+source = ["harness"]
+
+[tool.coverage.report]
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@overload",
 ]

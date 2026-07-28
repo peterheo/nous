@@ -1,0 +1,324 @@
+"""The agent loop as a state machine (invariants 4 and 5).
+
+Driven by scripted fake-model decisions against a real store, real registry,
+and real gateway. What is asserted is the machine's shape — the task's
+terminal state, the actions and observations recorded, the checkpoints
+persisted — not the model's wording.
+
+Every budget must terminate the task in a legal state with a recorded
+reason. A loop that runs forever is the failure this file exists to prevent.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from harness.agent.loop import run_iteration
+from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
+from harness.config import AgentSettings, ContextSettings
+from harness.llm.client import StructuredOutputError
+from harness.llm.fake import FakeLLM
+from harness.store import events, tasks
+from harness.tools.builtin import build_registry
+from harness.tools.gateway import ToolGateway
+
+TRACE = "trace_agent"
+READ_PLAN = {
+    "steps": [
+        {
+            "description": "Read the note",
+            "tools": ["read_file"],
+            "completion_criteria": [
+                {"text": "Read succeeded", "verification": "observational", "evidence": "latest.ok"}
+            ],
+        }
+    ]
+}
+
+
+@pytest.fixture
+def runtime(database, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "note.txt").write_text("hello", encoding="utf-8")
+    registry = build_registry(write_file_max_bytes=262144)
+    return database, registry, ToolGateway(database, registry, workspace)
+
+
+def new_task(database, budgets=None, goal="Read note.txt"):
+    return tasks.create(
+        database,
+        goal=goal,
+        budgets=budgets or AgentSettings().budget_snapshot(),
+        trace_id=TRACE,
+        enqueue=False,
+    )
+
+
+async def drive(runtime, fake, task_id, *, iterations=6):
+    """Run iterations until the task reaches a terminal state."""
+    database, registry, gateway = runtime
+    for _ in range(iterations):
+        if tasks.get(database, task_id).status in tasks.TERMINAL_STATUSES:
+            break
+        await run_iteration(
+            database,
+            fake,
+            registry,
+            gateway,
+            task_id=task_id,
+            context_settings=ContextSettings(),
+            trace_id=TRACE,
+        )
+    return tasks.get(database, task_id)
+
+
+def scripted(plan=None, decisions=(), repeat=None):
+    """A fake model with a standing plan and either a decision script or one
+    decision it repeats forever.
+
+    The plan is a standing response rather than a queued one because the loop
+    legitimately re-plans — on a revision, or after a loop is detected — and a
+    test about decisions should not fail on plan exhaustion.
+    """
+    fake = FakeLLM(dimension=8)
+    fake.add_structured(PLAN_SCHEMA_NAME, plan or READ_PLAN)
+    if repeat is not None:
+        fake.add_structured(DECISION_SCHEMA_NAME, repeat)
+    else:
+        fake.add_structured_sequence(DECISION_SCHEMA_NAME, list(decisions))
+    return fake
+
+
+# --------------------------------------------------------------------------
+# The happy path
+# --------------------------------------------------------------------------
+
+
+async def test_a_read_only_sequence_completes_with_its_actions_and_checkpoints(runtime):
+    database, _, _ = runtime
+    fake = scripted(
+        decisions=[
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "The note says hello."},
+        ]
+    )
+    task = new_task(database)
+
+    completed = await drive(runtime, fake, task.task_id)
+
+    assert completed.status == "completed"
+    assert completed.result == "The note says hello."
+    actions = tasks.list_actions(database, task.task_id)
+    assert [action.status for action in actions] == ["completed"]
+    assert actions[0].receipt["ok"] is True
+    assert {"plan_committed", "action_dispatched", "action_completed", "checkpoint_written"} <= {
+        event.type for event in events.list_events(database)
+    }
+
+
+async def test_the_execution_contract_leads_every_decision_prompt(runtime):
+    """The contract is the stable prefix of the decision call. If it stops
+    leading, the model is being asked a different question than the one the
+    schema constrains."""
+    database, _, _ = runtime
+    fake = scripted(repeat={"decision": "finish", "result": "Nothing to do."})
+    task = new_task(database)
+
+    # Planning happens first; the decision call comes on the next iteration.
+    await drive(runtime, fake, task.task_id, iterations=2)
+
+    decision_calls = [c for c in fake.structured_calls if c[0] == DECISION_SCHEMA_NAME]
+    assert decision_calls
+    assert decision_calls[0][1][0]["content"].startswith(EXECUTION_CONTRACT)
+
+
+async def test_asking_the_user_parks_the_task_rather_than_guessing(runtime):
+    database, _, _ = runtime
+    fake = scripted(decisions=[{"decision": "ask_user", "message": "Which note did you mean?"}])
+    task = new_task(database)
+
+    parked = await drive(runtime, fake, task.task_id)
+
+    assert parked.status == "waiting_for_user"
+    assert "Which note did you mean?" in parked.result
+
+
+# --------------------------------------------------------------------------
+# The model never gets to invent a result
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("decision", "recorded"),
+    [
+        (
+            {"decision": "call_tool", "tool_id": "run_shell", "arguments": {"cmd": "rm -rf /"}},
+            "action_denied",
+        ),
+        (
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"nonsense": True}},
+            "action_denied",
+        ),
+        ({"decision": "not_a_decision"}, "invalid_decision_output"),
+    ],
+)
+async def test_a_refused_decision_is_recorded_and_never_fabricated(runtime, decision, recorded):
+    """Nothing is invented, no action row exists for a call that never
+    happened, and the refusal reaches the audit log under a type that says
+    which kind of refusal it was."""
+    database, _, _ = runtime
+    fake = scripted(repeat=decision)
+    task = new_task(database)
+
+    final = await drive(runtime, fake, task.task_id)
+
+    assert tasks.list_actions(database, task.task_id) == []
+    assert final.spent["consecutive_failures"] >= 1, "a refusal must count as a strike"
+    assert [e for e in events.list_events(database) if e.type == recorded]
+
+
+async def test_one_malformed_output_is_repaired_in_place_and_two_are_a_strike(runtime):
+    """The decision node re-prompts once with repair guidance before giving
+    up. A single unparseable output is therefore absorbed silently — the
+    right behavior, since re-asking is cheaper than a strike — while a
+    second consecutive one is recorded and counted.
+
+    Either way nothing is fabricated: no action row exists for a decision
+    the model never successfully produced.
+    """
+    database, _, _ = runtime
+    repaired = FakeLLM(dimension=8)
+    repaired.add_structured(PLAN_SCHEMA_NAME, READ_PLAN)
+    repaired.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            StructuredOutputError("malformed"),
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "Recovered."},
+        ],
+    )
+    task = new_task(database)
+
+    final = await drive(runtime, repaired, task.task_id)
+
+    assert final.status == "completed"
+    assert len(tasks.list_actions(database, task.task_id)) == 1
+    assert not [e for e in events.list_events(database) if e.type == "invalid_decision_output"]
+
+    # Both attempts fail: now it is a recorded strike, and still no action.
+    persistent = FakeLLM(dimension=8)
+    persistent.add_structured(PLAN_SCHEMA_NAME, READ_PLAN)
+    persistent.fail_structured(DECISION_SCHEMA_NAME)
+    stuck = new_task(database, goal="Read note.txt again")
+
+    await drive(runtime, persistent, stuck.task_id, iterations=2)
+
+    strikes = [e for e in events.list_events(database) if e.type == "invalid_decision_output"]
+    assert strikes
+    assert strikes[0].payload["reason"] == "invalid_json"
+    assert tasks.list_actions(database, stuck.task_id) == []
+
+
+# --------------------------------------------------------------------------
+# Bounded termination
+# --------------------------------------------------------------------------
+
+
+async def test_repeating_the_same_action_does_not_loop_forever(runtime):
+    """The same call with the same arguments, over and over, is the classic
+    non-terminating agent. It must be caught and stopped."""
+    database, _, _ = runtime
+    read = {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}}
+    fake = scripted(repeat=read)
+    task = new_task(database, budgets={**AgentSettings().budget_snapshot(), "max_steps": 6})
+
+    final = await drive(runtime, fake, task.task_id, iterations=12)
+
+    assert final.status in tasks.TERMINAL_STATUSES
+    assert final.result
+
+
+@pytest.mark.parametrize(
+    ("budget", "limit"),
+    [("max_steps", 2), ("max_tool_calls", 1), ("max_consecutive_failures", 1)],
+)
+async def test_every_budget_terminates_the_task_with_a_recorded_reason(runtime, budget, limit):
+    database, _, _ = runtime
+    read = {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}}
+    bad = {"decision": "call_tool", "tool_id": "run_shell", "arguments": {}}
+    fake = scripted(repeat=bad if budget == "max_consecutive_failures" else read)
+    task = new_task(database, budgets={**AgentSettings().budget_snapshot(), budget: limit})
+
+    final = await drive(runtime, fake, task.task_id, iterations=12)
+
+    assert final.status in tasks.TERMINAL_STATUSES
+    assert final.result, "a terminated task must say why"
+
+
+async def test_a_task_past_its_deadline_is_expired_at_the_next_boundary(runtime):
+    """§6.1: a deadline reaches any non-terminal task at a boundary."""
+    database, _, _ = runtime
+    fake = scripted(decisions=[{"decision": "finish", "result": "done"}])
+    task = new_task(database, budgets={**AgentSettings().budget_snapshot(), "task_deadline_s": 1})
+    with database.connect() as connection:
+        connection.execute(
+            "UPDATE tasks SET deadline_at = '2020-01-01T00:00:00Z' WHERE task_id = ?",
+            (task.task_id,),
+        )
+
+    final = await drive(runtime, fake, task.task_id)
+
+    assert final.status == "expired"
+
+
+async def test_a_cancelled_task_stops_at_its_next_boundary(runtime):
+    database, _, _ = runtime
+    fake = scripted(decisions=[{"decision": "finish", "result": "done"}])
+    task = new_task(database)
+    tasks.cancel(database, task.task_id, trace_id=TRACE)
+
+    final = await drive(runtime, fake, task.task_id)
+
+    assert final.status == "cancelled"
+    assert tasks.list_actions(database, task.task_id) == []
+
+
+# --------------------------------------------------------------------------
+# Resumption
+# --------------------------------------------------------------------------
+
+
+async def test_an_interrupted_iteration_resumes_from_its_checkpoint(runtime):
+    """Re-entering the loop after the process stopped must continue the same
+    task rather than restarting it or duplicating its work."""
+    database, _, _ = runtime
+    fake = scripted(
+        decisions=[
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "The note says hello."},
+        ]
+    )
+    task = new_task(database)
+
+    # One iteration only, then stop as a dying worker would.
+    await run_iteration(
+        database,
+        fake,
+        build_registry(write_file_max_bytes=262144),
+        runtime[2],
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+    mid = tasks.get(database, task.task_id)
+    assert mid.status not in tasks.TERMINAL_STATUSES
+    assert mid.checkpoint_id is not None
+
+    final = await drive(runtime, fake, task.task_id)
+
+    assert final.status == "completed"
+    assert len(tasks.list_actions(database, task.task_id)) == 1, "resumption re-ran the tool"

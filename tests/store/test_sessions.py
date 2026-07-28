@@ -1,0 +1,182 @@
+"""Sessions and the turn-commit transaction contract (BUILD_SPEC §5.1).
+
+Invariant 1 and 3 from ``tests/store/CLAUDE.md``: a turn pair, the session
+counter, the ``turn_committed`` event and the extraction job all commit
+together or not at all, and a commit never lands against a transcript
+version the generation did not observe.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from harness.ids import new_id
+from harness.store import events, sessions
+from tests.support.crash import Crash, crash_now
+
+
+def commit(database, session, user="hello", assistant="hi", **kwargs):
+    return sessions.commit_turn(
+        database,
+        session_id=session.session_id,
+        expected_version=session.version,
+        user_content=user,
+        assistant_content=assistant,
+        trace_id=kwargs.pop("trace_id", new_id("trace")),
+        **kwargs,
+    )
+
+
+def test_commit_persists_pair_counter_event_and_job_together(database):
+    session = sessions.create(database)
+
+    result = commit(database, session, "what is the plan", "here it is")
+
+    turns = sessions.list_turns(database, session.session_id)
+    assert [(turn.role, turn.seq) for turn in turns] == [("user", 1), ("assistant", 2)]
+    assert result.session.turn_count == 1
+    assert result.session.version == session.version + 1
+    assert result.session.latest_committed_turn_id == result.assistant_turn.turn_id
+    assert [event.type for event in events.list_events(database)] == ["turn_committed"]
+    assert [job["kind"] for job in sessions.list_jobs(database)] == ["extract"]
+
+
+def test_repeated_commits_extend_the_transcript_monotonically(database):
+    session = sessions.create(database)
+
+    first = commit(database, session, "one", "1")
+    second = commit(database, first.session, "two", "2")
+
+    assert [turn.seq for turn in sessions.list_turns(database, session.session_id)] == [1, 2, 3, 4]
+    assert (second.session.turn_count, second.session.version) == (2, 2)
+
+
+def test_turn_commit_is_atomic_when_failure_is_injected(database):
+    """The §5.1 contract, proven by killing it mid-transaction."""
+    session = sessions.create(database)
+
+    with pytest.raises(Crash):
+        commit(database, session, after_turn_inserts=crash_now)
+
+    unchanged = sessions.get(database, session.session_id)
+    assert sessions.list_turns(database, session.session_id) == []
+    assert (unchanged.turn_count, unchanged.version) == (0, session.version)
+    assert unchanged.latest_committed_turn_id is None
+    assert events.list_events(database) == []
+    assert sessions.list_jobs(database) == []
+
+
+def test_a_crashed_commit_does_not_poison_the_next_one(database):
+    session = sessions.create(database)
+    with pytest.raises(Crash):
+        commit(database, session, after_turn_inserts=crash_now)
+
+    recovered = commit(database, session, "after the crash", "still fine")
+
+    assert [turn.seq for turn in sessions.list_turns(database, session.session_id)] == [1, 2]
+    assert recovered.session.turn_count == 1
+    assert len(events.list_events(database)) == 1
+
+
+def test_a_stale_expected_version_is_rejected_without_appending(database):
+    session = sessions.create(database)
+    commit(database, session, "first", "1")
+
+    with pytest.raises(sessions.VersionConflict):
+        commit(database, session, "second", "2")  # `session` holds the pre-commit version
+
+    assert len(sessions.list_turns(database, session.session_id)) == 2
+    assert sessions.get(database, session.session_id).turn_count == 1
+    assert len(events.list_events(database)) == 1
+
+
+def test_a_version_conflict_is_not_retried_below_the_generation_boundary(database):
+    """A racing writer must surface, not be absorbed by a retry.
+
+    Retrying only the write would append an assistant response after turns
+    that did not exist when that response was generated. Contrast
+    ``tests/store/test_tasks.py``, where a transition carries no generated
+    payload and one bounded retry is correct.
+    """
+    session = sessions.create(database)
+    attempts = 0
+
+    def bump_version_inside_transaction(connection: sqlite3.Connection) -> None:
+        nonlocal attempts
+        attempts += 1
+        connection.execute(
+            "UPDATE sessions SET version = version + 1 WHERE session_id = ?",
+            (session.session_id,),
+        )
+
+    with pytest.raises(sessions.VersionConflict):
+        commit(database, session, after_turn_inserts=bump_version_inside_transaction)
+
+    assert attempts == 1
+    assert sessions.list_turns(database, session.session_id) == []
+    assert events.list_events(database) == []
+
+
+def test_the_committed_event_records_injected_memory_ids_but_no_content(database):
+    session = sessions.create(database)
+
+    commit(database, session, "recall", "recalled", injected_memory_ids=["mem_1", "mem_2"])
+
+    (event,) = events.list_events(database)
+    assert event.payload["injected_memory_ids"] == ["mem_1", "mem_2"]
+    assert "content" not in event.payload
+
+
+def test_get_turn_pair_validates_role_and_adjacency(database):
+    session = sessions.create(database)
+    first = commit(database, session, "q1", "a1")
+    second = commit(database, first.session, "q2", "a2")
+
+    user, assistant = sessions.get_turn_pair(
+        database,
+        session_id=session.session_id,
+        user_turn_id=second.user_turn.turn_id,
+        assistant_turn_id=second.assistant_turn.turn_id,
+    )
+    assert (user.role, assistant.role) == ("user", "assistant")
+    assert assistant.seq == user.seq + 1
+
+    for bad in (
+        (second.assistant_turn.turn_id, second.user_turn.turn_id),  # reversed
+        (first.user_turn.turn_id, second.assistant_turn.turn_id),  # non-adjacent
+    ):
+        with pytest.raises(ValueError, match="committed pair"):
+            sessions.get_turn_pair(
+                database,
+                session_id=session.session_id,
+                user_turn_id=bad[0],
+                assistant_turn_id=bad[1],
+            )
+
+
+@pytest.mark.parametrize("partition", ["personal", "work"])
+def test_partition_is_operator_set_and_audited(database, partition, trace_id):
+    session = sessions.create(database)
+
+    updated = sessions.set_partition(database, session.session_id, partition, trace_id=trace_id)
+
+    assert updated.partition == partition
+    assert sessions.partition_of(database, session.session_id) == partition
+    (event,) = [e for e in events.list_events(database) if e.type == "session_partition_set"]
+    assert event.payload == {"partition": partition, "previous_partition": "personal"}
+
+
+def test_an_unknown_partition_is_refused_and_the_default_is_conservative(database, trace_id):
+    """Never widen scope because a lookup missed or an input was garbage."""
+    with pytest.raises(ValueError, match="unknown partition"):
+        sessions.create(database, partition="secret")
+
+    session = sessions.create(database)
+    with pytest.raises(ValueError, match="unknown partition"):
+        sessions.set_partition(database, session.session_id, "secret", trace_id=trace_id)
+
+    assert sessions.get(database, session.session_id).partition == "personal"
+    assert sessions.partition_of(database, None) == "personal"
+    assert sessions.partition_of(database, "sess_missing") == "personal"

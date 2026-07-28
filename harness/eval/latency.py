@@ -2,7 +2,7 @@
 
 Usage: python -m harness.eval.latency [--base-url http://127.0.0.1:8321]
                                       [--n 50] [--mode both|simple|memory]
-                                      [--facts tests/golden/facts_user.jsonl]
+                                      [--facts tests/evals/retrieval/facts.jsonl]
                                       [--report data/latency-report.json]
 
 Memory-mode messages are the probe fields of the given facts file, so they
@@ -69,7 +69,7 @@ def main() -> None:
     parser.add_argument("--base-url", default="http://127.0.0.1:8321")
     parser.add_argument("--n", type=int, default=50)
     parser.add_argument("--mode", choices=["both", "simple", "memory"], default="both")
-    parser.add_argument("--facts", default="tests/golden/facts_user.jsonl")
+    parser.add_argument("--facts", default="tests/evals/retrieval/facts.jsonl")
     parser.add_argument("--report", default="data/latency-report.json")
     args = parser.parse_args()
 

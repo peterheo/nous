@@ -66,6 +66,10 @@ class ToolSpec:
     mcp_verify_key_param: str | None = None
     generated_id_params: tuple[str, ...] = ()
     memory_distillation: str | None = None
+    # Parallel execution is an explicit capability grant, never inferred from
+    # a read-only-looking schema or an MCP annotation. The graph admits only
+    # tools carrying this flag and the registry rejects unsafe combinations.
+    parallel_safe: bool = False
 
     def disclosure(self, *, host: str | None = None, opt_in_source: str) -> dict[str, object]:
         selected_host = host or (self.hosts[0] if self.hosts else None)
@@ -103,6 +107,7 @@ class ToolSpec:
             "input_schema": schema,
             "side_effect_level": self.side_effect_level,
             "confirmation_policy": self.confirmation_policy,
+            "parallel_safe": self.parallel_safe,
         }
 
 
@@ -152,6 +157,19 @@ class ToolRegistry:
             raise ToolRegistrationError(f"duplicate generated argument for {spec.tool_id}")
         if spec.memory_distillation not in {None, "calendar_event"}:
             raise ToolRegistrationError(f"invalid memory distillation for {spec.tool_id}")
+        if spec.parallel_safe:
+            if dynamic:
+                # MCP readOnlyHint is advisory operator-display metadata, not
+                # authority to execute multiple calls concurrently.
+                raise ToolRegistrationError("parallel MCP tools are not ratified")
+            if (
+                spec.confirmation_policy != "not_required"
+                or spec.receipt_class == "fire_and_forget"
+                or spec.side_effect_level == "local_reversible"
+                or spec.generated_id_params
+                or spec.memory_distillation is not None
+            ):
+                raise ToolRegistrationError(f"unsafe parallel tool: {spec.tool_id}")
         properties = spec.input_schema.get("properties", {})
         required = spec.input_schema.get("required", [])
         for name in spec.generated_id_params:
@@ -219,6 +237,7 @@ class ToolRegistry:
                 "side_effect_level": spec.side_effect_level,
                 "confirmation_policy": spec.confirmation_policy,
                 "receipt_class": spec.receipt_class,
+                "parallel_safe": spec.parallel_safe,
             }
             for tool_id, spec in sorted(self._tools.items())
         ]

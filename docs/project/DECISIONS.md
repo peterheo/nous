@@ -1,5 +1,127 @@
 # Decisions
 
+## Test suite rebuilt guidance-first; hypothesis and pytest-cov added (2026-07-28)
+
+Peter removed the whole `tests/` tree (122 files, ~23,000 lines, 835 offline
+tests) and asked for a rebuild governed by `tdd.md`. A first attempt was
+discarded because it reproduced the old suite's core problem — optimising for
+thoroughness per module rather than per invariant, reaching 429 tests while
+covering two directories, 78 of them against one regex module.
+
+The governing guideline is therefore no longer a single 1,356-line essay
+nobody re-reads before adding a test. `tdd.md` is distributed into
+`tests/CLAUDE.md` plus one file per subdirectory, which Claude Code loads
+automatically when work touches that directory, and `tdd.md` itself is
+deleted so there is no second copy to drift. Each subdirectory file carries
+the same four headings — invariants, what to test, **what not to test**, and
+a budget. The stop list and the budget are the new material: they are what
+keeps "robust" from silently becoming "exhaustive".
+
+Budgets count test *functions* (parametrized cases are data) and are ceilings
+with a reason attached: exceeding one requires a sentence in the module
+docstring naming the invariant that needed it. The envelope totals ~266
+functions; the built suite is 257 functions / 430 nodes, against the previous
+suite's 835 nodes, at comparable wall time. `TEST_SUITE_MAINTENANCE.md` holds
+the per-directory table.
+
+The layout is the guideline's §30 set plus three directories it has no home
+for: `scheduler/` (§16), `recovery/` (§21), and `observability/` (§22). §20
+worker/concurrency folds into `crash/`, since splitting failure behaviour from
+crash recovery would put two halves of one story in two places.
+
+The milestone-numbered directories `m1`–`m35` are retired as an organizing
+principle: behaviour, not build order, now names the file a test lives in.
+That is a presentation change. Every contract family named in the run-tests
+skill — transaction atomicity and crash seams, confirmation binding and safe
+defaults, credential containment and redaction and egress control, memory
+provenance and trust ordering, operator authorization and audit atomicity, and
+the Phase 2/3 scenario matrices — remains in the offline suite. No safety or
+recovery contract is dropped, no build spec is amended, no phase gate is
+weakened.
+
+Four behavioural gaps found during the rebuild are recorded as *passing*
+tests asserting current behaviour, so none can change unnoticed: CGNAT/tailnet
+addresses are not denied by egress vetting (Python's `ipaddress` does not
+treat 100.64.0.0/10 as private, and this deployment is tailscale-served — the
+host allowlist still applies, so it is a missing layer rather than a missing
+wall); hex tokens in URL paths sit exactly on the entropy floor; the router
+never recognises `~/`-prefixed paths; and `ok` is not a prefilter stopword
+while `okay` is. Only the first is a security finding, and closing it needs a
+DECISIONS.md entry for the reminders-host exception.
+
+Two development dependencies are added under the dependency allowlist rule.
+`hypothesis` supports property-based tests over the SQLite-backed task state
+machine — generated operation sequences asserting no impossible state is
+reachable, the one place where enumerated cases are demonstrably weaker. It
+immediately earned its place by surfacing that `force_expire` reaches
+`expired` from states the transition table does not connect to it, which is
+correct per BUILD_SPEC_PHASE3 §6.1 but was written down nowhere. `pytest-cov`
+makes coverage targets measurable rather than aspirational, with branch
+coverage on the security-critical paths.
+
+Both are `[project.optional-dependencies] dev` only. `requirements.lock` is
+exported with `--no-dev`, so it is unchanged and the container image gains
+nothing; `uv.lock` records the four new distributions. Neither is importable
+from `harness/`, and `tests/security/test_import_confinement.py` — the
+`tests/m18` scan's successor — continues to confine third-party imports.
+Coverage collection stays opt-in via `--cov` so the default run stays fast.
+
+## Bounded LangGraph retrieval and tool fan-out authorized (2026-07-27)
+
+Peter explicitly requested parallelization of retrieval and tool operations
+with LangGraph after the schedule-task incident showed how many model
+decisions a simple workflow could consume. This entry amends
+BUILD_SPEC_PHASE3 §§5, 5.1, and 6.4 and BUILD_SPEC_PHASE4 §9 narrowly; it does
+not authorize parallel model calls, mutations, confirmations, or multiple
+in-flight dispatch groups.
+
+**Retrieval.** Hybrid retrieval now starts its lexical SQLite arms in worker
+threads, embeds queries serially, and starts each vector SQLite arm as soon as
+that query's embedding exists. Thus read-only ranking work may overlap an
+embedding or another read, but there is still at most one active embed, judge,
+plan, or decision generation. RRF receives lexical/vector rankings in declared
+query order, so completion timing cannot change ranking, filtering, token
+budgeting, sensitivity, partitioning, provenance, or prompt order. This builds
+on the existing `retrieve_context_parallel` LangGraph stage; no retriever,
+source, dependency, or model was added.
+
+**Tools.** The decision contract adds `call_tools` for exactly two to four
+independent calls. A tool is eligible only when its static registration opts in
+with `ToolSpec.parallel_safe = true`. The registry rejects an opt-in combined
+with confirmation, fire-and-forget behavior, local mutation, generated IDs, or
+memory distillation. Dynamic MCP tools are excluded even when a server
+advertises `readOnlyHint`: that annotation is not operator authority, and the
+current stdio transports may serialize requests internally. Shipped read-only
+builtins and the two external read operations (`web_search`, `web_fetch`) opt
+in; `write_file`, `create_reminder`, and every MCP tool remain single-flight.
+Dependent calls remain separate even if both tools are individually eligible.
+
+LangGraph maps a fully admitted batch through one `Send` branch per action and
+joins those branches at one finalizer. Migration `0016` adds nullable
+`actions.batch_id` / `batch_seq`; `tasks.pending_action_id` points to sequence
+zero, preserving the one-pointer API and one in-flight dispatch-group
+invariant. Dispatch persists all action rows, external disclosures, budget
+spend, and events before execution. Finalization persists all receipts in
+declared order in one transaction. A crash before finalization leaves a
+recognizable read batch; startup recovery fails all members atomically so a new
+attempt may retry. Ordinary tool failures are independent receipts, while an
+orchestration/storage failure waits for sibling settlement and follows the
+existing exact-error path without partially finalizing the batch.
+Operator-ratified source ingestion runs only after that receipt transaction,
+one completed action at a time in declared order, so its model work never
+enters the fan-out.
+
+One `call_tools` decision spends one agent step and the actual number of tool
+calls; it therefore removes the extra model decision per independent call
+without hiding tool budget. Batch size is capped at four, duplicate
+tool/argument pairs are denied, and admission is all-or-nothing. The new state
+channels and fan-out topology bump `GRAPH_CHECKPOINT_SCHEMA_VERSION` from 2 to
+3. Acceptance proves real handler overlap, stable declared-order receipts,
+pre-dispatch denial of unsafe members, atomic recovery, retrieval/embedding
+overlap with serial embedding order, and unchanged adjacent agent behavior.
+Repository verification: 835 offline tests passed, 2 live tests deselected;
+Ruff lint and format checks are clean.
+
 ## Lookup evidence is durable across receipt shapes and unordered fallback sets (2026-07-27)
 
 `task_a29ecb59` proved that a successful `web_search` was not enough to make a

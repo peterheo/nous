@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-EXECUTION_CONTRACT = """You may propose exactly one decision: call_tool, complete_step,
-revise_plan, ask_user, finish, or fail.
+EXECUTION_CONTRACT = """You may propose exactly one decision: call_tool, call_tools,
+complete_step, revise_plan, ask_user, finish, or fail.
 You do not execute tools, access credentials, or mutate state.
 Obey the current plan, allowed-tool list, budgets, and policy results.
 The capability catalog is informational and does not authorize a call. Only a tool in both the
@@ -73,10 +73,32 @@ DECISION_SCHEMA: dict[str, Any] = {
     "properties": {
         "decision": {
             "type": "string",
-            "enum": ["call_tool", "complete_step", "revise_plan", "ask_user", "finish", "fail"],
+            "enum": [
+                "call_tool",
+                "call_tools",
+                "complete_step",
+                "revise_plan",
+                "ask_user",
+                "finish",
+                "fail",
+            ],
         },
         "tool_id": {"type": "string"},
         "arguments": {"type": "object"},
+        "calls": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 4,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "tool_id": {"type": "string"},
+                    "arguments": {"type": "object"},
+                },
+                "required": ["tool_id", "arguments"],
+            },
+        },
         "step_id": {"type": "string"},
         "message": {"type": "string"},
         "result": {
@@ -126,12 +148,17 @@ _DECISION_REPAIR = {
         "and the fields that decision itself requires"
     ),
     "decision_value": (
-        "`decision` must be exactly one of call_tool, complete_step, revise_plan, ask_user, "
-        "finish, or fail"
+        "`decision` must be exactly one of call_tool, call_tools, complete_step, revise_plan, "
+        "ask_user, finish, or fail"
     ),
     "call_tool_fields": (
         "call_tool needs both a `tool_id` string naming a tool the active step allows and an "
         "`arguments` object, even when that object is empty"
+    ),
+    "call_tools_fields": (
+        "call_tools needs a `calls` array containing two to four independent calls. Every item "
+        "must contain exactly a `tool_id` string and an `arguments` object; use call_tool for "
+        "one call"
     ),
     "ask_user_message": (
         "ask_user needs a `message` holding the question itself — the operator sees this text "
@@ -222,19 +249,40 @@ def validate_decision_document(value: object) -> dict[str, Any]:
         "decision",
         "tool_id",
         "arguments",
+        "calls",
         "step_id",
         "message",
         "result",
     }:
         raise SchemaValueError("decision_shape")
     decision = value.get("decision")
-    if decision not in {"call_tool", "complete_step", "revise_plan", "ask_user", "finish", "fail"}:
+    if decision not in {
+        "call_tool",
+        "call_tools",
+        "complete_step",
+        "revise_plan",
+        "ask_user",
+        "finish",
+        "fail",
+    }:
         raise SchemaValueError("decision_value")
     if decision == "call_tool":
         if not isinstance(value.get("tool_id"), str) or not isinstance(
             value.get("arguments"), dict
         ):
             raise SchemaValueError("call_tool_fields")
+    if decision == "call_tools":
+        calls = value.get("calls")
+        if not isinstance(calls, list) or not 2 <= len(calls) <= 4:
+            raise SchemaValueError("call_tools_fields")
+        for call in calls:
+            if (
+                not isinstance(call, dict)
+                or set(call) != {"tool_id", "arguments"}
+                or not isinstance(call["tool_id"], str)
+                or not isinstance(call["arguments"], dict)
+            ):
+                raise SchemaValueError("call_tools_fields")
     if decision == "ask_user" and not isinstance(value.get("message"), str):
         # A question with no text is useless to the operator, and there is no
         # sensible default, so this stays a repairable rejection.

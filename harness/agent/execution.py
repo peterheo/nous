@@ -37,6 +37,7 @@ __all__ = [
     "execute_action",
     "expire_past_deadline",
     "fingerprint_count",
+    "ingest_completed_action",
     "prepare_write",
     "write_preconditions",
 ]
@@ -46,6 +47,7 @@ def build_decision_instruction(
     *,
     all_steps_complete: bool,
     active_step_ready: bool,
+    parallel_tool_ids: list[str] | None = None,
 ) -> str:
     """Return the exact agent-loop instruction independently of execution."""
     if all_steps_complete:
@@ -68,7 +70,15 @@ def build_decision_instruction(
             "or incomplete, call a tool allowed by this active step with better arguments or "
             "return revise_plan. Do not return finish or repeat an identical tool call."
         )
-    return "Choose exactly one next decision for the active plan step."
+    instruction = "Choose exactly one next decision for the active plan step."
+    if parallel_tool_ids:
+        instruction += (
+            " If two to four calls are independent and every tool is in this explicitly "
+            f"parallel-safe list, return one call_tools decision: {parallel_tool_ids}. "
+            "Keep calls separate when one call needs another call's output, and use call_tool "
+            "for a single call."
+        )
+    return instruction
 
 
 def active_step_hint(step: tasks.PlanStep | None) -> dict[str, Any]:
@@ -350,26 +360,13 @@ async def execute_action(
         side_effect=(spec is not None and spec.side_effect_level != "none"),
         distill_action=(spec is not None and spec.memory_distillation is not None),
     )
-    if result.ok and llm is not None and ingest_settings is not None and ingest_settings.enabled:
-        from harness.ingest import pipeline as ingest_pipeline
-
-        if ingest_pipeline.is_source_action(database, completed_action):
-            try:
-                await ingest_pipeline.run_for_action(
-                    database,
-                    llm,
-                    action_id=completed_action.action_id,
-                    settings=ingest_settings,
-                    trace_id=trace_id,
-                )
-            except Exception:
-                tasks.record_event(
-                    database,
-                    action.task_id,
-                    trace_id=trace_id,
-                    event_type="ingest_failed",
-                    payload={"action_id": action.action_id, "reason": "pipeline_error"},
-                )
+    await ingest_completed_action(
+        database,
+        llm,
+        completed_action,
+        settings=ingest_settings,
+        trace_id=trace_id,
+    )
     actions = [value for value in tasks.list_actions(database, action.task_id) if value.receipt]
     repeat = tasks.identical_observation_run(actions)
     if repeat >= 2:
@@ -379,6 +376,39 @@ async def execute_action(
             trace_id=trace_id,
             event_type="loop_detected",
             payload={"reason": "identical_observation", "repeat": repeat},
+        )
+
+
+async def ingest_completed_action(
+    database: Database,
+    llm: LLMProvider | None,
+    action: tasks.Action,
+    *,
+    settings: IngestSettings | None,
+    trace_id: str,
+) -> None:
+    """Run optional source ingestion after a receipt is durably complete."""
+    if action.status != "completed" or llm is None or settings is None or not settings.enabled:
+        return
+    from harness.ingest import pipeline as ingest_pipeline
+
+    if not ingest_pipeline.is_source_action(database, action):
+        return
+    try:
+        await ingest_pipeline.run_for_action(
+            database,
+            llm,
+            action_id=action.action_id,
+            settings=settings,
+            trace_id=trace_id,
+        )
+    except Exception:
+        tasks.record_event(
+            database,
+            action.task_id,
+            trace_id=trace_id,
+            event_type="ingest_failed",
+            payload={"action_id": action.action_id, "reason": "pipeline_error"},
         )
 
 

@@ -666,8 +666,8 @@ python -m harness.eval.ingest_gates tests/fixtures/phase7_scenarios.jsonl \
 Run the 50-fact deterministic retrieval golden set and write a JSON report:
 
 ```bash
-python -m tests.golden.runner \
-  --facts tests/golden/facts.jsonl \
+python -m tests.evals.retrieval.runner \
+  --facts tests/evals/retrieval/facts.jsonl \
   --report golden-report.json \
   --database golden.db
 ```

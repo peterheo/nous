@@ -261,7 +261,7 @@ def main() -> None:
     parser.add_argument("--golden-ranks", action="store_true")
     parser.add_argument("--golden-ranks-only", action="store_true")
     parser.add_argument("--golden-database", default="data/golden-user.db")
-    parser.add_argument("--golden-facts", default="tests/golden/facts_user.jsonl")
+    parser.add_argument("--golden-facts", default="tests/evals/retrieval/facts.jsonl")
     args = parser.parse_args()
 
     settings = load()

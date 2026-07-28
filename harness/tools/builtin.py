@@ -321,6 +321,7 @@ def build_registry(
                 },
             },
             handler=add_duration,
+            parallel_safe=True,
         )
     )
     registry.register(
@@ -339,6 +340,7 @@ def build_registry(
                 "properties": {"expression": {"type": "string", "maxLength": 256}},
             },
             handler=calculate,
+            parallel_safe=True,
         )
     )
     registry.register(
@@ -354,6 +356,7 @@ def build_registry(
                 },
             },
             handler=file_info,
+            parallel_safe=True,
         )
     )
     registry.register(
@@ -370,6 +373,7 @@ def build_registry(
                 "properties": {"zone": {"type": "string", "enum": ["local", "UTC"]}},
             },
             handler=get_current_time,
+            parallel_safe=True,
         )
     )
     registry.register(
@@ -385,6 +389,7 @@ def build_registry(
                 },
             },
             handler=list_directory,
+            parallel_safe=True,
         )
     )
     registry.register(
@@ -427,6 +432,7 @@ def build_registry(
                 },
             },
             handler=next_occurrence,
+            parallel_safe=True,
         )
     )
     registry.register(
@@ -442,6 +448,7 @@ def build_registry(
                 },
             },
             handler=read_file,
+            parallel_safe=True,
         )
     )
     registry.register(
@@ -458,6 +465,7 @@ def build_registry(
                 },
             },
             handler=search_files,
+            parallel_safe=True,
         )
     )
     if write_file_max_bytes is not None:

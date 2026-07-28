@@ -45,7 +45,26 @@ def reconcile(
         decision = "unchanged"
         if task.pending_action_id is not None:
             action = tasks.get_action(database, task.pending_action_id)
-            if action.requires_confirmation and action.confirmed_at is None:
+            if action.batch_id is not None:
+                batch = tasks.list_action_batch(database, action.action_id)
+                tasks.complete_action_batch(
+                    database,
+                    action.batch_id,
+                    results={
+                        member.action_id: {
+                            "receipt": receipt_envelope(
+                                tool_id=member.tool_id,
+                                ok=False,
+                                error="interrupted",
+                            ),
+                            "ok": False,
+                        }
+                        for member in batch
+                    },
+                    trace_id=trace_id,
+                )
+                decision = "parallel_read_batch_failed_for_retry"
+            elif action.requires_confirmation and action.confirmed_at is None:
                 # A confirmation request is durable and must survive restart untouched.
                 decision = "awaiting_confirmation"
             elif action.tool_id == "write_file":
