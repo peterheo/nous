@@ -216,14 +216,20 @@ async def record_external_verdict(state: IterationState, deps: IterationDeps) ->
     spec = deps.registry.get(action.tool_id)
     assert spec is not None
     ok = reconciliation["verdict"] == "completed"
+    # `output` is empty here on either verdict, and that is not the loss it
+    # looks like: this node resolves an action parked in an earlier iteration,
+    # and BUILD_SPEC_PHASE4 §5.1 writes a receipt only together with
+    # reconciliation evidence — so the call's own payload was never persisted
+    # and no longer exists to record. A criterion on a parked-then-verified
+    # mutation addresses `latest.ok` or `latest.reconciliation.<field>`.
     tasks.complete_action(
         deps.database,
         action.action_id,
         receipt=receipt_envelope(
             tool_id=action.tool_id,
             ok=ok,
-            output={"reconciliation": reconciliation["evidence"]},
             error=None if ok else "effect_not_observed",
+            reconciliation=reconciliation["evidence"],
         ),
         ok=ok,
         trace_id=state["trace_id"],

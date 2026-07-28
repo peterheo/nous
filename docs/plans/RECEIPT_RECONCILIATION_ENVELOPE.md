@@ -1,10 +1,19 @@
 # Plan: reconciliation evidence stops moving the tool payload
 
-Status: **not started.** Directed by Peter 2026-07-28 after the
-`task_91235450` diagnosis, and re-ratified the same day once the two approaches
-were compared side by side (§*Alternative considered and rejected*). This is a
-plan, not a spec: no MUST/MUST NOT authority, no stop-line amendments
-(`CLAUDE.md` → *Repository layout*).
+Status: **implemented 2026-07-28, not yet deployed.** Directed by Peter
+2026-07-28 after the `task_91235450` diagnosis, and re-ratified the same day
+once the two approaches were compared side by side (§*Alternative considered
+and rejected*). This is a plan, not a spec: no MUST/MUST NOT authority, no
+stop-line amendments (`CLAUDE.md` → *Repository layout*).
+
+Records: `DECISIONS.md` *"Reconciliation evidence is a sibling of the tool
+payload, not a wrapper around it"*, the `BUILD_SPEC_PHASE5.md` §6.5 amendment
+it names, and `build_history/phase4/{implementation,verification}/
+RECEIPT_RECONCILIATION_ENVELOPE.md`. Two corrections to this plan came out of
+the work and are recorded there rather than edited into the text below: the
+§*Divergence* premise is wrong (both write sites are live, from the same
+runtime, at different moments — see below), and the work items miss
+`plan.py`'s `_EVIDENCE_PATH` regex, a second gate beside `RECEIPT_FIELDS`.
 
 Prerequisite reading: `build_history/phase4/implementation/
 CRITERION_NOT_YET_DECIDABLE_REPAIR.md` (commit `7e27eb9`), which fixed the
@@ -62,6 +71,18 @@ that cutover.
 a bug, that is a second fix and should be its own commit — do not fold it in
 silently. If it is deliberate, say so in the DECISIONS.md entry, because it
 means no criterion can ever address a side-effecting tool's own output.
+
+**Resolved 2026-07-28: neither, because the premise is wrong.** These are not
+two runtimes writing the same receipt. `execute_action` is the first-pass
+verification and the graph calls it itself at `graph.py:935`;
+`record_external_verdict` is reachable only from `load_pending_action` once the
+task is already `waiting_for_external_condition`. Both shapes are live, from
+the same runtime, at different moments — the `{"result", "reconciliation"}`
+receipts in `/data/harness.db` are not pre-cutover relics.
+`park_for_reconciliation` persists no receipt (§5.1 forbids one without
+evidence), so on resume the payload was never durable and no longer exists to
+drop. The conclusion above still holds for the parked path only, and is
+accepted rather than fixed.
 
 ## The change (ratified)
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 
@@ -20,6 +21,7 @@ from harness.ids import new_id, utc_now
 from harness.store import events
 from harness.store.db import Database, transaction
 
+InjectionHook = Callable[[sqlite3.Connection], None]
 CORRECTION_KINDS = ("undo", "edit", "flag", "revoke_context")
 
 
@@ -54,7 +56,12 @@ def _correction(row: sqlite3.Row) -> Correction:
 
 
 def record_correction(
-    database: Database, *, action_id: str, kind: str, trace_id: str
+    database: Database,
+    *,
+    action_id: str,
+    kind: str,
+    trace_id: str,
+    after_change: InjectionHook | None = None,
 ) -> Correction:
     """Record one correction and its audit event in a single transaction.
 
@@ -76,6 +83,8 @@ def record_correction(
             "VALUES (?, ?, ?, ?)",
             (correction_id, action_id, kind, now),
         )
+        if after_change is not None:
+            after_change(connection)
         events.append(
             connection,
             trace_id=trace_id,

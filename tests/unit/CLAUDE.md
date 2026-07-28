@@ -26,14 +26,20 @@ higher layers do not have to restate it.
    gateway can only execute what the registry holds, so the registry is where
    closure is proven — reserved namespaces, disclosure completeness, host
    allowlisting, fire-and-forget confirmation, parallel-safety grants, the
-   memory-distillation allowlist.
+   memory-distillation allowlist. Phase 9 argument shapes obey the same
+   principle: every parameter is bound by an exact value, closed enum, or
+   bounded range, and matching is total and type-strict.
 8. **Secrets: `check` names the pattern, never the value.**
 9. **Model boundary: structured output comes from `response_format
    json_schema` with a strict schema.** JSON is never parsed out of free
    text. Decisions decode greedily. Truncation is distinguishable from
    malformation, because the remedies differ.
-10. **Receipts: the envelope's five keys are always present**, `ok` is the
+10. **Receipts: the envelope's six keys are always present**, `ok` is the
     only authority on success, and `truncated` is orthogonal to failure.
+    `reconciliation` joined them on 2026-07-28 and is `null` wherever no
+    verifier ran; because stored receipts keep the shape they were written
+    with, one reader must reach the tool payload and the evidence in both
+    generations.
 
 ## What to test
 

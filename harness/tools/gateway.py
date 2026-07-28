@@ -42,13 +42,14 @@ class ToolResult:
     truncated: bool = False
     error: str | None = None
 
-    def receipt(self) -> dict[str, Any]:
+    def receipt(self, *, reconciliation: Any = None) -> dict[str, Any]:
         return receipt_envelope(
             tool_id=self.tool_id,
             ok=self.ok,
             output=self.output,
             error=self.error,
             truncated=self.truncated,
+            reconciliation=reconciliation,
         )
 
     def observation(self) -> str:
@@ -614,13 +615,43 @@ class ToolGateway:
                 else "completed"
             )
         )
+        # Evidence is durable — it is written into the receipt — so it passes
+        # the same last gate as any other tool observation: secrets scrubbed,
+        # size capped. The verdict is read from the raw answer above first,
+        # because normalization may legitimately replace the very body it was
+        # read from, and whether a transcript carries a credential is not
+        # evidence about whether the effect happened.
+        normalized = observation.normalize(
+            output,
+            output_limit_bytes=spec.output_limit_bytes,
+            max_redactions=self.max_observation_redactions,
+            external=spec.side_effect_level == "external",
+        )
+        if normalized.redaction_count:
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                event_type="tool_tokens_redacted",
+                payload={
+                    "tool_id": action.tool_id,
+                    "count": normalized.redaction_count,
+                    "patterns": sorted(set(normalized.redaction_patterns)),
+                    "stage": "reconciliation",
+                },
+            )
         self._event(
             trace_id=trace_id,
             session_id=session_id,
             event_type="reconciliation_resolved",
-            payload={"action_id": action.action_id, "tool_id": action.tool_id, "verdict": verdict},
+            payload={
+                "action_id": action.action_id,
+                "tool_id": action.tool_id,
+                "verdict": verdict,
+                "evidence_redactions": normalized.redaction_count,
+                "evidence_truncated": normalized.truncated,
+            },
         )
-        return {"verdict": verdict, "evidence": output}
+        return {"verdict": verdict, "evidence": normalized.output}
 
     def _deny(self, tool_id: str, reason: str, trace_id: str, session_id: str | None) -> ToolResult:
         self._event(

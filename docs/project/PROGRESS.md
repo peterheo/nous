@@ -1,5 +1,63 @@
 # Progress
 
+## Reconciliation evidence moved out of the tool payload (2026-07-28)
+
+Implemented `docs/plans/RECEIPT_RECONCILIATION_ENVELOPE.md` after the
+`task_91235450` diagnosis. A confirmed external mutation's receipt used to be
+rewrapped as `output = {"result": …, "reconciliation": …}`, one level deeper
+than any of the three envelope shapes the planner is taught — and since every
+external mutation currently holds `confirmation_policy: always`, that was the
+normal case for exactly the tool class whose steps are required to carry an
+observational criterion. `reconciliation` is now a sixth top-level receipt key,
+`output` holds the tool's own payload untouched, and an evidence path therefore
+stops depending on tool policy. Governed as a receipt-schema change through
+`BUILD_SPEC_PHASE5.md` §6.5: `DECISIONS.md` entry plus the amendment that
+section names, with ID-based verification still deferred. The §5.1
+verifiable-completion contract is untouched — it mandates atomicity, not JSON
+nesting. Two asymmetries are deliberate and recorded: a did-not-happen verdict
+still withholds the payload so no criterion can pass on an unobserved effect,
+and the graph's resume-after-park write site has no payload to record because
+§5.1 forbids a receipt without evidence. The plan's suspected runtime
+divergence was investigated and is not one: both shapes come from the same
+runtime at different moments. Readers accept both generations permanently, keyed
+on the exact legacy key sets. Replay against all 220 receipts in a copy of the
+live database found the ingest adapter identical and two disclosed improvements:
+a calendar event whose own payload had been mangled by redaction now projects
+from the intact verifier evidence, and a `calculate` result becomes citable.
+That replay also exposed why the two copies differed, and the gap is closed in
+the same change: `verify_action` returned the verify handler's raw output, so
+reconciliation evidence was the one durable observation reaching the receipt
+neither secret-scrubbed nor size-capped. It now passes `observation.normalize`,
+with the verdict still computed from the raw answer first so a redaction can
+never change what was observed, and redactions audited on
+`tool_tokens_redacted` and `reconciliation_resolved`. Receipt reconciliation had
+no offline coverage at all; it now has nine tests across both write sites, all
+four verdicts, three receipt generations, and an echoed credential that reaches
+neither the receipt nor an event. Suite 457 passed, 6 live deselected; ruff
+check and format clean.
+
+## Phase 9 non-timebound M36 readiness completed (2026-07-28)
+
+Completed the work that does not depend on the two live clocks while keeping
+M36–M37 gated and grants dormant. Clarified §0 item 2 as a consecutive
+30-clean-fire evidence window: the failed 09:00Z prototype remains in the
+lifetime record, the current window began with `heartbeat-v2` at 21:00Z, and
+any later missed, skipped, capped, parked, expired, failed, or incident-bearing
+opportunity resets it. Reconciled the stale §6.1 wording to the recorded §6.2
+declared-envelope design and answered the four pre-feature boundary questions
+in the readiness memo. Reviewed all 34 risk rows and measured the live posture
+at 6/30 clean fires, 62 clean confirmed external executions across 13 tools,
+zero corrections, zero eligible exact pairs, and zero grants. Production-backed
+Phase 4–5 scans exposed two structural secret-scan false positives (compact
+nested JSON and a public numeric-query weather URL); the scanner now parses
+those structures while still catching credentials inside them, and Phase 4–8
+scratch reports all pass. Restored lean M35 regression coverage accidentally
+lost in the suite rebuild. Final current-tree ceremony: 447 passed, 6 live
+deselected; Ruff check and format are clean. The newest second-disk restore
+drill also returned `integrity_check: ok` in 0.20 seconds. The only remaining
+work is timebound: no earlier than the 14-day correction close and the 30th
+clean fire, currently projected for 2026-08-09 09:00Z.
+
 ## Tailnet egress gap closed (2026-07-28)
 
 Closed the CGNAT finding recorded by the suite rebuild the same day. Python's

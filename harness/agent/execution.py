@@ -344,6 +344,7 @@ async def execute_action(
         idempotency_key=action.idempotency_key,
     )
     spec = gateway.registry.get(action.tool_id)
+    evidence: Any = None
     if (
         result.ok
         and spec is not None
@@ -361,24 +362,24 @@ async def execute_action(
         if reconciliation["verdict"] == "pending":
             tasks.park_for_reconciliation(database, action.action_id, trace_id=trace_id)
             return
-        if reconciliation["verdict"] == "completed":
-            result = ToolResult(
-                ok=True,
-                tool_id=action.tool_id,
-                output={"result": result.output, "reconciliation": reconciliation["evidence"]},
-                truncated=result.truncated,
-            )
-        else:
+        evidence = reconciliation["evidence"]
+        # `output` keeps the tool's own payload at the depth the planner is
+        # taught, so an evidence path does not change when a tool's
+        # confirmation policy does. A did-not-happen verdict is the exception:
+        # its payload is withheld deliberately, because a receipt whose verifier
+        # could not observe the effect must not also carry the call's own claim
+        # that it happened — an observational criterion would read that as proof.
+        if reconciliation["verdict"] != "completed":
             result = ToolResult(
                 ok=False,
                 tool_id=action.tool_id,
-                output={"reconciliation": reconciliation["evidence"]},
+                output=None,
                 error="effect_not_observed",
             )
     completed_action = tasks.complete_action(
         database,
         action.action_id,
-        receipt=result.receipt(),
+        receipt=result.receipt(reconciliation=evidence),
         ok=result.ok,
         trace_id=trace_id,
         side_effect=(spec is not None and spec.side_effect_level != "none"),

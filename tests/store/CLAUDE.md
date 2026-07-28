@@ -32,14 +32,18 @@ with the test.
    same source stays deleted.
 9. **A migration applies exactly once, inside one transaction**, and a
    failure leaves the database exactly as it was.
+10. **Phase 9 evidence is attributable and non-transferable.** Corrections
+    are append-only and commit with their audit event; the ledger counts only
+    completed, confirmed, confirmation-gated actions for the exact pair, and
+    a correction resets only that pair's evidence window.
 
 ## What to test
 
 Public store operations only: `create_session`, `commit_turn`, `create_task`,
 `transition`, `dispatch_action`, `complete_action`, `confirm_action`,
-`write_candidate`, `delete`, `claim_next`. For each: normal operation,
-repeated operation, invalid ordering, rollback, uniqueness and
-foreign-key constraints.
+`write_candidate`, `delete`, `claim_next`, `record_correction`. For each:
+normal operation, repeated operation, invalid ordering, rollback, uniqueness
+and foreign-key constraints.
 
 Crash injection at each transaction boundary, using the store's own
 `after_change` / `after_turn_inserts` / `after_old_update` hooks. Assert both

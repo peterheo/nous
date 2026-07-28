@@ -345,6 +345,27 @@ routing and is deliberately out of v1. Activation: a `DECISIONS.md`
 entry naming the first server that needs it, plus an amendment to this
 section — not a new phase.
 
+**Amendment (2026-07-28), receipt schema only.** Under the activation
+clause above, and recorded in `DECISIONS.md` ("Reconciliation evidence
+is a sibling of the tool payload, not a wrapper around it"), the durable
+receipt envelope gains a sixth top-level key, `reconciliation`, carrying
+the verify handler's observation. It is `null` on every receipt that had
+no reconciliation, and it replaces the `output` rewrap that previously
+nested the tool's own payload under `output.result`. `output` now holds
+what the tool itself returned regardless of its `confirmation_policy`,
+so an evidence path stops depending on tool policy.
+
+ID-based verification itself remains **deferred and not built**. This
+amendment satisfies the first of its three prerequisites — the call
+result is now retained in the receipt at completion — on the path where
+verification runs in the same iteration as the call. It supplies neither
+the verify binding addressed by receipt path nor reconciliation-by-id in
+the recovery router, and an action parked for later verification still
+completes with no payload of its own, because §5.1 of
+`BUILD_SPEC_PHASE4.md` writes a receipt only together with reconciliation
+evidence. Building ID-based verification still requires its own
+`DECISIONS.md` entry naming the first server that needs it.
+
 ### 6.6 Drift
 
 Every discovery canonicalizes and hashes each tool's name +

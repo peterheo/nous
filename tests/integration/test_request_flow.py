@@ -15,8 +15,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from harness.api.app import create_app
-from harness.config import AgentSettings, EmbeddingSettings, ServerSettings, Settings
-from harness.store import events, tasks
+from harness.config import (
+    AgentSettings,
+    EmbeddingSettings,
+    GrantsSettings,
+    ServerSettings,
+    Settings,
+)
+from harness.store import events, grants, tasks
 
 HARNESS = Path(__file__).resolve().parents[2] / "harness"
 
@@ -157,3 +163,93 @@ def test_task_origination_is_a_closed_surface():
                 callers.add(str(path.relative_to(HARNESS.parent)))
 
     assert callers <= permitted, f"unexpected task originator: {sorted(callers - permitted)}"
+
+
+def test_grant_evidence_surface_is_operator_only_inert_and_value_opaque(
+    database, fake_llm, monkeypatch
+):
+    """M35's surface reports evidence and records corrections; it cannot
+    create authority, and a model-reachable tool context cannot call it."""
+
+    action_ids = []
+    for day in (10, 11):
+        now = f"2026-07-{day}T00:00:00Z"
+        monkeypatch.setattr(tasks, "utc_now", lambda value=now: value)
+        task = tasks.create(
+            database,
+            goal="List the calendar",
+            budgets=AgentSettings().budget_snapshot(),
+            trace_id="trace_grants",
+        )
+        tasks.transition(database, task.task_id, "planning", trace_id="trace_grants")
+        tasks.commit_plan(
+            database,
+            task.task_id,
+            [
+                {
+                    "description": "List",
+                    "tools": ["mcp.gcal.list_events"],
+                    "completion_criteria": [],
+                }
+            ],
+            trace_id="trace_grants",
+        )
+        action = tasks.dispatch_action(
+            database,
+            task_id=task.task_id,
+            step_id=tasks.active_step(database, task.task_id).step_id,
+            tool_id="mcp.gcal.list_events",
+            arguments={"calendar_id": "private-project-atlas"},
+            idempotency_key=f"idem_{task.task_id}",
+            requires_confirmation=True,
+            trace_id="trace_grants",
+        )
+        tasks.confirm_action(database, task.task_id, action.action_id, trace_id="trace_grants")
+        tasks.complete_action(
+            database,
+            action.action_id,
+            receipt={"ok": True, "output": {}},
+            ok=True,
+            trace_id="trace_grants",
+        )
+        action_ids.append(action.action_id)
+
+    client = client_for(
+        database,
+        fake_llm,
+        grants=GrantsSettings(eligibility_min_clean=2, eligibility_min_days=1),
+    )
+    tool_headers = {"x-nous-tool-execution": "1"}
+
+    assert client.get("/grants/eligibility", headers=tool_headers).status_code == 403
+    assert (
+        client.post(
+            "/grants/corrections",
+            json={"action_id": action_ids[-1], "kind": "undo"},
+            headers=tool_headers,
+        ).status_code
+        == 403
+    )
+    assert grants.list_corrections(database) == []
+
+    report = client.get("/grants/eligibility")
+    assert report.status_code == 200
+    body = report.json()
+    eligible = [row for row in body["pairs"] if row["eligible"]]
+    assert [(row["tool_id"], row["clean"], row["span_days"]) for row in eligible] == [
+        ("mcp.gcal.list_events", 2, 1.0)
+    ]
+    assert "private-project-atlas" not in str(body)
+    assert all("arguments" not in row for row in body["pairs"])
+    assert grants.list_grants(database) == []
+    assert not [
+        event
+        for event in events.list_events(database)
+        if event.type in {"grant_created", "grant_matched"}
+    ]
+
+    corrected = client.post(
+        "/grants/corrections", json={"action_id": action_ids[-1], "kind": "undo"}
+    )
+    assert corrected.status_code == 200
+    assert [row.kind for row in grants.list_corrections(database)] == ["undo"]

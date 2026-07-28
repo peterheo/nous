@@ -30,6 +30,7 @@ from harness.memory.sensitivity import contains_sensitive_topic
 from harness.store import artifacts as artifact_store
 from harness.store import events, memories, tasks
 from harness.store.db import Database, transaction
+from harness.tools import receipts
 
 DISTILLER_VERSION = 1
 ANSWER_SCHEMA_NAME = "answer_claim_proposal"
@@ -100,10 +101,8 @@ def answer_schema(*, max_claims: int) -> dict[str, Any]:
 
 
 def _unwrap(receipt: dict[str, Any]) -> object:
-    """Reach the tool payload through the verifiable-tool and MCP wrappers."""
-    current: object = receipt.get("output")
-    if isinstance(current, dict) and "result" in current:
-        current = current["result"]
+    """Reach the tool payload through the legacy verifiable wrapper and MCP envelope."""
+    current: object = receipts.tool_output(receipt)
     if isinstance(current, dict) and "mcp_result" in current:
         current = current["mcp_result"]
     if isinstance(current, str) and len(current) <= 100_000:

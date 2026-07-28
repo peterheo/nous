@@ -28,8 +28,10 @@ NO_STEP_OBSERVATION = "no observation for this step"
 UNRESOLVED_EVIDENCE = "evidence path absent from the receipt"
 
 # The receipt envelope. `plan` validates written evidence against this same set,
-# and `resolvable_paths` will not offer a path outside it.
-RECEIPT_FIELDS = frozenset({"error", "ok", "output", "tool_id", "truncated"})
+# and `resolvable_paths` will not offer a path outside it. `reconciliation`
+# holds what a verify handler observed of an external mutation; it is null on
+# every other receipt, so no path under it resolves there.
+RECEIPT_FIELDS = frozenset({"error", "ok", "output", "reconciliation", "tool_id", "truncated"})
 
 MAX_RESOLVABLE_PATHS = 24
 _MAX_EVIDENCE_DEPTH = 6

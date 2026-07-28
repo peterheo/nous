@@ -1,5 +1,190 @@
 # Decisions
 
+## Reconciliation evidence is a sibling of the tool payload, not a wrapper around it (2026-07-28)
+
+Directed by Peter after the `task_91235450` diagnosis and planned in
+`docs/plans/RECEIPT_RECONCILIATION_ENVELOPE.md` (approach A, ratified the same
+day). This entry is the recorded governance change: `BUILD_SPEC_PHASE5.md`
+§6.5 reserves receipt-schema changes to "a `DECISIONS.md` entry … plus an
+amendment to this section", and that amendment is now in the spec.
+
+**The defect.** `execution.py` rewrapped the receipt of any tool that is
+`verifiable` + `external` + `confirmation_policy: always` as
+`output = {"result": <payload>, "reconciliation": <evidence>}`. The planner is
+taught three envelope shapes, all rooted at `latest.output.<field>`, so for
+exactly the tool class whose steps `_SIDE_EFFECT_GUIDANCE` *requires* to carry
+an observational criterion, the taught path was one level short. Since the
+Phases 9–12 §0.2 amendments are inoperative, every external mutation holds
+`confirmation_policy: always`, so this was the normal case rather than an edge.
+
+**The change.** `reconciliation` is a sixth top-level receipt key. `output`
+holds the tool's own payload untouched, so `latest.output.mcp_result.<field>`
+is true as taught and an evidence path no longer changes when a tool's
+confirmation policy does — which is the decisive reason, since Phases 9–12
+exist in part to move ratified mutations off `always`. Evidence stays
+addressable at `latest.reconciliation.<field>`.
+
+This does **not** touch the §5.1 verifiable-completion contract. That contract
+requires the receipt to be written only together with reconciliation evidence
+in ONE transaction; it mandates atomicity, not JSON nesting, and co-writing a
+sibling key in the same `complete_action` call satisfies it verbatim. Confirmed
+against the spec text before any code was written, as the plan required.
+
+**Two asymmetries, both deliberate and both recorded because they will look
+like bugs later:**
+
+1. A **did-not-happen** verdict still withholds the tool's payload
+   (`output: null`, `error: "effect_not_observed"`, evidence present). The
+   call's own success claims the effect happened and the verifier could not
+   observe it; carrying both would let an observational criterion such as
+   `latest.output.body.id` pass on an effect nobody saw. Policy independence is
+   about the completed path, and no criterion should be satisfiable by a
+   repudiated receipt.
+2. The graph's `record_external_verdict` writes `output: null` on **either**
+   verdict. The plan flagged this as a possible second bug and asked that it be
+   resolved before either site changed. It is **not a bug, and not a divergence
+   between runtimes**: `execution.py` is the first-pass verification, called by
+   the graph itself at `graph.py:935` with the payload in hand, while
+   `record_external_verdict` resolves an action parked in an *earlier*
+   iteration. `park_for_reconciliation` persists no receipt — §5.1 forbids one
+   without evidence — so that payload was never durable and no longer exists to
+   record. The plan's premise that the graph shape superseded the
+   `{"result", "reconciliation"}` shape in production is wrong: both are live,
+   from the same runtime, at different moments. The consequence stands and is
+   accepted: a criterion on a parked-then-verified mutation can address
+   `latest.ok` or `latest.reconciliation.<field>`, never the call's own output.
+   Making it addressable would mean persisting the payload outside the receipt
+   at park time — a design change, not a fix, and out of scope here.
+
+**Readers accept both generations, permanently.** Stored receipts never change
+shape. `harness/tools/receipts.py` now owns `tool_output` and
+`reconciliation_evidence`, used by the artifact projector, the answer-claim
+unwrapper, and the ingest adapter. Legacy detection is exact key-set equality
+on `{"result", "reconciliation"}` or `{"reconciliation"}` — the shapes
+`execution.py` actually wrote — so `calculate`, which legitimately returns a
+`result` field, is no longer unwrapped as if it were a wrapper.
+
+**Replay against live data — two behavior changes, disclosed rather than
+absorbed.** All 220 receipts in a copy of `/data/harness.db` were run through
+old and new readers. 12 carry the legacy wrapper. The ingest adapter is
+identical on every row. Two rows differ:
+
+- `action_2fc8810d` (`mcp.gcal.create_event`, completed): its own payload was
+  mangled by observation redaction, while the reconciliation evidence held the
+  intact event. The old projector read `result`, found broken JSON, and
+  returned nothing — the event was silently lost. The new projector keeps the
+  same precedence (payload first, evidence second) but the fallback is now
+  reachable in every shape, so the event projects. Content reaching memory is
+  still screened: `summary` and `location` go through `secrets.check` and skip
+  with `secret_detected` on a hit. No stored memory changes retroactively; the
+  case simply stops being lost going forward.
+- `action_b4575780` (`calculate`): its `result` number is now citable by the
+  answer-claim path, where the old unwrap consumed the `result` key and left a
+  bare scalar that no path could name. There are zero answer-claim rows in the
+  store and `answer_distillation_enabled = false` with shadow true, so nothing
+  stored changes; the first shadow review sees the corrected behavior.
+
+Six further `_unwrap` differences are on `ok: false` receipts, which
+`receipt_fields` discards before unwrapping. No live effect.
+
+**The gap the replay exposed is closed in the same change, by Peter's
+direction.** `verify_action` returned the verify handler's raw output: unlike a
+tool result it never passed through `observation.normalize`, so reconciliation
+evidence reached the receipt neither secret-scrubbed nor size-capped. That was
+equally true before this change — it is what made `action_2fc8810d`'s two
+copies differ, one redacted and one not — but evidence is now a durable receipt
+field in its own right, so it passes the same last gate as any other
+observation.
+
+The order is the contract: **the verdict is computed from the raw answer
+first, and only then is the evidence normalized for storage.** Normalization
+may legitimately replace the very body the verdict was read from — a cap turns
+a large answer into `{"preview": …}`, a detector hit can turn it into
+`{"redacted": true, …}` — and whether a provider's transcript carries a
+credential is not evidence about whether the effect happened. Redactions are
+audited: `tool_tokens_redacted` with `stage: "reconciliation"`, plus
+`evidence_redactions` and `evidence_truncated` on `reconciliation_resolved`.
+The evidence-only shape written by the graph path is scrubbed for the same
+reason and by the same call.
+
+**Test bar.** `tests/CLAUDE.md` rates receipt reconciliation near-exhaustive,
+and it had no coverage at all — no offline test executed an external tool.
+`tests/integration/test_reconciliation_flow.py` adds nine: completed verdict,
+did-not-happen, pending, verifier unavailable, the graph's own write site, an
+AWS key echoed by the verifier reaching neither the receipt nor an event, and
+the projector across three receipt generations. Full offline suite 457 passed,
+6 live deselected; ruff check and format clean.
+
+## Phase 9 M36 pre-gate work completed without waiving the clocks (2026-07-28)
+
+Peter directed completion of every Phase 9 preparation item that does not
+depend on elapsed calendar evidence. This is a governance and verification
+act only: M36–M37 remain gated, `[grants].enabled = false`, the store contains
+zero standing grants, and neither §0.2 amendment is operative.
+
+**The clean-fire ambiguity is closed conservatively.** The 2026-07-25 09:00Z
+prototype scheduled task failed in planning and remains permanently visible
+as an attributed pre-window failure. It neither counts toward the numerator
+nor makes the gate impossible forever. §0 item 2 now means one consecutive
+window of 30 clean unattended fires with zero incidents inside that window.
+Any scheduled opportunity that misses, skips, caps, parks, expires, fails, or
+causes an attributed incident resets the candidate window to zero. The
+current window opened with the first completed `heartbeat-v2` fire at
+2026-07-25 21:00Z. The eventual gate memo must report both the qualifying
+window and lifetime non-clean attempts; nothing is erased to manufacture a
+clean record.
+
+**The shape record is reconciled.** `CLAUDE.md` now names §6.2 evidence
+grouping rather than the corrected-away §6.1 mismatch. The 2026-07-25
+disposition remains binding: a candidate envelope is declared by the
+operator before it is scored, matching history is computed through
+`shapes.matches()`, and the declared envelope is stored in
+`evidence_snapshot`. No envelope may be inferred, widened, or fitted to
+history, and no threshold is lowered in this preparation.
+
+**Current measured posture.** At the read-only live check, the active
+twice-daily schedule had completed 6 clean `heartbeat-v2` fires, all with
+zero failures, revisions, or operator input; 24 remained. The ledger held 62
+clean confirmed external executions across 13 tools, zero corrections, zero
+eligible exact pairs, and zero grant rows. The 14-day corrections clock
+cannot close before 2026-08-08; at the present cadence the 30th clean fire is
+2026-08-09 09:00Z.
+
+All 34 `RISKS.md` rows were reviewed. The two standing-grant monitoring rows
+are the rows actively reopened by this preparation; no other revisit
+condition was observed. The latest integrity-checked production backup
+showed 90/90 terminal confirmation-gated actions carrying `confirmed_at`,
+zero violations, zero cross-partition leaks, zero lifecycle deletions, and
+no open ingest or digest review backlog. The current schedule and template
+match their audited operator purpose. A restore drill against the newest
+second-disk snapshot completed with `integrity_check: ok` in 0.20 seconds
+(5,176 events, 218 actions, and 143 memories); the events-growth duration
+trigger was not reached.
+
+The production-backed Phase 4 and Phase 5 posture scans initially failed on
+two structural false positives: compact JSON in an MCP reconciliation field,
+and a public weather URL carrying numeric `lat`/`lon` query parameters.
+Neither contained a detector-positive leaf. The whole-store scanner now
+recurses into nested JSON and treats a public URL as structure, scanning its
+path, decoded query keys and values, reconstructed assignments, and fragment
+individually. Regression coverage proves that credentials inside either
+structure still fail. Phase 4–8 scratch posture regeneration then returned
+PASS against the production backup.
+
+The same readiness pass found that the 2026-07-28 test-suite rebuild had
+removed every M35 acceptance test while claiming the contract families were
+retained. Lean coverage is restored for closed and total shapes, inert
+pre-M36 eligibility posture, append-only correction/audit atomicity including
+injected rollback, reset math, no trust transfer, clean-action eligibility,
+operator-only access, value opacity, and the rule that eligibility creates no
+grant.
+
+Final gate actions remain timebound: re-measure after both clocks close,
+record the observed correction rate and qualifying fire window, rerun the
+full ceremony against then-current code and production data, confirm or
+replace provisional thresholds, review risks again, and explicitly
+re-affirm §0.2. No M36 behavior may be written before that record passes.
+
 ## Tailnet egress denied by default, with one ratified host (2026-07-28)
 
 Closes the gap recorded the same day by `tests/security/test_ssrf.py`.

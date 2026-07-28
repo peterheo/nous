@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from harness.store import tasks
 from harness.store.ingest import IngestSource
+from harness.tools import receipts
 
 MAX_RECEIPT_TEXT_CHARS = 250_000
 MAX_DOCUMENT_CHARS = 12_000
@@ -47,11 +48,7 @@ def _receipt_body(action: tasks.Action) -> object:
         or receipt.get("truncated") is True
     ):
         return None
-    output: object = receipt.get("output")
-    if not isinstance(output, dict):
-        return None
-    if "result" in output:
-        output = output["result"]
+    output: object = receipts.tool_output(receipt)
     if not isinstance(output, dict):
         return None
     body = output.get("mcp_result", output.get("body"))

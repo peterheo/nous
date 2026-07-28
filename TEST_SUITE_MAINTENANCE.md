@@ -9,10 +9,10 @@ entry of 2026-07-27.
 
 | | Now | Previous suite |
 |---|---:|---:|
-| Test functions | 261 | — |
-| Collected nodes | 440 (+6 live, deselected) | 835 |
-| Test files | 24 | 122 |
-| Wall time | ~12 s | ~11.3 s |
+| Test functions | 275 | — |
+| Collected nodes | 457 (+6 live, deselected) | 835 |
+| Test files | 35 | 122 |
+| Wall time | ~15 s | ~11.3 s |
 
 Roughly half the previous suite's nodes, with the same invariant coverage as
 its stated goal. The previous suite optimized for thoroughness per module;
@@ -29,20 +29,33 @@ docstring naming the invariant that required it.
 
 | Directory | Budget | Actual |
 |---|---:|---:|
-| `unit/` | ~45 | 46 |
-| `store/` | ~55 | 57 |
-| `integration/` | ~35 | 30 |
+| `unit/` | ~45 | 48 †§ |
+| `store/` | ~55 | 59 † |
+| `integration/` | ~43 | 39 § |
 | `crash/` | ~25 | 22 |
 | `scheduler/` | ~20 | 21 |
-| `security/` | ~35 | 38 † |
+| `security/` | ~35 | 38 ‡ |
 | `evals/` | ~10 | 12 |
 | `contract/` | ~15 | 11 |
 | `recovery/` | ~8 | 8 |
-| `observability/` | ~12 | 11 |
+| `observability/` | ~12 | 12 |
 | `live/` | ~6 | 5 |
-| **Total** | **~266** | **261** |
+| **Total** | **~275** | **275** |
 
-† `security/` is over budget by the tailnet ratification path, justified in
+† `unit/` and `store/` retain three lean M35 tests restored after the rebuild
+was found to have omitted the entire Phase 9 correction/trust-ledger contract;
+`integration/` carries the fourth within budget. The module docstrings name
+the authority and durable-state invariants that require the overages.
+
+§ The 2026-07-28 receipt-envelope change raised `integration/`'s budget by the
+nine tests of `test_reconciliation_flow.py` and put `unit/test_receipts.py`
+one over its three. Receipt reconciliation is one of the six paths
+`tests/CLAUDE.md` says justifies near-exhaustive coverage and it had **no**
+coverage — no offline test executed an external tool at all — which is how a
+guidance string came to teach an evidence path the rewrap made unresolvable.
+Both module docstrings name the invariant that required the overage.
+
+‡ `security/` is over budget by the tailnet ratification path, justified in
 the `tests/security/test_ssrf.py` module docstring: it is an authorization
 decision on the egress boundary, one of the six paths `tests/CLAUDE.md` says
 justifies near-exhaustive negative coverage.
@@ -109,6 +122,30 @@ Recorded because assuming the wrong layer is the easy mistake
   assistant unusable.
 - `memories.write_candidate` does **not** screen. It is the low-level writer
   and its callers are trusted. A new writer must bring its own guard.
+- **Reconciliation evidence** is screened by `observation.normalize` inside
+  `verify_action`, since 2026-07-28. Before that it was the one durable tool
+  observation that reached the receipt unscrubbed and uncapped — the verify
+  handler's output does not pass through `ToolGateway.execute`, so it did not
+  inherit that gate. The verdict is still read from the raw answer, so a
+  redaction can never change what was observed.
+- Phase-gate whole-store scanning understands nested JSON and public URL
+  structure. It scans decoded path/query/fragment components rather than
+  treating a compact JSON document or an entire numeric-query URL as one
+  entropy token; credentials inside either structure still fail.
+
+## Phase 9 coverage restored
+
+The initial rebuild accidentally removed every `tests/m35/` acceptance test.
+The omission was found by the 2026-07-28 M36 readiness review and is closed
+with four focused tests spread by invariant:
+
+- `unit/`: closed, total, type-strict argument shapes;
+- `store/`: append-only corrections plus audit, reset math, exact-pair and
+  clean-confirmed evidence only, no trust transfer;
+- `integration/`: operator-only, value-opaque eligibility and corrections,
+  with eligibility creating no grant.
+
+These are now part of the “must not be deleted” contract families below.
 
 ## What must not be deleted
 

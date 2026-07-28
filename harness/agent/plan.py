@@ -56,6 +56,11 @@ _OBSERVATION_GUIDANCE = (
     "latest.output.results for these.\n"
     "- Any tool whose ID begins with mcp. returns its payload under mcp_result: "
     "latest.output.mcp_result.<field>, for example latest.output.mcp_result.results.\n"
+    "A confirmed external mutation also carries what the verification lookup observed, under "
+    "latest.reconciliation: latest.reconciliation.<field>, shaped like the verify tool's own "
+    "return (mcp_result for an MCP verifier, body for an HTTP one). It is null on every other "
+    "receipt. latest.output always holds what the tool itself returned, whatever its "
+    "confirmation policy.\n"
     "To address one element of a list, use its index as a path segment: "
     "latest.output.mcp_result.results.0.text reaches the text of the first result, whereas "
     "latest.output.mcp_result.text does not resolve at all. "
@@ -91,7 +96,9 @@ _EXECUTION_EFFICIENCY_GUIDANCE = (
 )
 _FETCH_FALLBACK_TOOLS = ("mcp.firecrawl.scrape", "mcp.exa.get_contents")
 _RECEIPT_FIELDS = validators.RECEIPT_FIELDS
-_EVIDENCE_PATH = re.compile(r"^latest\.(?:error|ok|tool_id|truncated|output(?:\.[A-Za-z0-9_-]+)*)$")
+_EVIDENCE_PATH = re.compile(
+    r"^latest\.(?:error|ok|tool_id|truncated|(?:output|reconciliation)(?:\.[A-Za-z0-9_-]+)*)$"
+)
 
 
 def _goal_authorizes_write_file(goal: str) -> bool:

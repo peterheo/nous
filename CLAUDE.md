@@ -17,38 +17,6 @@ governs work now; history, dates, and rationale live in
 2. `docs/design/cognitive_agent_harness_design_v7.md` — rationale only.
 3. This file — working conventions.
 
-## Current status
-- **Built and verified:** Phases 1–8 (M1–M33), Phase 9 M34–M35, artifact
-  memory, Stage D (verified answer claims), and LangGraph Stages 1–4 as the
-  durable, interruptible agent-iteration orchestration runtime.
-- **Live** (changes touch real behavior): passive ingestion
-  (`[ingest].enabled`, two allowlist-scoped MCP sources — widening an
-  allowlist is an operator-recorded act); artifact memory
-  (`[artifact_memory].enabled`); scheduled origination (`[schedules].enabled`).
-- **Dormant — do not enable without the recorded preconditions:**
-  - `[lifecycle].enabled = false`. Entry was by operator waiver; re-measuring
-    the waived evidence and confirming every placeholder threshold in
-    DECISIONS.md is a hard precondition of enabling.
-  - `[grants].enabled = false`, zero grant rows.
-  - `answer_distillation_enabled = false`, shadow true. Enabling is two steps:
-    switch on with shadow left true, review `answer_claim_shadow` events, then
-    set shadow false. No shortcut.
-- **Gated — MUST NOT be built** (check the phase spec's §0 before any work
-  that touches these):
-  - Phase 4 Part II: each item needs its §7 metric trigger, attribution test,
-    and recorded spec amendment first.
-  - Phase 9 M36–M37: gated on ≥30 clean unattended schedule fires with zero
-    attributed incidents, ≥14 days of M35 corrections data (no earlier than
-    2026-08-08), and the §6.1 shape-mismatch question in RISKS.md resolved in
-    DECISIONS.md.
-  - Phases 10–12 (M38–M48): specs only, no code until each phase's §0 entry
-    gate passes (or a recorded waiver) and its governance milestone
-    (M38/M42/M46) re-ratifies its thresholds against real evidence. Phase 10
-    also requires Phase 9 built, green, and production-proven.
-  - Plan Stages C and E of the tool/answer-memory plan. Plans carry no
-    normative authority; extending a shipped plan feature needs a DECISIONS.md
-    entry (as Stage D got).
-
 ## Repository layout
 - `docs/specs/` — normative build specs (`drafts/` is unratified).
 - `docs/design/` — rationale only, never normative.
@@ -63,16 +31,15 @@ governs work now; history, dates, and rationale live in
 ## Workflow
 - Milestones proceed strictly in order within a phase; a milestone is done only
   when its acceptance tests pass. Write the acceptance tests before the code.
-- Test scope by change type (DECISIONS.md 2026-07-21): ordinary work runs only
-  the tests exercising the affected behavior plus `ruff check .` on touched
-  files, always including any regression test guarding the path being edited.
-  Full offline `pytest -q` + `ruff check .` + `ruff format --check .` is
-  required at release ceremonies — milestone acceptance, phase-gate
-  regeneration, version updates — and is non-negotiable there. The `run-tests`
-  skill has the commands and per-directory coverage map.
-- After each milestone: full suite green, update `PROGRESS.md` (one
-  paragraph), record any spec deviation in `DECISIONS.md`, and leave a record
-  under `build_history/phase<n>/`. Live verifications get their own file under
+- Before any new feature is enabled, answer four questions; precise answers
+  usually make the required development and testing scope self-evident:
+  1. What new thing can the system now do?
+  2. What must never happen because of it?
+  3. Which tests prove those boundaries?
+  4. How will the system recover when it fails halfway through?
+- After each milestone: update `PROGRESS.md` (one paragraph), record any spec
+  deviation in `DECISIONS.md`, and leave a record under
+  `build_history/phase<n>/`. Live verifications get their own file under
   `verification/`.
 - At each phase gate, review every row in `docs/project/RISKS.md` alongside the
   Phase 4 §7 sophistication ledger.
@@ -141,8 +108,8 @@ governs work now; history, dates, and rationale live in
 
 ## Commands and environment
 The `run-tests` skill covers pytest/ruff (use `.venv/bin/pytest`, not the
-system one); the `operate-nous` skill covers the live deployment, operator
-CLIs, logs, and health. Beyond those:
+system one) and the per-directory coverage map; the `operate-nous` skill covers
+the live deployment, operator CLIs, logs, and health. Beyond those:
 - Run: `uvicorn harness.api.app:app --port 8321`
 - Chat REPL: `python -m harness.cli.chat` (operator surface only)
 - Logs: stderr only, level from `NOUS_LOG_LEVEL` (default WARNING). The events
@@ -155,12 +122,17 @@ CLIs, logs, and health. Beyond those:
   embedding :8888); the harness must start and pass all offline tests without
   them.
 
-## Model and effort
-Full table in `docs/project/SESSION_POLICY.md`. Short form: these are Claude
-Code session settings, not harness settings. Default Opus 5 at `high`; step
-effort down (`medium` for ordinary fixes, Sonnet 5 for docs and read-only
-orientation) rather than stepping the model down. Use `xhigh` for
-durable-contract paths (§5.1 contracts, `harness/store/`, the LangGraph
-runtime, secrets/egress, grants, schedules), spec reconciliation, and
-cross-layer debugging. Never let a cheap pass own verification for a milestone,
-a stop-line judgment, or a durable-contract change.
+## Responses and scope
+Also session conventions, not harness behavior.
+- Keep responses focused and brief. Spend most of the response on the main
+  answer; keep disclaimers and caveats to a sentence.
+- Explanations default to a high-level summary; go in depth only when asked.
+- Deliver what was asked at the scope intended — no quiet narrowing, widening,
+  or transforming. Make routine judgment calls; check in only when different
+  readings of the request lead to materially different work.
+- If the request seems mistaken or a better approach exists, say so in a
+  sentence and continue with the task as asked.
+- Finish the whole task, and stop short of actions clearly beyond it.
+- Correct an earlier statement only when the error would change code,
+  conclusions, or decisions; state it plainly and briefly, then continue. Fix
+  inconsequential slips silently.

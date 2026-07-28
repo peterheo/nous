@@ -16,6 +16,7 @@ from contextlib import closing
 import pytest
 
 from harness.config import AgentSettings
+from harness.eval.external_gates import credential_leak_scan
 from harness.memory import secrets
 from harness.store import audit, events, mcp, memories, sessions, tasks
 from harness.tools.registry import ToolRegistry, ToolSpec
@@ -330,3 +331,78 @@ def test_audit_text_fields_covers_the_columns_the_sweep_relies_on(database):
 
     assert list(audit.text_fields(database))
     assert list(audit.text_values(database))
+
+
+def test_store_credential_scan_understands_nested_json_and_url_queries(database):
+    """The phase-gate sweep must distinguish structure from entropy.
+
+    Compact MCP JSON and a public URL with numeric query coordinates are
+    ordinary persisted values. Credentials inside either structure must
+    still fail the same sweep.
+    """
+
+    def record_action(*, arguments, receipt):
+        task = tasks.create(database, goal="Audit one value", budgets=BUDGETS, trace_id=TRACE)
+        tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+        tasks.commit_plan(
+            database,
+            task.task_id,
+            [{"description": "Audit", "tools": ["audit_value"], "completion_criteria": []}],
+            trace_id=TRACE,
+        )
+        action = tasks.dispatch_action(
+            database,
+            task_id=task.task_id,
+            step_id=tasks.active_step(database, task.task_id).step_id,
+            tool_id="audit_value",
+            arguments=arguments,
+            idempotency_key=f"idem_{task.task_id}",
+            requires_confirmation=False,
+            trace_id=TRACE,
+        )
+        tasks.complete_action(database, action.action_id, receipt=receipt, ok=True, trace_id=TRACE)
+
+    record_action(
+        arguments={"url": "https://forecast.weather.gov/MapClick.php?lat=38.9&lon=-77.2"},
+        receipt={
+            "ok": True,
+            "output": {
+                "mcp_result": json.dumps(
+                    {
+                        "event": {
+                            "event_id": "9e91c6a35baa43a4ab523cb02ed4ce7d",
+                            "status": "confirmed",
+                        }
+                    },
+                    separators=(",", ":"),
+                )
+            },
+        },
+    )
+
+    assert credential_leak_scan(database) == 0
+
+    record_action(
+        arguments={"url": f"https://api.example.test/data?token={CREDENTIAL}"},
+        receipt={
+            "ok": True,
+            "output": {
+                "mcp_result": json.dumps({"authorization": CREDENTIAL}, separators=(",", ":"))
+            },
+        },
+    )
+
+    record_action(
+        arguments={"url": "https://api.example.test/data"},
+        receipt={
+            "ok": True,
+            "output": {
+                "mcp_result": json.dumps(
+                    {"password": "ordinary-looking-passphrase"},
+                    separators=(",", ":"),
+                )
+            },
+        },
+    )
+
+    assert credential_leak_scan(database) == 3

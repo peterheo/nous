@@ -22,6 +22,12 @@ Revised 2026-07-20 for local-model discipline (§0.3): this phase adds
 zero resident-model calls — noted explicitly so the constraint is a
 recorded property, not an accident.
 
+Clarified 2026-07-28 by operator direction, without waiving any gate:
+§0 item 2 is measured as a consecutive qualifying window. The failed
+prototype fire remains attributed in the lifetime record; it cannot
+count as clean, and it does not make the calendar-time gate impossible
+to satisfy forever.
+
 Scope: converting confirmation from a binary interactive gate into a
 graduated, evidence-accumulated, operator-granted, budget-bounded,
 instantly-forfeitable standing authority — per (tool, argument-shape)
@@ -50,6 +56,20 @@ SHOULD deviations need a `DECISIONS.md` note.
    re-ratified this document against the memo — including explicit
    re-affirmation of §0.2, since this phase spends the architecture's
    central safety property.
+
+**Item 2 measurement rule (MUST).** The evidence is one consecutive
+qualifying window, not a lifetime claim that scheduled origination has
+never failed. A clean fire reaches `completed` unattended, within its
+ratified template authority and budgets, without a failed attempt,
+operator input, or an incident attributed to scheduled origination. A
+later scheduled opportunity that misses, skips, caps, parks, expires, or
+fails — or any newly attributed scheduled-origin incident — resets the
+current window to zero. Every non-clean attempt remains visible in the
+lifetime evidence memo. The 2026-07-25 09:00Z prototype failure is
+therefore retained as pre-window evidence; the current candidate window
+opened with `heartbeat-v2` at 2026-07-25 21:00Z. This clarification
+weakens no threshold and authorizes no M36 implementation before the
+window and every other §0 item pass.
 
 **Provenance.** Owner-authority adoption. The Part II ledger is
 untouched (§7). The declined alternative, recorded now: keeping

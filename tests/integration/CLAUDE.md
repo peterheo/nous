@@ -28,6 +28,18 @@ pass with the gateway stubbed out, it belongs in `unit/`.
 7. **An admitted parallel tool batch preserves declared order in its
    receipts**, spends one agent step plus the actual tool calls, and denies
    the whole batch if any member is ineligible.
+8. **Phase 9 evidence is operator-only and grants nothing by itself.** A tool
+   execution context cannot read the ledger or record a correction; an
+   eligibility response carries hashes and counts, never argument values, and
+   creates no standing-grant row.
+9. **A verified external mutation's receipt separates what the tool returned
+   from what the verifier observed.** `output` holds the tool's own payload at
+   the depth the planner is taught, whatever the tool's confirmation policy;
+   `reconciliation` holds the evidence, scrubbed and capped like any other
+   observation because it is equally durable. A verdict that could not observe
+   the effect withholds the payload, an unresolved verification writes no
+   receipt at all, and receipts written before 2026-07-28 still project into
+   memory.
 
 ## What to test
 
@@ -68,8 +80,11 @@ declared-order receipts, pre-dispatch denial of an unsafe member.
 
 ## Budget
 
-**~35 test functions.** Roughly: request flow 8, agent loop 14, memory flow 7,
-tool flow 6.
+**~43 test functions.** Roughly: request flow 8, agent loop 14, memory flow 7,
+tool flow 6, reconciliation flow 8. The last was added on 2026-07-28 with the
+receipt-envelope change: `tests/CLAUDE.md` counts receipt reconciliation among
+the paths that justify near-exhaustive coverage, and it had none, because no
+offline test executed an external tool at all.
 
 Fake: the model (`harness/llm/fake.py`, scripted sequences), providers, the
 network, and time. Everything else is real, including the database.

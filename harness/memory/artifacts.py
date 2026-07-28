@@ -15,6 +15,7 @@ from harness.store import artifacts as artifact_store
 from harness.store import events, memories, tasks
 from harness.store.db import Database, transaction
 from harness.temporal import operator_timezone
+from harness.tools import receipts
 from harness.tools.registry import ToolRegistry
 
 DISTILLER_VERSION = 1
@@ -70,24 +71,31 @@ def _decode_json(value: object) -> object:
         return value
 
 
-def _event_from_receipt(receipt: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(receipt, dict):
-        return {}
-    current: object = receipt.get("output")
-    # Verifiable tools may wrap the original call and reconciliation evidence.
-    if isinstance(current, dict) and "result" in current:
-        current = current["result"]
+def _event_from_payload(payload: object) -> dict[str, Any]:
+    current = payload
     if isinstance(current, dict) and "mcp_result" in current:
         current = current["mcp_result"]
     current = _decode_json(current)
     if isinstance(current, dict) and isinstance(current.get("event"), dict):
         return dict(current["event"])
-    if isinstance(current, dict) and isinstance(current.get("reconciliation"), dict):
-        nested = current["reconciliation"]
-        if isinstance(nested.get("mcp_result"), (dict, str)):
-            decoded = _decode_json(nested["mcp_result"])
-            if isinstance(decoded, dict) and isinstance(decoded.get("event"), dict):
-                return dict(decoded["event"])
+    return {}
+
+
+def _event_from_receipt(receipt: dict[str, Any] | None) -> dict[str, Any]:
+    """The event a receipt carries, from either envelope generation.
+
+    The tool's own payload is read first and reconciliation evidence second,
+    because an action parked and later verified has no payload of its own.
+    ``receipts`` resolves where each of those sits; both the current shape and
+    the pre-2026-07-28 wrapper are accepted, since stored receipts keep the
+    shape they were written with.
+    """
+    if not isinstance(receipt, dict):
+        return {}
+    for payload in (receipts.tool_output(receipt), receipts.reconciliation_evidence(receipt)):
+        event = _event_from_payload(payload)
+        if event:
+            return event
     return {}
 
 

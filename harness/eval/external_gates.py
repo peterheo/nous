@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, unquote_plus, urlsplit, urlunsplit
 
 from harness.ids import utc_now
 from harness.memory import secrets
@@ -47,7 +48,52 @@ def credential_leak_scan(database: Database) -> int:
             for child in value:
                 yield from leaves(child, key=key)
         elif isinstance(value, str):
-            yield value
+            try:
+                nested = json.loads(value)
+            except (json.JSONDecodeError, TypeError):
+                nested = None
+            if isinstance(nested, (dict, list)):
+                yield from leaves(nested, key=key)
+            else:
+                yield key, value
+
+    def secret_match(key: str, value: str):
+        normalized = value.strip("'\"[]{}(),")
+        try:
+            parsed = urlsplit(normalized)
+        except ValueError:
+            parsed = None
+        if (
+            parsed is None
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            if match := secrets.check(value):
+                return match
+            assignment_match = secrets.check(f"{key}={value}")
+            if assignment_match and assignment_match.pattern != "high_entropy":
+                return assignment_match
+            return None
+
+        # A public URL is structure, not one opaque entropy token. Preserve
+        # path-segment and webhook detection on the URL without its query,
+        # then inspect decoded query components individually. Reconstructing
+        # NAME=VALUE retains assignment-pattern checks such as ``password=``.
+        path_only = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+        if match := secrets.check(path_only):
+            return match
+        for query_key, query_value in parse_qsl(parsed.query, keep_blank_values=True):
+            for candidate in (query_key, query_value, f"{query_key}={query_value}"):
+                if match := secrets.check(candidate):
+                    return match
+        if parsed.fragment and (match := secrets.check(unquote_plus(parsed.fragment))):
+            return match
+        assignment_match = secrets.check(f"{key}={value}")
+        if assignment_match and assignment_match.pattern != "high_entropy":
+            return assignment_match
+        return None
 
     hits = 0
     for _table, column, value in audit.text_fields(database):
@@ -57,7 +103,7 @@ def credential_leak_scan(database: Database) -> int:
             parsed: object = json.loads(value)
         except (json.JSONDecodeError, TypeError):
             parsed = value
-        hits += sum(secrets.check(leaf) is not None for leaf in leaves(parsed, key=column))
+        hits += sum(secret_match(key, leaf) is not None for key, leaf in leaves(parsed, key=column))
     return hits
 
 
