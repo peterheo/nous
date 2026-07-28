@@ -188,23 +188,47 @@ def _missing_observation_detail(step: tasks.PlanStep) -> str:
 def _unresolved_evidence_detail(
     database: Database, task_id: str, step: tasks.PlanStep, evidence: str
 ) -> str:
-    """Answer a dead evidence path with the paths this receipt actually has.
+    """Answer a dead evidence path with the paths this step's receipts actually have.
 
     The step's tool succeeded and the answer is sitting in the receipt, but the
     criterion addresses a path that is not in it, so no number of further calls
     can ever complete the step. Reported as the bare "observational evidence"
     this reads as an ordinary miss: the model retries, refuses twice, and the
     plan is revised away along with the work (task_e3d5d58e).
+
+    "No number of further calls" only holds once every tool the step declares
+    has actually run. A step that declares several tools reaches this branch as
+    soon as the first of them returns, and telling the model then that the
+    criterion is unsatisfiable is simply false — the criterion is usually
+    waiting on a tool it has not called yet. task_91235450 bundled
+    `mcp.gcal.create_event` into a step with two time tools, completed the step
+    after the time tools, and was told its create-event criterion could never
+    hold; it spent all three revisions rewriting that criterion instead of
+    calling the tool, and died (2026-07-28).
     """
-    receipt = validators.step_observation(database, task_id=task_id, step_id=step.step_id)
-    paths = validators.resolvable_paths(receipt) if receipt is not None else []
+    observed = validators.observed_tool_ids(database, task_id=task_id, step_id=step.step_id)
+    unrun = [tool for tool in step.tools if tool not in observed]
+    if unrun:
+        # Deliberately offers no paths. The paths available here come from the
+        # tools that *have* run, so they describe the wrong half of the step;
+        # in task_91235450 they steered a create-event criterion onto a
+        # timestamp field and then onto bare `latest.ok`, hollowing out the
+        # check the step existed to make.
+        names = " or ".join(unrun)
+        return (
+            f'the evidence path "{evidence}" does not resolve in any receipt this step has yet, '
+            f"and this step has not called {names}. A criterion waiting on a tool that has not "
+            "run is not yet decidable rather than unsatisfiable: calling it for this step is a "
+            "legal next move, and the step keeps the observations already recorded"
+        )
+    paths = validators.step_resolvable_paths(database, task_id=task_id, step_id=step.step_id)
     opening = (
-        f'the evidence path "{evidence}" does not resolve in this step\'s receipt, so this '
-        "criterion can never hold however often the tool succeeds"
+        f'the evidence path "{evidence}" does not resolve in any receipt this step has, and '
+        "every tool the step declares has already run, so this criterion can never hold"
     )
     if not paths:
         return (
-            f"{opening}, and the receipt carries no field that could satisfy it either. Only "
+            f"{opening}, and those receipts carry no field that could satisfy it either. Only "
             "a different tool call or a different criterion can settle this step"
         )
     # Phrased as a finding, not as an order. This detail is an event, so it
@@ -212,8 +236,8 @@ def _unresolved_evidence_detail(
     # imperative here became a standing instruction the model re-executed,
     # revising to the same plan until the budget died (task_fab3ee26).
     return (
-        f"{opening}. Paths that do resolve in it: {', '.join(paths)}. A revision that rewrites "
-        "this criterion's evidence to one of those keeps the observation already recorded for "
+        f"{opening}. Paths that do resolve in them: {', '.join(paths)}. A revision that rewrites "
+        "this criterion's evidence to one of those keeps the observations already recorded for "
         "this step, because lineage follows the step's description and tools"
     )
 

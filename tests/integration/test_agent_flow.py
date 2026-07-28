@@ -222,6 +222,121 @@ async def test_one_malformed_output_is_repaired_in_place_and_two_are_a_strike(ru
     assert tasks.list_actions(database, stuck.task_id) == []
 
 
+async def test_a_criterion_waiting_on_an_uncalled_tool_is_repaired_by_calling_it(runtime):
+    """A multi-tool step reaches "evidence path does not resolve" the moment its
+    *first* tool returns, long before the criteria belonging to its other tools
+    could hold. The refusal must treat that as not-yet-decidable and name the
+    tool still to call.
+
+    Telling the model the criterion "can never hold" instead sends it to
+    `revise_plan`, and the only repair the message offers — rewriting the
+    evidence path — cannot work, because the path was right and the tool was
+    simply not called yet. task_91235450 spent all three revisions that way and
+    died with its answer already in hand (2026-07-28).
+    """
+    database, _, _ = runtime
+    two_tool_plan = {
+        "steps": [
+            {
+                "description": "Read the note and measure it",
+                "tools": ["read_file", "file_info"],
+                "completion_criteria": [
+                    {
+                        "text": "Read succeeded",
+                        "verification": "observational",
+                        "evidence": "latest.ok",
+                    },
+                    {
+                        "text": "file_info reports the size",
+                        "verification": "observational",
+                        "evidence": "latest.output.size_bytes",
+                    },
+                ],
+            }
+        ]
+    }
+    fake = scripted(
+        plan=two_tool_plan,
+        decisions=[
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            # Premature: `size_bytes` is file_info's field, and file_info has
+            # not run. The step is completable, just not yet.
+            {"decision": "complete_step"},
+            {"decision": "call_tool", "tool_id": "file_info", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "The note says hello and is 5 bytes."},
+        ],
+    )
+    task = new_task(database)
+
+    final = await drive(runtime, fake, task.task_id, iterations=8)
+
+    refusals = [e for e in events.list_events(database) if e.type == "decision_refused"]
+    assert refusals, "completing before the second tool ran must be refused"
+    detail = refusals[0].payload["failures"][0]["detail"]
+    assert "file_info" in detail, "the refusal must name the tool that has not run"
+    assert "can never hold" not in detail, (
+        "a criterion waiting on an uncalled tool is not unsatisfiable; calling it repairs the step"
+    )
+
+    # The invariant that matters: calling the tool finished the step. No
+    # revision was needed, and the plan the model wrote survived intact.
+    assert final.status == "completed"
+    assert final.spent["revisions"] == 0
+    assert [action.tool_id for action in tasks.list_actions(database, task.task_id)] == [
+        "read_file",
+        "file_info",
+    ]
+
+
+async def test_a_dead_evidence_path_is_answered_with_every_receipt_the_step_earned(runtime):
+    """Once every declared tool has run, a path that resolves nowhere really is
+    unsatisfiable — and the alternatives offered must be the ones the evaluator
+    would accept. It resolves `latest.<path>` against the whole step, newest
+    first, precisely so a step may mix tools with different envelopes, so an
+    offer built from the newest receipt alone silently withholds the earlier
+    tool's fields.
+    """
+    database, _, _ = runtime
+    two_tool_plan = {
+        "steps": [
+            {
+                "description": "Read the note and measure it",
+                "tools": ["read_file", "file_info"],
+                "completion_criteria": [
+                    {
+                        "text": "The note names its author",
+                        "verification": "observational",
+                        "evidence": "latest.output.author",
+                    }
+                ],
+            }
+        ]
+    }
+    fake = scripted(
+        plan=two_tool_plan,
+        decisions=[
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            {"decision": "call_tool", "tool_id": "file_info", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            # The criterion really is dead, so `finish` would be refused while
+            # the step stays incomplete. Giving up is the legal terminal move.
+            {"decision": "fail", "message": "The note carries no author field."},
+        ],
+    )
+    task = new_task(database)
+
+    await drive(runtime, fake, task.task_id, iterations=8)
+
+    refusals = [e for e in events.list_events(database) if e.type == "decision_refused"]
+    assert refusals
+    detail = refusals[0].payload["failures"][0]["detail"]
+    assert "can never hold" in detail, "every declared tool has run, so this one really is dead"
+    # file_info ran last; read_file's fields must survive in the offer anyway.
+    assert "latest.output.size_bytes" in detail
+    assert "latest.output.content" in detail
+
+
 # --------------------------------------------------------------------------
 # Bounded termination
 # --------------------------------------------------------------------------

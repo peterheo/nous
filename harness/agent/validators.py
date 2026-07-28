@@ -204,6 +204,15 @@ def has_step_observation(database: Database, *, task_id: str, step_id: str) -> b
     return step_observation(database, task_id=task_id, step_id=step_id) is not None
 
 
+def observed_tool_ids(database: Database, *, task_id: str, step_id: str) -> set[str]:
+    """Tools that have produced a receipt for this step, lineage included."""
+    return {
+        receipt["tool_id"]
+        for receipt in _observations(database, task_id, step_id=step_id)
+        if isinstance(receipt.get("tool_id"), str)
+    }
+
+
 def resolvable_paths(receipt: Any) -> list[str]:
     """Evidence paths into ``receipt`` that an observational criterion could satisfy.
 
@@ -242,6 +251,29 @@ def resolvable_paths(receipt: Any) -> list[str]:
             walk(child, path, depth + 1)
 
     walk(receipt, "latest", 1)
+    return found
+
+
+def step_resolvable_paths(database: Database, *, task_id: str, step_id: str) -> list[str]:
+    """Evidence paths satisfiable by *any* receipt this step has earned.
+
+    `evaluate_observational` resolves `latest.<path>` against every receipt in
+    the step's lineage, newest first, precisely so a step may mix tools with
+    different envelopes. An offer built from the newest receipt alone therefore
+    withholds paths the evaluator would have accepted — it can even omit the one
+    the criterion was reaching for. Offer the same set the evaluator searches,
+    in the same newest-first order, deduplicated and under the same cap.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+    for receipt in reversed(_observations(database, task_id, step_id=step_id)):
+        for path in resolvable_paths(receipt):
+            if path in seen:
+                continue
+            seen.add(path)
+            found.append(path)
+            if len(found) >= MAX_RESOLVABLE_PATHS:
+                return found
     return found
 
 
