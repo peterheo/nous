@@ -740,6 +740,13 @@ class AgentUI:
                 parsed = None
             if isinstance(parsed, dict) and parsed.get("reason"):
                 lines = [str(parsed["reason"])]
+                # Effects first: what the task already did outranks why it
+                # stopped. Reporting the stop alone once let a real calendar
+                # write read as "nothing happened" (task_5c3dc0b5).
+                performed = parsed.get("performed_effects") or []
+                if performed:
+                    tools = ", ".join(str(effect.get("tool_id")) for effect in performed)
+                    lines.append(f"Already performed: {tools}")
                 completed = parsed.get("completed_steps") or []
                 if completed:
                     lines.append(f"Completed before stop: {', '.join(completed)}")

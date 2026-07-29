@@ -1,5 +1,28 @@
 # Progress
 
+## Calendar write envelope and three flow repairs (2026-07-29)
+
+Evaluation of `task_5c3dc0b5` — the rerun of the pickleball task after the
+morning's clock repair — found it had created the correct calendar event and
+then reported failure. Four changes followed, one of them operator-directed.
+The gcal bridge now always emits `structuredContent`, so `mcp_result` arrives
+as walkable fields instead of a serialized string; without it no
+`mcp_result.<field>` criterion could resolve, which made every calendar write
+an unsatisfiable step under `P3_SIDE_EFFECT_VERIFIABILITY`. `partial_result`
+gained `performed_effects` so a task that stops early still reports the
+confirmed actions that landed, and the operator UI prints them above the stop
+reason. `commit_plan` no longer rewinds a revision to seq 1 when earlier steps'
+work carries over by lineage. And, directed by Peter, a confirmation now
+survives the retry of the byte-identical call that failed — same task, step,
+tool, arguments, and disclosure, prior attempt failed — audited as
+`confirmation_reused`; success never inherits, and Phase 9 standing grants
+remain gated and unbuilt. Nine new tests (four bridge cases, five store),
+`FakeCalendar` grew GET/PATCH and non-token POST handling; 476 offline tests
+pass with 6 live ceremonies deselected, Ruff clean. Built, deployed, and health
+checked on peter-sys; no drift or re-ack triggered. Governance in
+`docs/project/DECISIONS.md`; evidence in
+`build_history/maintenance/TASK_FLOW_REPAIR_2026-07-29.md`.
+
 ## Calendar delete tool (2026-07-29)
 
 Directed by Peter the same day `task_9271cd17` put an uncommanded event on the

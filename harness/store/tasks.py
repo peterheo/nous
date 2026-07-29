@@ -733,7 +733,24 @@ def commit_plan(
             "INSERT INTO plans(plan_id, task_id, version, created_at) VALUES (?, ?, ?, ?)",
             (plan_id, task_id, version, now),
         )
-        for seq, value in enumerate(steps, 1):
+        # A revision repairs what is left to do; it does not undo what is done.
+        # `commit_plan` marked seq 1 active unconditionally, so every revision
+        # sent the task back to its first step even when that step's work was
+        # already complete and carried over by lineage — costing two
+        # `step_not_active` refusals and two redundant re-fetches in
+        # `task_5c3dc0b5` (2026-07-29). Carry-over uses exactly the identity
+        # `equivalent_step_ids` documents (description plus the unordered tool
+        # set), so editing either still starts a step genuinely clean.
+        finished = _completed_step_identities(connection, task_id) if revision else set()
+        statuses = [
+            "completed" if step_identity(value) in finished else "pending" for value in steps
+        ]
+        first_open = next(
+            (index for index, status in enumerate(statuses) if status == "pending"), None
+        )
+        if first_open is not None:
+            statuses[first_open] = "active"
+        for seq, (value, status) in enumerate(zip(steps, statuses, strict=True), 1):
             connection.execute(
                 "INSERT INTO plan_steps(step_id, plan_id, seq, description, tools, status, "
                 "completion_criteria) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -743,7 +760,7 @@ def commit_plan(
                     seq,
                     value["description"],
                     canonical_json(value["tools"]),
-                    "active" if seq == 1 else "pending",
+                    status,
                     canonical_json(value["completion_criteria"]),
                 ),
             )
@@ -905,16 +922,22 @@ def step_identity(step: Json) -> tuple[str, str]:
     return (str(step["description"]), _tool_identity(step["tools"]))
 
 
+def _completed_step_identities(
+    connection: sqlite3.Connection, task_id: str
+) -> set[tuple[str, str]]:
+    rows = connection.execute(
+        "SELECT s.description, s.tools FROM plan_steps s "
+        "JOIN plans p ON p.plan_id = s.plan_id "
+        "WHERE p.task_id = ? AND s.status = 'completed'",
+        (task_id,),
+    ).fetchall()
+    return {(row["description"], _tool_identity(json.loads(row["tools"]))) for row in rows}
+
+
 def completed_step_identities(database: Database, task_id: str) -> set[tuple[str, str]]:
     """Work of every step this task has already completed, in any plan version."""
     with closing(database.connect()) as connection:
-        rows = connection.execute(
-            "SELECT s.description, s.tools FROM plan_steps s "
-            "JOIN plans p ON p.plan_id = s.plan_id "
-            "WHERE p.task_id = ? AND s.status = 'completed'",
-            (task_id,),
-        ).fetchall()
-    return {(row["description"], _tool_identity(json.loads(row["tools"]))) for row in rows}
+        return _completed_step_identities(connection, task_id)
 
 
 def complete_step(
@@ -1033,6 +1056,137 @@ def action_attempt(database: Database, task_id: str, step_id: str) -> int:
         )
 
 
+def _material_disclosure(row: sqlite3.Row | None) -> Json | None:
+    """What the operator was actually shown, minus its action-scoped binding.
+
+    `opt_in_source` embeds the action id it authorized, so two disclosures for
+    the same call never compare equal verbatim. Everything the confirmation
+    prompt puts in front of a person — provider, host, data categories — is
+    here, and that is what has to match.
+    """
+    if row is None:
+        return None
+    return {
+        "tool_id": row["tool_id"],
+        "provider": row["provider"],
+        "host": row["host"],
+        "data_categories": json.loads(row["data_categories"]),
+    }
+
+
+def _inheritable_confirmation(
+    connection: sqlite3.Connection,
+    *,
+    task_id: str,
+    step_id: str,
+    tool_id: str,
+    arg_hash: str,
+    disclosure: Json | None,
+) -> str | None:
+    """The action whose confirmation already covers this dispatch, if any.
+
+    A confirmation authorizes one intent. When the tool call carrying that
+    intent *failed*, nothing was spent: no effect landed, so re-running the
+    byte-identical call is the approved intent still being attempted, not a
+    second one. `task_5c3dc0b5` (2026-07-29) put the same
+    `mcp.firecrawl.scrape` in front of the operator twice in thirteen seconds
+    for exactly this reason, because a retry mints a fresh action row and the
+    gateway admits an action only on its own `confirmed_at`.
+
+    Every clause below is load-bearing, and together they keep this from being
+    a standing grant by another name (Phase 9 §9 — a grant is an operator act,
+    and eligibility never creates one):
+
+    - **Same task, same step.** Nothing is inherited across tasks or across a
+      revision that genuinely restarts the step's work.
+    - **Same tool, byte-identical arguments.** No shape, no wildcard, no
+      subset. The one call the operator read is the only call covered.
+    - **The prior attempt failed.** Success never lends its confirmation: a
+      landed effect means the next call is a *second* effect, which is a new
+      intent and gets its own prompt. This is what keeps `create_event` from
+      writing twice on one approval.
+    - **The disclosure still matches materially.** A moved host or a widened
+      data category is a different thing to have agreed to.
+
+    `confirmation_policy` is unchanged and every action still carries its own
+    `confirmed_at` before the gateway will admit it.
+    """
+    row = connection.execute(
+        "SELECT a.action_id FROM actions a WHERE a.task_id = ? AND a.step_id = ? "
+        "AND a.tool_id = ? AND a.arguments_hash = ? AND a.requires_confirmation = 1 "
+        "AND a.confirmed_at IS NOT NULL AND a.status = 'failed' "
+        "ORDER BY a.created_at DESC, a.rowid DESC",
+        (task_id, step_id, tool_id, arg_hash),
+    ).fetchone()
+    if row is None:
+        return None
+    prior = connection.execute(
+        "SELECT * FROM external_calls WHERE action_id = ?", (row["action_id"],)
+    ).fetchone()
+    current = dict(disclosure) if disclosure is not None else None
+    if current is not None:
+        current.pop("opt_in_source", None)
+    if _material_disclosure(prior) != current:
+        return None
+    return str(row["action_id"])
+
+
+def _record_confirmation_posture(
+    connection: sqlite3.Connection,
+    *,
+    task_row: sqlite3.Row,
+    action_id: str,
+    step_id: str,
+    tool_id: str,
+    arg_hash: str,
+    disclosure_hash: str | None,
+    inherited_from: str | None,
+    trace_id: str,
+) -> None:
+    """Audit how a confirmation-gated action came to be authorized.
+
+    Either the operator is being asked now, or an earlier confirmation of this
+    exact call is being reused; the two are distinct event types so the ledger
+    can never read an inherited authorization as a fresh human decision.
+    """
+    task_id = str(task_row["task_id"])
+    if inherited_from is not None:
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=task_row["session_id"],
+            task_id=task_id,
+            event_type="confirmation_reused",
+            payload={
+                "action_id": action_id,
+                "arguments_hash": arg_hash,
+                "inherited_from": inherited_from,
+                "tool_id": tool_id,
+            },
+        )
+        return
+    events.append(
+        connection,
+        trace_id=trace_id,
+        session_id=task_row["session_id"],
+        task_id=task_id,
+        event_type="confirmation_requested",
+        payload={
+            "action_id": action_id,
+            "arguments_hash": arg_hash,
+            "disclosure_hash": disclosure_hash,
+            "tool_id": tool_id,
+        },
+    )
+    _write_checkpoint(
+        connection,
+        task_id=task_id,
+        reason="waiting_for_user",
+        trace_id=trace_id,
+        step_id=step_id,
+    )
+
+
 def dispatch_action(
     database: Database,
     *,
@@ -1078,13 +1232,26 @@ def dispatch_action(
             # open, so the action row, confirmation decision, prior content,
             # and pending-action pointer commit or roll back together.
             prior_state, requires_confirmation = prior_state_loader()
+        inherited_from = (
+            _inheritable_confirmation(
+                connection,
+                task_id=task_id,
+                step_id=step_id,
+                tool_id=tool_id,
+                arg_hash=arg_hash,
+                disclosure=external_disclosure,
+            )
+            if requires_confirmation
+            else None
+        )
         spent = json.loads(task_row["spent"])
         spent["tool_calls"] = int(spent.get("tool_calls", 0)) + 1
-        next_status = "waiting_for_user" if requires_confirmation else "waiting_for_tool"
+        awaits_operator = requires_confirmation and inherited_from is None
+        next_status = "waiting_for_user" if awaits_operator else "waiting_for_tool"
         connection.execute(
             "INSERT INTO actions(action_id, task_id, step_id, tool_id, arguments, arguments_hash, "
             "idempotency_key, intent_hash, prior_state, requires_confirmation, disclosure_hash, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "confirmed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 action_id,
                 task_id,
@@ -1097,6 +1264,7 @@ def dispatch_action(
                 canonical_json(prior_state) if prior_state is not None else None,
                 int(requires_confirmation),
                 disclosure_hash,
+                None if inherited_from is None else now,
                 now,
                 now,
             ),
@@ -1154,25 +1322,16 @@ def dispatch_action(
             payload={"from": "running", "to": next_status},
         )
         if requires_confirmation:
-            events.append(
+            _record_confirmation_posture(
                 connection,
-                trace_id=trace_id,
-                session_id=task_row["session_id"],
-                task_id=task_id,
-                event_type="confirmation_requested",
-                payload={
-                    "action_id": action_id,
-                    "arguments_hash": arg_hash,
-                    "disclosure_hash": disclosure_hash,
-                    "tool_id": tool_id,
-                },
-            )
-            _write_checkpoint(
-                connection,
-                task_id=task_id,
-                reason="waiting_for_user",
-                trace_id=trace_id,
+                task_row=task_row,
+                action_id=action_id,
                 step_id=step_id,
+                tool_id=tool_id,
+                arg_hash=arg_hash,
+                disclosure_hash=disclosure_hash,
+                inherited_from=inherited_from,
+                trace_id=trace_id,
             )
         row = connection.execute(
             "SELECT * FROM actions WHERE action_id = ?", (action_id,)
@@ -2061,10 +2220,40 @@ def is_past_deadline(task: Task) -> bool:
 
 
 def partial_result(database: Database, task_id: str, reason: str) -> str:
+    """The report for a task that stopped before finishing.
+
+    `performed_effects` is the part that must never be dropped: every action
+    the operator confirmed and which then completed. A task that stops still
+    owes an account of what it already did — `task_5c3dc0b5` (2026-07-29)
+    created a real calendar event, exhausted `max_steps` trying to prove it,
+    and reported only "budget exhausted", repeating the false-report failure
+    recorded for `task_9271cd17` the day before.
+
+    Confirmed-and-completed is the honest available signal, and deliberately
+    not narrowed to mutations: `side_effect_level` is `external` for every MCP
+    tool, reads included, so no read/write distinction exists to filter on. An
+    approved call that went through is reported whether or not it changed
+    anything.
+    """
     task = get(database, task_id)
     steps = get_steps(database, task.plan_id)
     completed = [step.description for step in steps if step.status == "completed"]
-    return canonical_json({"reason": reason, "completed_steps": completed, "spent": task.spent})
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT action_id, tool_id FROM actions WHERE task_id = ? AND status = 'completed' "
+            "AND requires_confirmation = 1 AND confirmed_at IS NOT NULL ORDER BY created_at",
+            (task_id,),
+        ).fetchall()
+    return canonical_json(
+        {
+            "reason": reason,
+            "completed_steps": completed,
+            "performed_effects": [
+                {"action_id": row["action_id"], "tool_id": row["tool_id"]} for row in rows
+            ],
+            "spent": task.spent,
+        }
+    )
 
 
 def task_detail(database: Database, task_id: str) -> Json:

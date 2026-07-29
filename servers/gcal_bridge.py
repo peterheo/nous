@@ -32,7 +32,7 @@ from http_bridge import (
 from stdio_mcp import run_server
 
 SERVER_NAME = "nous-gcal-bridge"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 OUTPUT_LIMIT_BYTES = 200_000
 MAX_WINDOW = dt.timedelta(days=62)
 
@@ -357,13 +357,26 @@ def _project_event(value: object) -> dict[str, str]:
     }
 
 
-def _render(value: dict[str, Any], *, structured: bool) -> tuple[str, dict[str, Any] | None]:
+def _render(value: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Render one calendar payload as both text and `structuredContent`.
+
+    Both, always. Where a bridge sends text alone the gateway falls back to it
+    (`harness/tools/gateway.py`), so `mcp_result` reaches the harness as a
+    serialized JSON string; the evidence resolver walks dicts and lists only,
+    so a string ends the walk and no `mcp_result.<field>` criterion can ever
+    resolve. Since `P3_SIDE_EFFECT_VERIFIABILITY` requires an observational
+    criterion on exactly the steps that write to a calendar, that combination
+    made every such step unsatisfiable — `task_5c3dc0b5` (2026-07-29) burned
+    its whole step budget failing to prove an event it had already created.
+    The search bridges gained `structuredContent` on 2026-07-19 for a
+    different reason (per-result redaction); the calendar was left behind.
+    """
     redacted = _redact(value)
     assert isinstance(redacted, dict)
     text = encoded(redacted)
     if len(text.encode("utf-8")) > OUTPUT_LIMIT_BYTES:
         raise BridgeError("output_limit_exceeded")
-    return text, redacted if structured else None
+    return text, redacted
 
 
 def tool_list_events(
@@ -423,7 +436,7 @@ def tool_get_event(
         "GET",
         f"/calendar/v3/calendars/{calendar}/events/{quote(event_id, safe='')}",
     )
-    return _render({"event": _project_event(response)}, structured=False)
+    return _render({"event": _project_event(response)})
 
 
 def tool_create_event(
@@ -464,12 +477,9 @@ def tool_create_event(
             )
             if not _same_created_event(existing, payload):
                 raise BridgeError("event_id_collision") from None
-            return _render(
-                {"event": _project_event(existing), "idempotent_replay": True},
-                structured=False,
-            )
+            return _render({"event": _project_event(existing), "idempotent_replay": True})
         raise
-    return _render({"event": _project_event(response)}, structured=False)
+    return _render({"event": _project_event(response)})
 
 
 def tool_update_event(
@@ -510,7 +520,7 @@ def tool_update_event(
         query=[("sendUpdates", "none")],
         payload=payload,
     )
-    return _render({"event": _project_event(response)}, structured=False)
+    return _render({"event": _project_event(response)})
 
 
 def tool_delete_event(
@@ -545,7 +555,7 @@ def tool_delete_event(
     value: dict[str, Any] = {"event": {"event_id": event_id, "status": "cancelled"}}
     if already_cancelled:
         value["idempotent_replay"] = True
-    return _render(value, structured=False)
+    return _render(value)
 
 
 _EVENT_ID_SCHEMA = {

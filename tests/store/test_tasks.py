@@ -461,3 +461,177 @@ def test_an_ambiguous_send_is_recorded_once_and_parked_for_a_decision(
     assert parked.status == "waiting_for_user"
     assert "will not retry automatically" in parked.result
     assert len([e for e in events.list_events(database) if e.type == "send_attempt_recorded"]) == 1
+
+
+# --------------------------------------------------------------------------
+# Confirmation reuse across a retry
+# --------------------------------------------------------------------------
+
+
+def confirmed(database, task_id, trace_id, step_id, **kwargs):
+    """Dispatch a confirmation-gated action and grant the confirmation."""
+    action = dispatch(
+        database,
+        task_id,
+        trace_id,
+        step_id,
+        requires_confirmation=True,
+        external_disclosure=dict(DISCLOSURE),
+        **kwargs,
+    )
+    tasks.confirm_action(database, task_id, action.action_id, trace_id=trace_id)
+    return action
+
+
+def test_a_confirmed_action_that_failed_lends_its_confirmation_to_an_identical_retry(
+    database, running, trace_id, step_id
+):
+    """Approval names an intent; a tool that failed spent none of it.
+
+    `task_5c3dc0b5` (2026-07-29) asked the operator to approve the same
+    `mcp.firecrawl.scrape` twice within thirteen seconds — byte-identical
+    arguments, same step — because the retry minted a fresh action row and the
+    gateway admits an action only with its own `confirmed_at`. Re-asking for an
+    attempt that demonstrably left no effect is a defect, not a safeguard.
+    """
+    first = confirmed(database, running.task_id, trace_id, step_id)
+    tasks.complete_action(
+        database, first.action_id, receipt={"ok": False}, ok=False, trace_id=trace_id
+    )
+
+    retry = dispatch(
+        database,
+        running.task_id,
+        trace_id,
+        step_id,
+        requires_confirmation=True,
+        external_disclosure=dict(DISCLOSURE),
+        idempotency_key="idem_two",
+    )
+
+    assert retry.arguments_hash == first.arguments_hash
+    assert retry.confirmed_at is not None, "the operator was asked to approve this twice"
+    assert tasks.get(database, running.task_id).status == "waiting_for_tool", "parked again"
+    reused = [e for e in events.list_events(database) if e.type == "confirmation_reused"]
+    assert [e.payload["inherited_from"] for e in reused] == [first.action_id]
+
+
+@pytest.mark.parametrize(
+    ("ok", "overrides"),
+    [
+        # The approved effect landed: a second one is a second effect.
+        (True, {}),
+        # A different call is a different intent, however narrow the change.
+        (False, {"arguments": {"url": "https://example.test/b"}}),
+    ],
+)
+def test_confirmation_is_never_inherited_by_an_effect_or_a_different_call(
+    database, running, trace_id, step_id, ok, overrides
+):
+    first = confirmed(database, running.task_id, trace_id, step_id)
+    tasks.complete_action(database, first.action_id, receipt={"ok": ok}, ok=ok, trace_id=trace_id)
+
+    retry = dispatch(
+        database,
+        running.task_id,
+        trace_id,
+        step_id,
+        requires_confirmation=True,
+        external_disclosure=dict(DISCLOSURE),
+        idempotency_key="idem_two",
+        **overrides,
+    )
+
+    assert retry.confirmed_at is None
+    assert tasks.get(database, running.task_id).status == "waiting_for_user"
+    assert not [e for e in events.list_events(database) if e.type == "confirmation_reused"]
+
+
+# --------------------------------------------------------------------------
+# Revision
+# --------------------------------------------------------------------------
+
+
+TWO_STEPS = [
+    {"description": "Fetch the page", "tools": ["web_fetch"], "completion_criteria": []},
+    {"description": "Write the summary", "tools": ["write_file"], "completion_criteria": []},
+]
+
+
+def test_a_revision_keeps_finished_work_and_does_not_rewind_the_active_step(
+    database, task, trace_id
+):
+    """A revision repairs what is left to do, not what is already done.
+
+    `commit_plan` marked seq 1 active unconditionally, so every revision sent
+    the task back to its first step even when that step's work was complete and
+    carried over by lineage. In `task_5c3dc0b5` (2026-07-29) that cost two
+    `step_not_active` refusals and two redundant re-fetches of a forecast
+    already in hand.
+    """
+    tasks.transition(database, task.task_id, "planning", trace_id=trace_id)
+    tasks.commit_plan(database, task.task_id, TWO_STEPS, trace_id=trace_id)
+    first = tasks.active_step(database, task.task_id)
+    tasks.complete_step(database, task.task_id, first.step_id, trace_id=trace_id)
+
+    revised = [TWO_STEPS[0], {**TWO_STEPS[1], "completion_criteria": [{"text": "repaired"}]}]
+    tasks.commit_plan(database, task.task_id, revised, trace_id=trace_id, revision=True)
+
+    active = tasks.active_step(database, task.task_id)
+    steps = tasks.get_steps(database, tasks.get(database, task.task_id).plan_id)
+    assert active.seq == 2, "the revision rewound to work that was already done"
+    assert [step.status for step in steps] == ["completed", "active"]
+
+
+def test_a_revision_that_changes_the_finished_step_starts_it_genuinely_clean(
+    database, task, trace_id
+):
+    """Carrying completion over is lineage, not amnesty: edit the work and it
+    is new work, exactly as `equivalent_step_ids` already defines identity."""
+    tasks.transition(database, task.task_id, "planning", trace_id=trace_id)
+    tasks.commit_plan(database, task.task_id, TWO_STEPS, trace_id=trace_id)
+    first = tasks.active_step(database, task.task_id)
+    tasks.complete_step(database, task.task_id, first.step_id, trace_id=trace_id)
+
+    revised = [{**TWO_STEPS[0], "description": "Fetch the other page"}, TWO_STEPS[1]]
+    tasks.commit_plan(database, task.task_id, revised, trace_id=trace_id, revision=True)
+
+    assert tasks.active_step(database, task.task_id).seq == 1
+
+
+# --------------------------------------------------------------------------
+# Reporting a task that stopped early
+# --------------------------------------------------------------------------
+
+
+def test_a_task_that_stops_early_reports_the_effects_that_actually_landed(
+    database, running, trace_id, step_id
+):
+    """The one thing a failure report must never omit.
+
+    `task_5c3dc0b5` (2026-07-29) created a real calendar event, then exhausted
+    `max_steps` proving it and told the operator only "budget exhausted" — the
+    same false-report failure as the `task_9271cd17` incident the day before.
+    An approved effect that happened is reported whatever else went wrong.
+    """
+    action = confirmed(database, running.task_id, trace_id, step_id)
+    tasks.complete_action(
+        database, action.action_id, receipt={"ok": True}, ok=True, trace_id=trace_id
+    )
+
+    result = json.loads(tasks.partial_result(database, running.task_id, "budget exhausted"))
+
+    assert result["performed_effects"] == [{"action_id": action.action_id, "tool_id": "web_fetch"}]
+
+
+def test_an_approved_effect_that_did_not_land_is_not_reported_as_one(
+    database, running, trace_id, step_id
+):
+    action = confirmed(database, running.task_id, trace_id, step_id)
+    tasks.complete_action(
+        database, action.action_id, receipt={"ok": False}, ok=False, trace_id=trace_id
+    )
+
+    result = json.loads(tasks.partial_result(database, running.task_id, "budget exhausted"))
+
+    assert result["performed_effects"] == []

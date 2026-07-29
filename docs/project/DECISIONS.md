@@ -1,5 +1,89 @@
 # Decisions
 
+## A confirmation survives the retry of the call that failed (2026-07-29)
+
+Directed by Peter after reviewing `task_5c3dc0b5`: "if I approved 1 web search
+and it fails, I shouldn't have to approve a second web search." The run put the
+same `mcp.firecrawl.scrape` in front of him twice in thirteen seconds —
+byte-identical arguments, same step, same disclosure — because a retry mints a
+fresh action row and the gateway admits an action only on its own
+`confirmed_at`.
+
+The general form of the request is Phase 9 standing grants, and that is
+**declined here as out of scope, not built**. M36 is gated, `[grants].enabled`
+stays false, zero grant rows ship, and the 2026-07-27 disposition stands: the
+corrections window re-arms no earlier than 2026-08-08 and the §6.2 envelope
+evidence change is owed before M36. That measurement also shows a grant would
+not have helped this run — search arguments are near-unique per call, and the
+ledger keys evidence on exact argument identity.
+
+What changed is narrower and is not a grant. `dispatch_action` now inherits an
+existing confirmation onto a new action only when every one of these holds:
+same task, same step, same tool, byte-identical `arguments_hash`, materially
+identical disclosure (provider, host, data categories — `opt_in_source` embeds
+the action id and can never match), and **the prior attempt failed**. A
+confirmation authorizes one intent; a tool call that failed spent none of it,
+so the retry is that same approved intent still being attempted. Success never
+inherits: a landed effect makes the next call a second effect, which is a new
+intent and gets its own prompt, and that is what keeps `create_event` from
+writing twice on one approval.
+
+This touches Phase 4 §6.5's confirmation binding and is recorded as a
+deviation. Nothing else moves: `confirmation_policy` values are unchanged,
+external mutations stay `"always"`, every action still carries its own
+`confirmed_at` before the gateway admits it, and inheritance is audited as a
+distinct `confirmation_reused` event so no ledger can read it as a fresh human
+decision. Scheduled confirmation-gated actions still park.
+
+## Calendar writes emit structuredContent; three flow repairs (2026-07-29)
+
+`task_5c3dc0b5` — the rerun of the `task_9271cd17` pickleball task after that
+incident's clock repair — created the correct calendar event at 13:32:29, then
+spent three more minutes and eight steps failing to prove it and reported
+`budget exhausted: max_steps`. The clock fix held; a different defect chain
+took over. Root cause and three repairs, none touching a stop line:
+
+**The envelope.** `servers/gcal_bridge.py` rendered every event tool with
+`structured=False`, so the gateway fell back to the text block and `mcp_result`
+reached the harness as a serialized JSON *string*. `_field` walks dicts and
+lists only, so a string ends the walk and no `mcp_result.<field>` path can
+resolve — while `P3_SIDE_EFFECT_VERIFIABILITY` requires an observational
+criterion on exactly the steps that write to a calendar. Every calendar write
+was therefore an unsatisfiable step, and the model's `latest.output.mcp_result.id`
+was correct against the contract `harness/agent/plan.py` teaches. The search
+bridges gained `structuredContent` on 2026-07-19 for per-result redaction; the
+calendar was left behind, and `harness/memory/artifacts.py` carries a
+`_decode_json` helper that quietly absorbed the same string, which is why the
+artifact memory landed while the criterion could not. `_render` now always
+returns both; the `structured` switch is gone rather than defaulted, since a
+switch invites the same regression. Redaction semantics are unchanged: a
+single-event payload has no `results` list, so `drop_redacted_results` returns
+it untouched and whole-observation failure still applies, exactly as the
+2026-07-19 entry specified for single-document tools. Bridge 1.0.0 → 1.1.0;
+tool catalogs unchanged, so no drift or re-ack (confirmed against the live
+`mcp_drift_detected` record, latest entry 2026-07-21).
+
+**The report.** `partial_result` named only the stop reason and the completed
+steps, so a task that performed a confirmed external action and then ran out of
+budget reported it as a plain failure — the same false-report failure recorded
+for `task_9271cd17` the day before. It now carries `performed_effects`: every
+action the operator confirmed that then completed. Deliberately not narrowed to
+mutations, because `side_effect_level` is `external` for every MCP tool, reads
+included, so no read/write distinction exists to filter on. The operator UI
+prints it above the stop reason.
+
+**The pointer.** `commit_plan` marked seq 1 active unconditionally, including on
+a revision, so every revision rewound the task to its first step even when that
+step's work was complete and carried over by lineage. It cost two
+`step_not_active` refusals and two redundant re-fetches of a forecast already in
+hand. Carry-over now uses exactly the identity `equivalent_step_ids` documents
+(description plus the unordered tool set), so editing either still starts a step
+genuinely clean.
+
+Confirmations were **not** the bottleneck and are recorded as such: seven
+round-trips cost ~36 s of 393 s and consume no steps, so the task died on
+`max_steps` regardless. Eleven of twenty steps produced no tool call.
+
 ## The Calendar bridge gets a delete tool (2026-07-29)
 
 Directed by Peter the day `task_9271cd17` put an uncommanded event on the live

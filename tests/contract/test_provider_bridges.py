@@ -96,19 +96,36 @@ class FakeCalendar(FakeProvider):
             handler.wfile.write(body)
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
-                """The OAuth refresh; the calendar writes are not exercised here."""
+            def _write(self, method):
+                """A calendar write: the OAuth refresh has its own path."""
                 length = int(self.headers.get("content-length", 0))
                 outer.requests.append(
                     {
-                        "method": "POST",
+                        "method": method,
                         "path": self.path,
                         "body": self.rfile.read(length).decode(),
                         "headers": outer.headers(self),
                     }
                 )
-                token = {"access_token": ACCESS_TOKEN, "expires_in": 3600}
-                reply(self, 200, json.dumps(token).encode())
+                if self.path.startswith("/token"):
+                    token = {"access_token": ACCESS_TOKEN, "expires_in": 3600}
+                    reply(self, 200, json.dumps(token).encode())
+                    return
+                status, body = respond()
+                reply(self, status, body)
+
+            def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
+                self._write("POST")
+
+            def do_PATCH(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
+                self._write("PATCH")
+
+            def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
+                outer.requests.append(
+                    {"method": "GET", "path": self.path, "headers": outer.headers(self)}
+                )
+                status, body = respond()
+                reply(self, status, body)
 
             def do_DELETE(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
                 outer.requests.append(
@@ -281,8 +298,62 @@ def test_the_firecrawl_bridge_normalizes_a_scrape_the_same_way():
 
 
 # --------------------------------------------------------------------------
-# Google Calendar: the destructive tool
+# Google Calendar
 # --------------------------------------------------------------------------
+
+
+CREATED_EVENT = {
+    "id": EVENT_ID,
+    "summary": "Pickleball with Sarah",
+    "status": "confirmed",
+    "start": {"dateTime": "2026-07-30T20:00:00-04:00"},
+    "end": {"dateTime": "2026-07-30T21:00:00-04:00"},
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (
+            "tool_create_event",
+            {
+                "event_id": EVENT_ID,
+                "summary": "Pickleball with Sarah",
+                "start": "2026-07-30T20:00:00-04:00",
+                "end": "2026-07-30T21:00:00-04:00",
+            },
+        ),
+        ("tool_get_event", {"event_id": EVENT_ID}),
+        (
+            "tool_update_event",
+            {"event_id": EVENT_ID, "summary": "Pickleball with Sarah"},
+        ),
+        ("tool_delete_event", {"event_id": EVENT_ID}),
+    ],
+)
+def test_a_calendar_write_is_readable_as_fields_and_not_as_an_opaque_string(
+    calendar_credential, tool, arguments
+):
+    """Invariant 1: one envelope, whatever the provider returned.
+
+    Without `structuredContent` the gateway falls back to the text block, so
+    `mcp_result` arrives as a serialized JSON *string*. `_field` walks dicts
+    and lists only, so a string ends the walk and **no** `mcp_result.<field>`
+    path can ever resolve — while `P3_SIDE_EFFECT_VERIFIABILITY` requires an
+    observational criterion on exactly these steps. That made every calendar
+    write an unsatisfiable step, which is what killed `task_5c3dc0b5`
+    (2026-07-29) after its event had already been created. The search bridges
+    got this on 2026-07-19; the calendar never did.
+    """
+    body = json.dumps(CREATED_EVENT).encode()
+    with FakeCalendar(lambda: (200, body)) as provider:
+        rendered, structured = getattr(gcal_bridge, tool)(
+            calendar_config(provider.origin), arguments
+        )
+
+    assert structured is not None, "no structuredContent: mcp_result stays an opaque string"
+    assert structured == json.loads(rendered), "the structure must mirror the text exactly"
+    assert structured["event"]["event_id"] == EVENT_ID
 
 
 def test_the_calendar_delete_request_is_built_as_the_provider_expects(calendar_credential):
