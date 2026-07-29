@@ -1,5 +1,24 @@
 # Progress
 
+## Plan rejections name their repair (2026-07-29)
+
+`task_767bf643` died at zero steps with `plan rejected:
+P2_VALIDATOR_REGISTERED` — a pre-existing defect, not a regression from the
+envelope deploy earlier the same day. The four deterministic validators were a
+closed set the planner was never shown, and the rejection carried a bare rule
+id, so the single repair retry had nothing to act on.
+`validators.SIGNATURES` now carries the names with their call shapes and feeds
+both the planner prompt and the rejection, which quotes the rejected name,
+lists the legal set, and points at the observational criterion that actually
+suits a tool result. `P4_STEP_BUDGET` and `P4_TOKEN_BUDGET` had the same flaw
+and were fixed alongside; `P1_CRITERIA_REQUIRED` and `P1_VERIFICATION_CLASS`
+are unreachable behind the schema's `minItems` and enum, and were left. Three
+new tests, one of them a parametrized invariant over the whole class: every
+provokable rejection carries a `repair`. 481 offline tests pass with 6 live
+ceremonies deselected, Ruff clean; built, deployed, and health checked on
+peter-sys. Governance in `docs/project/DECISIONS.md`; evidence appended to
+`build_history/maintenance/TASK_FLOW_REPAIR_2026-07-29.md`.
+
 ## Calendar write envelope and three flow repairs (2026-07-29)
 
 Evaluation of `task_5c3dc0b5` — the rerun of the pickleball task after the

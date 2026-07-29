@@ -75,6 +75,17 @@ _OBSERVATION_GUIDANCE = (
     'never join two with "and" or a comma. To verify two fields, write a separate criterion '
     "for each."
 )
+_VALIDATOR_GUIDANCE = (
+    '\nDeterministic verification rule: a criterion with verification "deterministic" must carry '
+    "a validator naming one of exactly these, called with its arguments: "
+    + ", ".join(validators.SIGNATURES[name] for name in sorted(validators.SIGNATURES))
+    + ". This set is closed and no other validator name exists, so a plausible-sounding one is "
+    "always rejected. Three of the four inspect workspace files; only "
+    "observation_field_true(target, path) and observation_equals(target, path, expected) read a "
+    'tool receipt, and both take target "latest" with the same paths observational evidence '
+    "uses. To verify a tool result, prefer an observational criterion with an evidence path — it "
+    "covers every case these validators do."
+)
 _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "\nInformation sufficiency rule: A successful lookup or search receipt proves tool execution, "
     "not that its output contains every fact needed for the answer. Search-result snippets may be "
@@ -252,6 +263,7 @@ def build_plan_instruction(
         + " Use an empty tools array for steps that need no tool. Never invent a tool ID."
         + _SIDE_EFFECT_GUIDANCE
         + _OBSERVATION_GUIDANCE
+        + _VALIDATOR_GUIDANCE
         + _INFORMATION_SUFFICIENCY_GUIDANCE
         + _EXECUTION_EFFICIENCY_GUIDANCE
     )
@@ -278,7 +290,17 @@ def validate_plan(
     completed_identities: set[tuple[str, str]] | None = None,
 ) -> None:
     if not steps or len(steps) > int(task.budgets["max_steps"]):
-        raise PlanRejected("P4_STEP_BUDGET")
+        raise PlanRejected(
+            "P4_STEP_BUDGET",
+            {
+                "steps_returned": len(steps),
+                "max_steps": int(task.budgets["max_steps"]),
+                "repair": (
+                    "A plan needs at least one step and no more than max_steps. Merge steps that "
+                    "share a tool and a purpose rather than dropping the work they do."
+                ),
+            },
+        )
     if completed_identities is not None and all(
         tasks.step_identity(step) in completed_identities for step in steps
     ):
@@ -327,7 +349,30 @@ def validate_plan(
                 not isinstance(criterion.get("validator"), str)
                 or not validators.is_registered(criterion["validator"])
             ):
-                raise PlanRejected("P2_VALIDATOR_REGISTERED")
+                # A bare rule id spends the one allowed retry on a guess: the
+                # planner cannot repair a closed set it was never shown. Same
+                # empty-detail failure as P2_EVIDENCE_REQUIRED below
+                # (task_af4d4db8, 2026-07-25); this sibling kept it until
+                # task_767bf643 died at zero steps (2026-07-29).
+                raise PlanRejected(
+                    "P2_VALIDATOR_REGISTERED",
+                    {
+                        "rejected_validator": criterion.get("validator"),
+                        "registered_validators": [
+                            validators.SIGNATURES[name] for name in sorted(validators.SIGNATURES)
+                        ],
+                        "repair": (
+                            "A deterministic criterion must name one of the registered "
+                            "validators, called with its arguments. The set is closed, so no "
+                            "other name can be made to work. Where the criterion checks a tool "
+                            "result, the direct repair is to make it observational with an "
+                            "evidence path such as latest.ok instead — that reaches every "
+                            "receipt field, whereas three of the four validators inspect "
+                            "workspace files. Keep the criterion's text and change how it is "
+                            "verified."
+                        ),
+                    },
+                )
             if verification == "observational" and not isinstance(criterion.get("evidence"), str):
                 # An empty detail left the repair prompt reading "rejected by
                 # P2_EVIDENCE_REQUIRED: {}", so a planner that had just had its
@@ -421,8 +466,19 @@ def validate_plan(
                 },
             )
 
-    if estimate_tokens(tasks.canonical_json(steps)) > int(task.budgets["max_output_tokens_plan"]):
-        raise PlanRejected("P4_TOKEN_BUDGET")
+    estimated = estimate_tokens(tasks.canonical_json(steps))
+    if estimated > int(task.budgets["max_output_tokens_plan"]):
+        raise PlanRejected(
+            "P4_TOKEN_BUDGET",
+            {
+                "estimated_tokens": estimated,
+                "max_output_tokens_plan": int(task.budgets["max_output_tokens_plan"]),
+                "repair": (
+                    "The plan is too long, not wrong. Shorten step descriptions and criterion "
+                    "text and keep the same steps and tools; do not drop verification to fit."
+                ),
+            },
+        )
 
 
 async def produce(

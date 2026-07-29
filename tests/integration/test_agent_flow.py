@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from harness.agent import plan
+from harness.agent import plan, validators
 from harness.agent.loop import run_iteration
 from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
 from harness.config import AgentSettings, ContextSettings
@@ -617,3 +617,107 @@ async def test_a_false_precondition_never_leaves_the_side_effect_as_the_only_leg
     assert [action.tool_id for action in tasks.list_actions(database, task.task_id)] == [
         "read_file"
     ], "the mutation must never be dispatched to satisfy a criterion"
+
+
+async def test_an_unregistered_validator_is_rejected_with_the_set_it_could_have_used(runtime):
+    """A closed set the planner is never shown is a trap, not a contract.
+
+    `validator` is a free-form string in the plan schema and no prompt named
+    the four registered validators, so a planner pushed toward deterministic
+    verification could only guess. The rejection then carried a bare rule id,
+    leaving the one allowed retry with nothing to repair against — the same
+    empty-detail failure already fixed for P2_EVIDENCE_REQUIRED. task_767bf643
+    (2026-07-29) died at zero steps and zero revisions this way.
+    """
+    database, registry, _ = runtime
+    invented = {
+        "steps": [
+            {
+                "description": "Read the note",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {
+                        "text": "The note exists",
+                        "verification": "deterministic",
+                        "validator": "calendar_event_created",
+                    }
+                ],
+            }
+        ]
+    }
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [invented, READ_PLAN])
+    task = new_task(database, goal="Read note.txt")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+
+    committed = await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    rejection = next(
+        event for event in events.list_events(database) if event.type == "plan_rejected"
+    )
+    assert rejection.payload["rule_id"] == "P2_VALIDATOR_REGISTERED"
+    assert rejection.payload["rejected_validator"] == "calendar_event_created"
+    assert rejection.payload["registered_validators"] == [
+        "file_contains(path, text)",
+        "file_exists(path)",
+        "observation_equals(target, path, expected)",
+        "observation_field_true(target, path)",
+    ]
+    # The repair that actually applies to a tool result, since three of the
+    # four validators are file checks and the fourth needs a receipt path.
+    assert "observational" in rejection.payload["repair"]
+    assert committed is not None
+
+
+def test_the_planner_is_told_which_validators_exist():
+    """Prevention, not just recovery: the closed set belongs in the prompt."""
+    instruction = plan.build_plan_instruction(["read_file"])
+
+    assert "observation_field_true(target, path)" in instruction
+    for name in validators.REGISTERED:
+        assert name in instruction
+
+
+@pytest.mark.parametrize(
+    ("rule", "steps"),
+    [
+        ("P4_STEP_BUDGET", []),
+        ("P4_TOKEN_BUDGET", [{**READ_PLAN["steps"][0], "description": "Read the note. " * 400}]),
+        (
+            "P2_VALIDATOR_REGISTERED",
+            [
+                {
+                    **READ_PLAN["steps"][0],
+                    "completion_criteria": [
+                        {"text": "x", "verification": "deterministic", "validator": "invented"}
+                    ],
+                }
+            ],
+        ),
+    ],
+)
+def test_a_rejection_always_names_the_repair_and_not_only_the_rule(runtime, rule, steps):
+    """The invariant behind the recurring budget-exhausted deaths.
+
+    `produce` retries once, feeding the rejection detail back to the planner.
+    A rejection carrying only a rule id spends that retry on a guess, so the
+    task dies having learned nothing — the pattern behind task_af4d4db8,
+    task_57c70cda, and task_767bf643. Every rejection a planner can provoke
+    must say what would be accepted instead.
+    """
+    database, registry, _ = runtime
+    task = new_task(database)
+
+    with pytest.raises(plan.PlanRejected) as rejected:
+        plan.validate_plan(steps, task=task, registry=registry)
+
+    assert rejected.value.rule_id == rule
+    repair = rejected.value.detail.get("repair")
+    assert repair, "a bare rule id leaves the one allowed retry nothing to act on"

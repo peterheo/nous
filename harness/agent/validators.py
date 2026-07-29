@@ -13,9 +13,20 @@ from harness.store.db import Database
 from harness.tools.gateway import PathDeniedError, resolve_workspace_path
 
 _CALL = re.compile(r"^(?P<name>[a-z_]+)\((?P<arguments>.*)\)$")
-REGISTERED = frozenset(
-    {"file_exists", "file_contains", "observation_equals", "observation_field_true"}
-)
+
+# The closed set of deterministic validators, with the arity `evaluate` accepts.
+# Written as signatures because this is what the planner is shown and what a
+# rejection quotes back: naming the set without its call shape produced plans
+# with the right validator and the wrong number of arguments. Keep the keys and
+# `REGISTERED` in step — the plan validator checks membership, `evaluate`
+# dispatches on the same names.
+SIGNATURES = {
+    "file_exists": "file_exists(path)",
+    "file_contains": "file_contains(path, text)",
+    "observation_equals": "observation_equals(target, path, expected)",
+    "observation_field_true": "observation_field_true(target, path)",
+}
+REGISTERED = frozenset(SIGNATURES)
 
 # `latest` resolved to nothing: no tool has run for this step in any plan
 # version. Distinct from a named action id that does not exist, because this one

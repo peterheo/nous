@@ -121,3 +121,80 @@ No live task was run against the model and no external call was made. The
 end-to-end proof — a calendar task whose mutation step now satisfies its
 observational criterion — needs an interactive confirmation from the operator
 and is owed before this is considered closed.
+
+---
+
+# Addendum: `task_767bf643` — plan rejections with no repair (2026-07-29)
+
+Peter reran the pickleball goal minutes after the envelope repair deployed and
+hit `plan rejected: P2_VALIDATOR_REGISTERED`.
+
+## Not a regression
+
+`task_767bf643` never committed a plan (`plan_id` null, `revisions: 0`,
+`steps: 0`), so none of the four earlier changes were on its path. The
+envelope, `partial_result`, revision-pointer, and confirmation-inheritance
+changes touch commit, dispatch, and reporting — not plan validation. The rule
+predates them; plan generation is nondeterministic and landed on it this time.
+
+The new `performed_effects` field did its job: `[]`, correctly reporting that
+nothing was performed.
+
+## Trace
+
+```
+14:10:49  task_created
+14:11:12  plan_rejected  P3_SIDE_EFFECT_VERIFIABILITY  (with repair text)
+14:11:31  plan_rejected  {'rule_id': 'P2_VALIDATOR_REGISTERED'}   ← no detail
+          failed: "plan rejected: P2_VALIDATOR_REGISTERED"
+```
+
+`produce` allows one repair retry (`for attempt in range(2)`), feeding
+`rejection_rule` and `rejection_detail` into the next instruction. The first
+rejection pushed the planner toward deterministic-or-observational
+verification; it chose `deterministic` with an invented validator; the second
+rejection told it only the rule id. Out of attempts, zero steps spent.
+
+## Two causes
+
+**The set was closed and never shown.** `PLAN_SCHEMA` types `validator` as a
+bare `{"type": "string"}` — correctly, since validators take call syntax like
+`file_contains(path, text)` and an enum could not express that — and no prompt
+named the four registered names.
+
+**The rejection carried no detail.** `raise PlanRejected("P2_VALIDATOR_REGISTERED")`
+with no dict, three lines above the comment documenting this exact failure for
+`P2_EVIDENCE_REQUIRED` (task_af4d4db8, 2026-07-25). The sibling was missed.
+
+## Changes
+
+| Area | Change |
+|---|---|
+| `harness/agent/validators.py` | `SIGNATURES` maps each name to its call shape; `REGISTERED` derives from it |
+| `harness/agent/plan.py` | `_VALIDATOR_GUIDANCE` names the closed set in the planner prompt |
+| `harness/agent/plan.py` | `P2_VALIDATOR_REGISTERED` quotes the rejected name, lists the set, names the repair |
+| `harness/agent/plan.py` | `P4_STEP_BUDGET` and `P4_TOKEN_BUDGET` gain counts and repair text |
+
+`P1_CRITERIA_REQUIRED` and `P1_VERIFICATION_CLASS` remain bare deliberately:
+`minItems: 1` and the `verification` enum make them unreachable through
+structured output.
+
+## Tests
+
+Three functions, red first:
+
+- an unregistered validator is rejected with the set it could have used
+- the planner prompt names the registered validators
+- one parametrized invariant over `P4_STEP_BUDGET`, `P4_TOKEN_BUDGET`, and
+  `P2_VALIDATOR_REGISTERED`: every provokable rejection carries a `repair`
+
+`481 passed, 6 deselected` (was 476). Ruff clean.
+
+## Deployment
+
+Rebuilt and deployed on peter-sys; `deploy/check-nous.sh` green.
+
+## Still not verified live
+
+Unchanged from above: no live task has been run against the model. Both this
+repair and the envelope repair need one confirmed calendar task to close.

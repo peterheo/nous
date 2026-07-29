@@ -1,5 +1,41 @@
 # Decisions
 
+## A plan rejection names the repair, never only the rule (2026-07-29)
+
+`task_767bf643` — Peter's rerun of the pickleball task minutes after the
+envelope repair deployed — died at **zero steps and zero revisions** with
+`plan rejected: P2_VALIDATOR_REGISTERED`. Not a regression from that deploy:
+the defect is older, and plan generation simply landed on it this time.
+
+Two halves, both fixed. **The set was closed and never shown.** `validator` is
+a free-form string in the plan schema, only four validators are registered, and
+no prompt named them; a planner pushed toward deterministic verification by the
+side-effect rule could only guess. **The rejection then carried a bare rule
+id.** `produce` retries exactly once, feeding the rejection detail back, so an
+empty detail spends that retry on another guess — precisely the failure already
+fixed for `P2_EVIDENCE_REQUIRED` (task_af4d4db8, 2026-07-25) and left in place
+for its sibling.
+
+`validators.SIGNATURES` now holds the four names with their call shapes, is the
+single source for both the prompt and the rejection, and `REGISTERED` derives
+from it. The rejection quotes the rejected name, lists the legal set, and
+points at the repair that actually applies to a tool result — an observational
+criterion — since three of the four validators inspect workspace files.
+
+`P4_STEP_BUDGET` and `P4_TOKEN_BUDGET` carried the same bare id and are fixed
+with it. Both are reachable, `max_output_tokens_plan` being only 900, and a
+planner told "too long" without being told it is *length* will rewrite the
+plan's logic. Their repair text says to shorten prose and keep the steps,
+tools, and verification intact. The remaining bare rejections,
+`P1_CRITERIA_REQUIRED` and `P1_VERIFICATION_CLASS`, are unreachable through
+structured output — `minItems` and an enum guard them — and are left alone.
+
+The invariant is now tested as one parametrized case rather than per rule:
+every rejection a planner can provoke carries a `repair`. This is the third
+recorded instance of the same class, and the general form is recorded here as
+binding: **a refusal that does not name a legal alternative is a harness
+defect.**
+
 ## A confirmation survives the retry of the call that failed (2026-07-29)
 
 Directed by Peter after reviewing `task_5c3dc0b5`: "if I approved 1 web search
