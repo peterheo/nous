@@ -1,5 +1,55 @@
 # Decisions
 
+## The Cloudflare search worker is attached as an MCP server (2026-07-29)
+
+Directed by Peter. `nous-search.nous-provider.workers.dev` already backed the
+built-in `web_search` tool; it is now additionally fronted by
+`servers/search_bridge.py` as `mcp.cloudflare.search`, so search sits behind
+the same policy, drift detection, and snapshot acking as the other providers.
+The fifth MCP server, and the second bridge to front a host the harness already
+reached by another path.
+
+**Recorded against the stated goal.** The request was made to improve search
+result quality. It will not: the worker returns exactly
+`{title, url, snippet}` per result and no date, verified against stored
+receipts and against the live endpoint, so a transport change cannot add
+information the upstream never sends. That was put to the operator twice — once
+as a prediction, once as a wire-verified fact — and the attach was directed
+anyway for uniform policy and drift detection. The undated-snippet problem
+behind the 2026-07-29 wrong forecast is addressed by the scrape-redaction
+repair, not by this. `mcp.exa.search` remains the only search tool returning
+`published_date`.
+
+**Costs accepted, stated plainly.** MCP tools default to
+`confirmation_policy: "always"`, so every call through this path prompts, where
+the built-in `web_search` does not; the built-in is left in place and unchanged,
+so nothing loses a confirmation-free search. MCP specs are built by the manager
+and carry no `parallel_safe` grant, so the MCP path cannot join a parallel read
+batch while `web_search` can. Envelope moves from `latest.output.body.results`
+to `latest.output.mcp_result.results`.
+
+`mcp.cloudflare.search` was added to `_SEARCH_TOOLS` in the same change.
+Omitting it would have reproduced the `task_0a92419c` defect exactly — a search
+step with no content-fetch fallback and no legal next move. The parametrized
+test now derives its cases from `_SEARCH_TOOLS`, so a future search tool is
+covered by construction rather than by remembering.
+
+**Ceremony.** `add` (disabled) → `enable` → `test` → `policy`
+(`confirmation always`, `receipt transactional`, data category "search query")
+→ `ack search` → live call through the manager with the real credential. The
+credential is the existing `/secrets/web_search` secret reused by
+`credential_ref`; no new secret was created. SSRF surface is nil by
+construction: the bridge takes no URL argument and only ever requests
+`{--base}/search`, with the origin pinned in argv.
+
+**One live defect found and fixed during the ceremony.** The worker answers
+urllib's default `Python-urllib/3.12` agent with 403 regardless of a valid
+bearer token; an explicit agent returns 200 for the same credential. The bridge
+now sends `user-agent: nous-search-bridge/1.0`, asserted in a contract test.
+The other bridges have not needed one because they front `api.exa.ai` and a
+loopback Firecrawl, neither behind bot protection — worth remembering the next
+time a bridge sees an unexplained 403.
+
 ## A gate must precede the thing it gates (2026-07-29)
 
 `task_8d60dc18` completed the pickleball goal end to end and got the answer

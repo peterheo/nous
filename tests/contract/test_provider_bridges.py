@@ -20,6 +20,7 @@ import exa_bridge
 import firecrawl_bridge
 import gcal_bridge
 import pytest
+import search_bridge
 from http_bridge import BridgeError, UpstreamHTTPError, base_origin, redact
 
 CREDENTIAL = "sk-live-abcdef0123456789"
@@ -37,12 +38,7 @@ class FakeProvider:
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
-                length = int(self.headers.get("content-length", 0))
-                body = json.loads(self.rfile.read(length) or b"{}")
-                outer.requests.append(
-                    {"path": self.path, "body": body, "headers": dict(self.headers)}
-                )
+            def _reply(self, body):
                 status, payload = handler(body)
                 encoded = json.dumps(payload).encode()
                 self.send_response(status)
@@ -50,6 +46,29 @@ class FakeProvider:
                 self.send_header("content-length", str(len(encoded)))
                 self.end_headers()
                 self.wfile.write(encoded)
+
+            def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
+                length = int(self.headers.get("content-length", 0))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                outer.requests.append(
+                    {
+                        "path": self.path,
+                        "body": body,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+                self._reply(body)
+
+            def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
+                """The search worker is a GET; the query rides in the URL."""
+                outer.requests.append(
+                    {
+                        "path": self.path,
+                        "body": {},
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+                self._reply({})
 
             def log_message(self, *_args):
                 return
@@ -453,3 +472,67 @@ def test_the_nous_status_bridge_reports_without_reaching_the_network():
     assert not hasattr(nous_status, "_post")
     assert "urlopen" not in nous_status.__dict__
     assert os.environ.get("MCP_CREDENTIAL") == CREDENTIAL
+
+
+# --------------------------------------------------------------------------
+# The configured search worker
+# --------------------------------------------------------------------------
+
+
+def test_the_search_worker_request_carries_the_query_and_a_bearer_header():
+    """The credential goes in a header, never the query string — a URL is the
+    one part of a request that reliably ends up in somebody's logs."""
+    with FakeProvider(lambda body: (200, {"results": []})) as provider:
+        search_bridge.tool_search(config(provider.origin), {"query": "weather falls church"})
+
+        (request,) = provider.requests
+
+    assert request["path"].startswith("/search?")
+    assert "q=weather+falls+church" in request["path"]
+    assert request["headers"]["authorization"] == f"Bearer {CREDENTIAL}"
+    assert CREDENTIAL not in request["path"]
+    # Cloudflare 403s urllib's default agent whatever the token says, so the
+    # bridge must identify itself (verified live during the attach ceremony).
+    assert request["headers"]["user-agent"] == search_bridge.USER_AGENT
+
+
+def test_the_search_worker_response_normalizes_to_the_harness_observation_shape():
+    upstream = {
+        "results": [
+            {
+                "title": "Falls Church, VA Weather",
+                "url": "https://www.accuweather.com/en/us/falls-church/22046/weather-forecast",
+                "snippet": "Tonight: A heavy thunderstorm this evening",
+                "rank": 1,  # an unknown field is ignored, not fatal
+            }
+        ]
+    }
+    with FakeProvider(lambda body: (200, upstream)) as provider:
+        rendered, structured = search_bridge.tool_search(
+            config(provider.origin), {"query": "weather"}
+        )
+
+    assert structured == json.loads(rendered), "structuredContent must mirror the text"
+    (row,) = structured["results"]
+    assert set(row) == {"snippet", "title", "url"}
+    assert row["url"] == upstream["results"][0]["url"]
+
+
+def test_the_search_worker_caps_the_result_count_it_was_asked_for():
+    upstream = {
+        "results": [
+            {"title": f"t{i}", "url": f"https://e.test/{i}", "snippet": "s"} for i in range(10)
+        ]
+    }
+    with FakeProvider(lambda body: (200, upstream)) as provider:
+        _rendered, structured = search_bridge.tool_search(
+            config(provider.origin), {"query": "weather", "num_results": 3}
+        )
+
+    assert len(structured["results"]) == 3
+
+    with FakeProvider(lambda body: (200, upstream)) as provider:
+        with pytest.raises(BridgeError, match="invalid_argument:num_results"):
+            search_bridge.tool_search(
+                config(provider.origin), {"query": "weather", "num_results": 99}
+            )

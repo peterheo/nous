@@ -1,5 +1,25 @@
 # Progress
 
+## Cloudflare search attached as an MCP server (2026-07-29)
+
+Directed by Peter. `servers/search_bridge.py` fronts the same Cloudflare Worker
+the built-in `web_search` already used, attached as the fifth MCP server and
+exposing `mcp.cloudflare.search`. Recorded plainly in DECISIONS: this does not
+improve result quality — the worker returns `{title, url, snippet}` and no
+date, verified on the wire — and it adds a confirmation prompt per call, so the
+built-in stays in place unchanged. It buys uniform policy, drift detection, and
+snapshot acking. The new tool went into `_SEARCH_TOOLS` in the same change, and
+the fetch-fallback test now derives its cases from that tuple so a future
+search tool is covered by construction. The ceremony ran add → enable → test →
+policy → ack → live call with the real credential; the existing
+`/secrets/web_search` secret is reused, and SSRF surface is nil since the bridge
+takes no URL and only requests `{--base}/search`. One live defect surfaced and
+was fixed mid-ceremony: the worker 403s urllib's default user-agent whatever
+the token says, so the bridge identifies itself, asserted in a contract test.
+Three new contract tests, `FakeProvider` gained GET handling; 496 offline tests
+pass with 6 live ceremonies deselected, Ruff clean. Built, deployed, and health
+checked on peter-sys.
+
 ## Conditional gating, scrape redaction, and snippet dating (2026-07-29)
 
 `task_8d60dc18` completed the pickleball goal but scheduled the event while

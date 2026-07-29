@@ -125,7 +125,12 @@ _FETCH_FALLBACK_TOOLS = ("mcp.firecrawl.scrape", "mcp.exa.get_contents")
 # fallback augmentation. The 2026-07-24 repair listed only `web_search`, so a
 # step planned with an MCP search tool alone matched nothing and was left with
 # no legal fetch (task_0a92419c, 2026-07-29).
-_SEARCH_TOOLS = ("web_search", "mcp.exa.search", "mcp.firecrawl.search")
+_SEARCH_TOOLS = (
+    "web_search",
+    "mcp.cloudflare.search",
+    "mcp.exa.search",
+    "mcp.firecrawl.search",
+)
 _RECEIPT_FIELDS = validators.RECEIPT_FIELDS
 _EVIDENCE_PATH = re.compile(
     r"^latest\.(?:error|ok|tool_id|truncated|(?:output|reconciliation)(?:\.[A-Za-z0-9_-]+)*)$"

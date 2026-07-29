@@ -729,6 +729,7 @@ def _search_registry() -> ToolRegistry:
     """The builtin registry plus the four ratified MCP search/fetch tools."""
     registry = build_registry(write_file_max_bytes=262144)
     for server, tool in (
+        ("cloudflare", "search"),
         ("exa", "search"),
         ("exa", "get_contents"),
         ("firecrawl", "search"),
@@ -753,7 +754,7 @@ def _search_registry() -> ToolRegistry:
     return registry
 
 
-@pytest.mark.parametrize("search_tool", ["web_search", "mcp.exa.search", "mcp.firecrawl.search"])
+@pytest.mark.parametrize("search_tool", plan._SEARCH_TOOLS)
 def test_every_search_step_is_given_a_way_to_fetch_what_it_finds(search_tool):
     """A search step with no fetch tool has no legal next move.
 
