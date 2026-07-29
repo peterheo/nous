@@ -275,3 +275,96 @@ prompt.
 ## Still not verified live
 
 Unchanged. No repair in this file has yet been proven against the live model.
+
+---
+
+# Addendum 3: `task_8d60dc18` — completed, and wrong (2026-07-29)
+
+The first run to finish. `completed`, 8 steps, 4 tool calls: the three earlier
+repairs held end to end. The answer was wrong in two independent ways.
+
+## Committed plan
+
+| seq | tools | criteria |
+|---:|---|---|
+| 1 | `web_search`, `mcp.firecrawl.scrape`, `mcp.exa.get_contents` | observational `latest.ok`; asserted "forecast is retrieved" |
+| 2 | `mcp.gcal.create_event` | observational `latest.ok`; **asserted "Weather is determined to be nice and event is scheduled"** |
+
+Step 1 shows addendum 2's `_SEARCH_TOOLS` repair working: all three fetch tools
+were offered.
+
+## Defect 1 — the gate came after the thing it gated
+
+Step 2's asserted criterion carried the condition, and was marked
+`"claimed": true` while the finish text told the operator "the conditions won't
+be nice." Asserted criteria are evaluated at `complete_step`, which runs after
+the step's tool — so on a side-effect step the condition is checked once the
+event already exists.
+
+Fixes: `P3_SIDE_EFFECT_GATE_PLACEMENT` rejects asserted criteria on a
+side-effect step and names the repair; `write_preconditions` refuses a mutation
+when an earlier completed step left an asserted criterion unclaimed.
+
+## Defect 2 — the page could never be read
+
+```
+14:30:22  mcp.firecrawl.scrape  accuweather.com/.../weather-forecast/336255
+14:30:26  failed  {"error": "secret_detected", "secret_pattern": "high_entropy"}
+14:30:34  web_search  (fell back to snippets)
+```
+
+Same `arguments_hash b2656639…` failed identically in `task_5c3dc0b5`.
+Reproduced offline: 12 markdown-wrapped asset URLs → 12 redactions > cutoff 10
+→ whole observation discarded.
+
+Root cause is token boundaries, not density. `_TOKEN` matches `\S{20,}`, so
+`![i](https://cdn…/sprite.png)` arrives as one token; `strip("'\"[]{}(),")`
+cannot remove a leading `![i](`, so `_queryless_public_url` returned False and
+the wrapper was scored as one opaque high-entropy blob. A *bare* equivalent URL
+produces zero redactions.
+
+`_embedded_url` now locates the scheme inside the token. This **sharpens**
+detection: path-segment and query checks apply to wrapped URLs where before
+only the entropy score did, asserted by a new test that a credential inside
+`[click](https://…/reset/<token>/confirm)` is caught. `high_entropy_url_path`
+separates URL-path hits so they are redacted but not counted toward the
+"mostly secrets" cutoff. The re-scan backstop is unchanged and the density
+cutoff still fires on a genuine dump.
+
+## Defect 3 — snippets carry no date
+
+What the model reasoned from:
+
+| Snippet | Problem |
+|---|---|
+| "Strong storms … **Thursday evening**" (patch.com) | undated cache; "Thursday" is crawl-relative |
+| "**Tonight**: A heavy thunderstorm" (AccuWeather) | relative to unknown crawl time |
+| "Sunny, high near **49** … **flurries** … low around **32**" (NWS) | a winter snapshot, returned for a July query |
+
+A snippet-dating rule now states that relative words inside a snippet resolve
+against an unknown crawl time, that a snippet can never settle a date-specific
+question, and that a failed fetch leaves the condition unresolved. Guidance,
+not enforcement — recorded as the weakest of the four repairs. Defect 2's fix
+is what actually restores the dated page.
+
+## Calendar
+
+Listing 2026-07-30 showed **one** pickleball event, not three: the two earlier
+artifact memories are records of events already removed, and memory rows
+survive calendar deletion by design (Phase 8 allows no automatic memory
+deletion). `8ed301b368a2cce52eeeedd90b2ad825` deleted at the operator's
+direction via `mcp.gcal.delete_event`; the follow-up list returned no
+pickleball event.
+
+## Tests
+
+Seven new functions: gate placement rejected; unclaimed condition blocks the
+side effect; claimed condition passes; markdown page of asset URLs survives;
+credential in a wrapped URL path still caught; density still discards a real
+dump. `492 passed, 6 deselected` (was 486). Ruff clean.
+
+## Live status
+
+The three earlier repairs are now proven against the live model — this run
+committed a plan, dispatched confirmed tools, wrote the calendar, and reported.
+The four repairs in this addendum are not yet live-proven.

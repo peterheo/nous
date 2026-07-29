@@ -191,7 +191,16 @@ def _scrub(output: Any, *, max_redactions: int) -> tuple[Any, bool, int, list[st
     remaining = (
         secrets.SecretMatch(patterns[0]) if serialized_invalid else _serialized_secret(serialized)
     )
-    if count > max_redactions or remaining is not None:
+    # The density cutoff asks "is this output mostly secrets?", so it counts
+    # only redactions that suggest one. Hashed segments in public URL paths are
+    # redacted like any other hit but excluded from the tally: a real article
+    # page carries dozens of hashed CDN assets, and counting them discarded
+    # whole pages that held no secret (task_8d60dc18, 2026-07-29 — the agent
+    # then answered from stale snippets and got the forecast wrong). The
+    # re-scan backstop below is untouched and still fails the observation on
+    # anything that survives redaction.
+    dense = sum(1 for pattern in patterns if pattern != secrets.URL_PATH_ENTROPY)
+    if dense > max_redactions or remaining is not None:
         pattern = (
             remaining.pattern if remaining is not None else patterns[0] if patterns else "unknown"
         )

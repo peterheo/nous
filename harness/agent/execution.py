@@ -321,11 +321,25 @@ def write_preconditions(database: Database, task: tasks.Task, step: tasks.PlanSt
     run on every earlier step, with its verdict recorded. Re-running those
     validators before every side-effecting action re-derived a decision already
     made, at O(steps²) validator executions per task.
+
+    An earlier asserted criterion left unclaimed is the second gate. Claiming
+    is how the model states that a judgment it was asked to make came out true;
+    completing the step while declining to claim one is it stating the opposite.
+    A conditional goal ("if X, do Y") is honored precisely here — when X turned
+    out false, the mutation downstream must not dispatch. `complete_step`
+    records the claim, `P3_SIDE_EFFECT_GATE_PLACEMENT` keeps the condition
+    upstream where it can still bite, and this refuses the effect
+    (task_8d60dc18, 2026-07-29).
     """
     for earlier in tasks.get_steps(database, task.plan_id):
         if earlier.seq >= step.seq:
             continue
         if earlier.status not in {"completed", "skipped"}:
+            return False
+        if earlier.status == "completed" and any(
+            criterion.get("verification") == "asserted" and not criterion.get("claimed")
+            for criterion in earlier.completion_criteria
+        ):
             return False
     return True
 

@@ -1,5 +1,60 @@
 # Decisions
 
+## A gate must precede the thing it gates (2026-07-29)
+
+`task_8d60dc18` completed the pickleball goal end to end and got the answer
+wrong twice over. Four changes, all operator-directed after review.
+
+**The condition could not gate anything.** The plan put "Weather is determined
+to be nice and event is scheduled" on the `create_event` step itself, as an
+*asserted* criterion. Asserted criteria are self-reports evaluated at
+`complete_step`, which runs only after the step's tool has fired — so on a
+side-effect step a condition can ratify a mutation but never prevent one. The
+model claimed it true while telling the operator in the same sentence that the
+weather would not be nice. This is the third uncommanded conditional mutation
+in two days (`task_9271cd17`, `task_5c3dc0b5`, this one).
+
+Two halves, both deterministic. `P3_SIDE_EFFECT_GATE_PLACEMENT` rejects a plan
+whose side-effect step carries any asserted criterion, and names the repair:
+move it to the evidence-bearing step upstream. `write_preconditions` then
+refuses the mutation when an earlier completed step left an asserted criterion
+*unclaimed* — declining to claim is the model stating the condition came out
+false, and that is precisely where a conditional goal must be honored. The
+existing conditional-side-effect guidance already directed conditions upstream;
+nothing had enforced it. Accepted cost: plans that legitimately want an
+asserted note on a mutation step now get rejected once and must move it. Given
+three uncommanded mutations, the trade is worth it.
+
+**The scrape could not succeed.** `_TOKEN` matches whitespace-delimited runs,
+so a scraped `![alt](https://…)` reaches the detector with its markdown wrapper
+attached. `strip` removed quotes and brackets but not a leading `![alt](`, so
+the URL checks never applied and the whole wrapper fell through to the blunt
+entropy score — every asset URL on a page reading as a credential, and past ten
+of them the density cutoff discarded the entire observation. AccuWeather
+scrapes returned `secret_detected` in `task_5c3dc0b5` and again here.
+
+The detector is **not** weakened. `_embedded_url` finds the scheme inside a
+token instead of demanding it at position zero, so path-segment and query
+checks now apply to wrapped URLs where before only the entropy score did — this
+detects more precisely, and a new test asserts a credential inside a wrapped
+URL path is caught. `high_entropy_url_path` names hits inside public URL paths
+so they are redacted but excluded from the density cutoff, which asks "is this
+output mostly secrets" and should not be answered by CDN hashes. The re-scan
+backstop is untouched, and the full true/false-positive corpus still passes.
+
+**Snippets have no date.** Every dated-sounding snippet in the run was undated
+cache: "storms Thursday evening" (no date), "Tonight: heavy thunderstorm"
+(relative to crawl), and an NWS result describing flurries and a high of 49°F —
+in July. A snippet-dating rule now states that relative words inside a snippet
+resolve against an unknown crawl time and can never settle a question about a
+specific date, and that a failed fetch leaves the condition unresolved rather
+than licensing snippet-reading. This half is guidance, not enforcement, and is
+recorded as the weakest of the four; the entropy repair above is what actually
+restores the dated page.
+
+Operator also directed removal of the calendar event this run created; done via
+`mcp.gcal.delete_event`, leaving no pickleball event on 2026-07-30.
+
 ## MCP search steps get the fetch fallback web_search already had (2026-07-29)
 
 `task_0a92419c` planned a sound two-step plan, ran `mcp.exa.search`, correctly

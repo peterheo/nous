@@ -1,5 +1,26 @@
 # Progress
 
+## Conditional gating, scrape redaction, and snippet dating (2026-07-29)
+
+`task_8d60dc18` completed the pickleball goal but scheduled the event while
+reporting the weather was not nice, having read storms out of stale search
+snippets. Four repairs. A side-effect step may no longer carry an asserted
+criterion (`P3_SIDE_EFFECT_GATE_PLACEMENT`), because such a criterion is
+evaluated after its own tool has fired and so can never gate; conditions move
+to the evidence-bearing step upstream, where `write_preconditions` now refuses
+the mutation if the criterion was left unclaimed. The secret detector's
+`_embedded_url` finds a URL inside markdown wrapping instead of requiring it at
+position zero, so scraped pages are judged by the URL checks rather than one
+blunt entropy score, and `high_entropy_url_path` hits are redacted but excluded
+from the density cutoff — the detector is sharpened, not weakened, and the full
+corpus plus a new wrapped-credential case pass. A snippet-dating rule states
+that relative words in a cached snippet resolve against an unknown crawl time;
+that half is guidance, not enforcement. Seven new tests; 492 offline tests pass
+with 6 live ceremonies deselected, Ruff clean. Built, deployed, and health
+checked on peter-sys. The event this run created was deleted at the operator's
+direction. Governance in `docs/project/DECISIONS.md`; evidence appended to
+`build_history/maintenance/TASK_FLOW_REPAIR_2026-07-29.md`.
+
 ## MCP search steps get a fetch fallback (2026-07-29)
 
 `task_0a92419c` ran `mcp.exa.search`, judged the snippets insufficient to

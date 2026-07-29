@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 
 from harness.agent import plan, validators
+from harness.agent.execution import write_preconditions
 from harness.agent.loop import run_iteration
 from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
 from harness.config import AgentSettings, ContextSettings
@@ -831,3 +832,117 @@ async def test_a_disallowed_tool_is_denied_with_the_tools_the_step_does_allow(ru
     denial = next(e for e in events.list_events(database) if e.type == "action_denied")
     assert denial.payload["reason"] == "tool_not_allowed"
     assert denial.payload["allowed_tools"] == ["read_file"]
+
+
+def test_a_side_effect_step_may_not_carry_the_condition_that_gates_it(runtime):
+    """An asserted criterion on a mutation step is checked after the mutation.
+
+    task_8d60dc18 (2026-07-29) planned "create_event" with the asserted
+    criterion "Weather is determined to be nice and event is scheduled",
+    claimed it true, and told the operator in the same breath that the weather
+    would not be nice. The condition sat on the step it was supposed to gate,
+    so it was evaluated only once the event already existed — the third
+    uncommanded conditional mutation in two days.
+
+    Asserted criteria are self-reported claims. On a side-effect step they can
+    only ratify what already happened, so the gate has to live upstream, which
+    is exactly where the conditional-side-effect rule already directs it.
+    """
+    database, registry, _ = runtime
+    task = new_task(database, goal="If it is sunny, write result.txt")
+    steps = [
+        {
+            "description": "Check the forecast",
+            "tools": ["read_file"],
+            "completion_criteria": [
+                {"text": "Read", "verification": "observational", "evidence": "latest.ok"}
+            ],
+        },
+        {
+            "description": "Write the file if it is sunny",
+            "tools": ["write_file"],
+            "completion_criteria": [
+                {"text": "Written", "verification": "observational", "evidence": "latest.ok"},
+                {"text": "It is sunny and the file is written", "verification": "asserted"},
+            ],
+        },
+    ]
+
+    with pytest.raises(plan.PlanRejected) as rejected:
+        plan.validate_plan(steps, task=task, registry=registry)
+
+    assert rejected.value.rule_id == "P3_SIDE_EFFECT_GATE_PLACEMENT"
+    assert rejected.value.detail["offending_step"] == 2
+    assert "earlier" in rejected.value.detail["repair"]
+
+
+def test_an_unclaimed_condition_upstream_blocks_the_side_effect(runtime):
+    """The runtime half: a condition the model declined to claim must bite.
+
+    Once the gate is upstream, completing that step without claiming its
+    asserted criterion is the model saying the condition did not hold. The
+    mutation downstream must then be refused rather than dispatched.
+    """
+    database, _registry, _ = runtime
+    task = new_task(database, goal="If it is sunny, write result.txt")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+    tasks.commit_plan(
+        database,
+        task.task_id,
+        [
+            {
+                "description": "Check the forecast and judge it",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {"text": "Read", "verification": "observational", "evidence": "latest.ok"},
+                    {"text": "It is sunny", "verification": "asserted"},
+                ],
+            },
+            {
+                "description": "Write the file",
+                "tools": ["write_file"],
+                "completion_criteria": [
+                    {"text": "Written", "verification": "observational", "evidence": "latest.ok"}
+                ],
+            },
+        ],
+        trace_id=TRACE,
+    )
+    first = tasks.active_step(database, task.task_id)
+    # Completed while declining to claim "It is sunny": the condition is false.
+    tasks.complete_step(database, task.task_id, first.step_id, trace_id=TRACE, claimed_criteria=[])
+
+    mutation = tasks.active_step(database, task.task_id)
+    assert not write_preconditions(database, tasks.get(database, task.task_id), mutation)
+
+
+def test_a_claimed_condition_upstream_lets_the_side_effect_through(runtime):
+    database, _registry, _ = runtime
+    task = new_task(database, goal="If it is sunny, write result.txt")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+    tasks.commit_plan(
+        database,
+        task.task_id,
+        [
+            {
+                "description": "Check the forecast and judge it",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {"text": "It is sunny", "verification": "asserted"},
+                ],
+            },
+            {
+                "description": "Write the file",
+                "tools": ["write_file"],
+                "completion_criteria": [
+                    {"text": "Written", "verification": "observational", "evidence": "latest.ok"}
+                ],
+            },
+        ],
+        trace_id=TRACE,
+    )
+    first = tasks.active_step(database, task.task_id)
+    tasks.complete_step(database, task.task_id, first.step_id, trace_id=TRACE, claimed_criteria=[0])
+
+    mutation = tasks.active_step(database, task.task_id)
+    assert write_preconditions(database, tasks.get(database, task.task_id), mutation)

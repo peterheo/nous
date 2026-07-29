@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from harness.memory.secrets import check, redact
+from harness.tools.observation import _scrub
 
 TRUE_POSITIVES = [
     ("aws_access_key", "AKIAIOSFODNN7EXAMPLE"),
@@ -109,3 +110,65 @@ def test_a_hex_token_in_a_url_path_is_a_recorded_blind_spot():
 def test_empty_input_is_handled(value):
     assert check(value) is None
     assert redact(value).value == value
+
+
+def test_a_markdown_page_of_asset_urls_survives_instead_of_being_dropped_whole():
+    """A URL glued to markup is still a URL, and must be judged as one.
+
+    `_TOKEN` grabs whitespace-delimited runs, so a scraped `![alt](https://…)`
+    arrives with its wrapper attached. `strip` removed quotes and brackets but
+    not a leading `![alt](`, so the URL checks never applied and the whole
+    wrapper fell through to the blunt entropy score — every asset URL on a page
+    reading as a credential. Past ten of them the density cutoff discarded the
+    entire observation: scraping AccuWeather returned `secret_detected` in
+    task_5c3dc0b5 and again in task_8d60dc18 (2026-07-29), and losing the page
+    the second time is why the agent answered from stale snippets and got the
+    forecast wrong.
+    """
+    page = "Tomorrow: mostly sunny, high 85. " + " ".join(
+        f"![i](https://cdn.example.com/assets/{token}/sprite.png)"
+        for token in (
+            "a3f9c1e2b7d4",
+            "9f2e8a1c4b6d",
+            "7c5d3e9f1a2b",
+            "b8e4f6a2c9d1",
+            "1d7b3f5e8a4c",
+            "e2a6c8b4d1f7",
+            "4f9d2e7a5c3b",
+            "c1b5a9e3f7d2",
+            "6a3e1c8b5d9f",
+            "2b7f4a6c1e8d",
+            "8d4c2f9b6a3e",
+            "5e1a7d3c9b4f",
+        )
+    )
+
+    scrubbed, failed, _count, _patterns = _scrub(
+        {"mcp_result": {"markdown": page}}, max_redactions=10
+    )
+
+    assert not failed, "a page of hashed asset URLs is not a secret dump"
+    assert "mostly sunny, high 85" in scrubbed["mcp_result"]["markdown"]
+
+
+def test_a_credential_in_a_wrapped_url_path_is_still_caught():
+    """The other half: recognizing the URL must sharpen detection, not blunt it.
+
+    Before, a credential-like path segment inside `![alt](…)` was caught only
+    by accident, if the whole wrapper happened to score high enough. Now the
+    path check applies to it directly.
+    """
+    wrapped = "[click](https://example.com/reset/Xq7vZ2pL9wR4kT6nJ8mB3cF5dH1gS0aY/confirm)"
+
+    assert check(wrapped) is not None
+    assert "Xq7vZ2pL9wR4kT6nJ8mB3cF5dH1gS0aY" not in redact(wrapped).value
+
+
+def test_density_still_discards_an_output_that_is_genuinely_dense_with_secrets():
+    """The cutoff must survive the change above, or it protects nothing."""
+    dump = "\n".join(f"api_key_{index} = xQ7#vZ2!pL9@wR4$kT6%nJ8^mB3&cF5*" for index in range(12))
+
+    _scrubbed, failed, _count, patterns = _scrub({"body": dump}, max_redactions=10)
+
+    assert failed
+    assert patterns

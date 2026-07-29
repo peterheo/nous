@@ -92,6 +92,14 @@ _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "insufficient, stale, or contradictory. For current-information goals, include appropriate "
     "follow-up search or content-fetch tools in the lookup step or in a fallback step. Do not use "
     "latest.ok as proof that the returned content itself is adequate."
+    "\nSnippet-dating rule: a search result's snippet is cached text from an unknown earlier "
+    'crawl, and it carries no timestamp. Relative words inside one — "tonight", "tomorrow", '
+    '"Thursday", "this evening" — resolve against that unknown crawl time, never against the '
+    'CURRENT TIME block, so a snippet saying "storms Thursday evening" is not evidence about any '
+    "particular Thursday. A snippet can therefore never settle a question about a specific date: "
+    "fetch the page and read a dated forecast or article. If the fetch fails, say the current "
+    "information could not be obtained and let the goal's condition stay unresolved; do not fall "
+    "back to reading dates out of snippets."
 )
 _EXECUTION_EFFICIENCY_GUIDANCE = (
     "\nExecution-efficiency rule: Use the fewest plan steps and tool calls that can fully answer "
@@ -473,6 +481,43 @@ def validate_plan(
                     },
                 },
             )
+        # A gate must be checked before the thing it gates. An asserted
+        # criterion is a self-report evaluated at `complete_step`, which runs
+        # only after the step's tool has already fired, so on a side-effect step
+        # it can ratify a mutation but never prevent one. task_8d60dc18
+        # (2026-07-29) planned `create_event` carrying the asserted criterion
+        # "Weather is determined to be nice and event is scheduled", claimed it
+        # true, and simultaneously reported the weather was not nice — the third
+        # uncommanded conditional mutation in two days. Conditions belong on the
+        # evidence-bearing step upstream, exactly where the conditional
+        # side-effect rule already puts them, and `write_preconditions` refuses
+        # the mutation when one is left unclaimed there.
+        for index in side_effect_indexes:
+            asserted = [
+                criterion["text"]
+                for criterion in steps[index]["completion_criteria"]
+                if criterion["verification"] == "asserted"
+            ]
+            if asserted:
+                raise PlanRejected(
+                    "P3_SIDE_EFFECT_GATE_PLACEMENT",
+                    {
+                        "offending_step": index + 1,
+                        "asserted_criteria": asserted,
+                        "requirement": (
+                            "A step that calls a side-effecting tool carries only deterministic "
+                            "or observational criteria. Asserted criteria there are evaluated "
+                            "after the effect has already happened."
+                        ),
+                        "repair": (
+                            "Move each asserted criterion to an earlier evidence-bearing step — "
+                            "the lookup whose result decides it. Completing that step without "
+                            "claiming the criterion then blocks this mutation, which is how a "
+                            'conditional goal ("if X, do Y") is honored when X turns out false. '
+                            "Leave this step's observational criterion unchanged."
+                        ),
+                    },
+                )
 
     estimated = estimate_tokens(tasks.canonical_json(steps))
     if estimated > int(task.budgets["max_output_tokens_plan"]):

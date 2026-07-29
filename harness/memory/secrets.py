@@ -81,8 +81,35 @@ def _entropy(token: str) -> float:
     return -sum((count / length) * math.log2(count / length) for count in counts.values())
 
 
+_URL_WRAPPER = "'\"[]{}(),<>`*"
+_EMBEDDED_URL = re.compile(r"https?://")
+
+
+def _embedded_url(token: str) -> tuple[int, str]:
+    """Locate a URL inside a token that markup may have glued to it.
+
+    Scraped pages arrive as markdown, so a URL almost never stands alone: it
+    comes wrapped as ``![alt](https://…)``, ``<https://…>``, or in quotes. A
+    leading ``![alt](`` survives `strip`, so the whole wrapper scored as one
+    opaque token and every asset URL on a page read as a high-entropy secret —
+    which is how scraping AccuWeather returned `secret_detected` twice on
+    2026-07-29. Finding the scheme instead of demanding it at position zero
+    makes the URL checks — path-segment credentials, query components — apply
+    where before only the blunt entropy score did, so this detects *more*
+    precisely rather than less.
+
+    Returns ``(offset, url)``; offset is 0 and the token returned unchanged
+    when it holds no URL.
+    """
+    match = _EMBEDDED_URL.search(token)
+    if match is None:
+        return 0, token
+    start = match.start()
+    return start, token[start:].rstrip(_URL_WRAPPER)
+
+
 def _queryless_public_url(token: str) -> bool:
-    normalized = token.strip("'\"[]{}(),")
+    _offset, normalized = _embedded_url(token.strip(_URL_WRAPPER))
     try:
         parsed = urlsplit(normalized)
         hostname = parsed.hostname
@@ -113,8 +140,15 @@ def _segment_is_credential_like(segment: str) -> bool:
     )
 
 
+# A high-entropy segment inside a public URL path. Still redacted everywhere a
+# `high_entropy` hit is, but excluded from the redaction-density cutoff, since
+# ordinary web pages carry dozens of hashed asset URLs and none of them make the
+# page a secret.
+URL_PATH_ENTROPY = "high_entropy_url_path"
+
+
 def _public_url_has_high_entropy_path_segment(token: str) -> bool:
-    normalized = token.strip("'\"[]{}(),")
+    _offset, normalized = _embedded_url(token.strip(_URL_WRAPPER))
     try:
         path = urlsplit(normalized).path
     except ValueError:
@@ -123,9 +157,10 @@ def _public_url_has_high_entropy_path_segment(token: str) -> bool:
 
 
 def _url_path_redaction_spans(token: str, *, offset: int) -> list[tuple[int, int]]:
-    stripped = "'\"[]{}(),"
-    normalized = token.strip(stripped)
+    stripped = _URL_WRAPPER
     leading = len(token) - len(token.lstrip(stripped))
+    embedded, normalized = _embedded_url(token.strip(stripped))
+    leading += embedded
     try:
         path = urlsplit(normalized).path
     except ValueError:
@@ -149,16 +184,24 @@ def redact(value: str) -> Redaction:
         redacted, count = pattern.subn("[REDACTED]", redacted)
         patterns.extend([name] * count)
 
+    # Two entropy families, redacted identically and named apart. A hashed
+    # segment inside a public URL path is overwhelmingly a CDN asset or cache
+    # key, while a bare high-entropy token is the credential backstop. Both are
+    # replaced — a credential really can sit in a path — but only the second is
+    # evidence that an output is a secret dump, and callers weigh them
+    # differently (`observation._scrub`).
     entropy_spans: list[tuple[int, int]] = []
+    url_path_spans: list[tuple[int, int]] = []
     for match in _TOKEN.finditer(redacted):
         token = match.group()
         if _queryless_public_url(token):
-            entropy_spans.extend(_url_path_redaction_spans(token, offset=match.start()))
+            url_path_spans.extend(_url_path_redaction_spans(token, offset=match.start()))
         elif _entropy(token) > 4.5:
             entropy_spans.append(match.span())
-    for start, end in reversed(entropy_spans):
+    for start, end in sorted(entropy_spans + url_path_spans, reverse=True):
         redacted = f"{redacted[:start]}[REDACTED]{redacted[end:]}"
     patterns.extend(["high_entropy"] * len(entropy_spans))
+    patterns.extend([URL_PATH_ENTROPY] * len(url_path_spans))
     return Redaction(redacted, len(patterns), tuple(patterns))
 
 
