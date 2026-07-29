@@ -28,6 +28,7 @@ __all__ = [
     "clean_string",
     "encoded",
     "read_json",
+    "read_no_content",
     "redact",
     "required_string",
 ]
@@ -108,8 +109,8 @@ def required_string(arguments: dict[str, Any], name: str, maximum: int) -> str:
     return value
 
 
-def read_json(request: Request, *, limit: int = UPSTREAM_LIMIT_BYTES) -> dict[str, Any]:
-    """Perform one request and return its JSON object.
+def _perform(request: Request, limit: int) -> bytes:
+    """Perform one request and return its bounded body.
 
     Redirects are refused rather than followed, the body is read one byte past
     the limit so an oversized response is detected instead of truncated, and
@@ -126,6 +127,24 @@ def read_json(request: Request, *, limit: int = UPSTREAM_LIMIT_BYTES) -> dict[st
         raise BridgeError("upstream_transport_error") from None
     if len(body) > limit:
         raise BridgeError("upstream_response_too_large")
+    return body
+
+
+def read_no_content(request: Request, *, limit: int = UPSTREAM_LIMIT_BYTES) -> None:
+    """Perform one request whose success carries no body, and discard it.
+
+    `read_json` cannot serve a 204: an empty body is not JSON, so a mutation
+    that actually succeeded upstream would come back as `upstream_invalid_json`
+    — a failed receipt for a completed effect. That is the worst shape of
+    error for a destructive call, because the caller's only safe response to
+    an unclear failure is to try again.
+    """
+    _perform(request, limit)
+
+
+def read_json(request: Request, *, limit: int = UPSTREAM_LIMIT_BYTES) -> dict[str, Any]:
+    """Perform one request and return its JSON object."""
+    body = _perform(request, limit)
     try:
         value = json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError):

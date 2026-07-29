@@ -1,7 +1,8 @@
 """Narrow stdlib-only stdio MCP bridge for one Google Calendar.
 
-The bridge exposes two reads and two attendee-free writes against the operator's
-primary calendar. OAuth material arrives only through MCP_CREDENTIAL, access
+The bridge exposes two reads and three attendee-free writes against the
+operator's primary calendar. OAuth material arrives only through
+MCP_CREDENTIAL, access
 tokens live in process memory, redirects are refused, and observations are
 redacted and capped before they reach the harness gateway.
 """
@@ -25,6 +26,7 @@ from http_bridge import (
     base_origin,
     encoded,
     read_json,
+    read_no_content,
     redact,
 )
 from stdio_mcp import run_server
@@ -170,7 +172,8 @@ def _api_request_once(
     query: list[tuple[str, str]] | None,
     payload: dict[str, Any] | None,
     token: str,
-) -> dict[str, Any]:
+    no_content: bool,
+) -> dict[str, Any] | None:
     url = f"{config.api_base}{path}"
     if query:
         url = f"{url}?{urlencode(query)}"
@@ -178,7 +181,35 @@ def _api_request_once(
     headers = {"accept": "application/json", "authorization": f"Bearer {token}"}
     if data is not None:
         headers["content-type"] = "application/json"
-    return read_json(Request(url, data=data, headers=headers, method=method))
+    request = Request(url, data=data, headers=headers, method=method)
+    if no_content:
+        read_no_content(request)
+        return None
+    return read_json(request)
+
+
+def _api_call(
+    config: argparse.Namespace,
+    method: str,
+    path: str,
+    *,
+    query: list[tuple[str, str]] | None,
+    payload: dict[str, Any] | None,
+    no_content: bool,
+) -> dict[str, Any] | None:
+    """Call the API once, refreshing the token and retrying exactly one 401."""
+    token = _token(config)
+    try:
+        return _api_request_once(
+            config, method, path, query=query, payload=payload, token=token, no_content=no_content
+        )
+    except UpstreamHTTPError as error:
+        if error.status != 401:
+            raise
+    token = _token(config, force=True)
+    return _api_request_once(
+        config, method, path, query=query, payload=payload, token=token, no_content=no_content
+    )
 
 
 def _api_request(
@@ -189,14 +220,21 @@ def _api_request(
     query: list[tuple[str, str]] | None = None,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    token = _token(config)
-    try:
-        return _api_request_once(config, method, path, query=query, payload=payload, token=token)
-    except UpstreamHTTPError as error:
-        if error.status != 401:
-            raise
-    token = _token(config, force=True)
-    return _api_request_once(config, method, path, query=query, payload=payload, token=token)
+    response = _api_call(config, method, path, query=query, payload=payload, no_content=False)
+    if response is None:  # pragma: no cover - the JSON path always returns an object
+        raise BridgeError("upstream_invalid_shape")
+    return response
+
+
+def _api_no_content(
+    config: argparse.Namespace,
+    method: str,
+    path: str,
+    *,
+    query: list[tuple[str, str]] | None = None,
+) -> None:
+    """Call an endpoint whose success is HTTP 204 with no body."""
+    _api_call(config, method, path, query=query, payload=None, no_content=True)
 
 
 def _reject_unknown(arguments: dict[str, Any], allowed: set[str]) -> None:
@@ -475,6 +513,41 @@ def tool_update_event(
     return _render({"event": _project_event(response)}, structured=False)
 
 
+def tool_delete_event(
+    config: argparse.Namespace, arguments: dict[str, Any]
+) -> tuple[str, dict[str, Any] | None]:
+    """Cancel one event on the pinned calendar by its stable event ID.
+
+    The only tool here that destroys calendar data, and the only one that lets
+    the harness retract a write it should not have made — until 2026-07-29 an
+    uncommanded `create_event` could be undone only by hand.
+
+    Two upstream absences are deliberately not the same answer. A 410 means the
+    event existed and is already cancelled, so the caller's intent holds and a
+    retry after an ambiguous failure resolves to the same success. A 404 means
+    no such event, which is a wrong `event_id` rather than a completed
+    deletion, and calling it success would report a removal that never
+    happened.
+    """
+    _reject_unknown(arguments, {"event_id"})
+    event_id = _event_id(arguments)
+    calendar = quote(config.calendar, safe="")
+    path = f"/calendar/v3/calendars/{calendar}/events/{quote(event_id, safe='')}"
+    already_cancelled = False
+    try:
+        _api_no_content(config, "DELETE", path, query=[("sendUpdates", "none")])
+    except UpstreamHTTPError as error:
+        if error.status == 404:
+            raise BridgeError("event_not_found") from None
+        if error.status != 410:
+            raise
+        already_cancelled = True
+    value: dict[str, Any] = {"event": {"event_id": event_id, "status": "cancelled"}}
+    if already_cancelled:
+        value["idempotent_replay"] = True
+    return _render(value, structured=False)
+
+
 _EVENT_ID_SCHEMA = {
     "type": "string",
     "format": "base32hex_id",
@@ -491,12 +564,18 @@ _TIME_SCHEMA = {
     "description": "YYYY-MM-DD for all-day events, or RFC 3339 with an explicit UTC offset.",
 }
 
-# The two writes are non-destructive by MCP's meaning of the word: create is
+# Create and update are non-destructive by MCP's meaning of the word: create is
 # idempotent on a caller-supplied event ID and update patches only four fields
 # of an existing event. Neither deletes nor overwrites unrelated calendar data,
 # so each carries an explicit annotation rather than the read-only default.
+# `delete_event` is the one tool that removes data and says so. The annotation
+# is a claim this bridge makes about itself and carries no authority in the
+# harness — Phase 5 §6 treats server annotations as third-party claims, and
+# every MCP tool is registered `external` with `confirmation_policy: "always"`
+# regardless of what is asserted here.
 _READ = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
 _WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+_DESTRUCTIVE = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
 
 TOOLS: dict[str, tuple[str, dict[str, Any], Any, dict[str, Any]]] = {
     "list_events": (
@@ -566,6 +645,17 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any, dict[str, Any]]] = {
         },
         tool_update_event,
         _WRITE,
+    ),
+    "delete_event": (
+        "Permanently cancel one event on the pinned calendar by its stable event ID.",
+        {
+            "type": "object",
+            "properties": {"event_id": _EVENT_ID_SCHEMA},
+            "required": ["event_id"],
+            "additionalProperties": False,
+        },
+        tool_delete_event,
+        _DESTRUCTIVE,
     ),
 }
 

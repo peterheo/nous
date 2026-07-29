@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import pytest
 
+from harness.agent import plan
 from harness.agent.loop import run_iteration
 from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
 from harness.config import AgentSettings, ContextSettings
@@ -289,6 +290,113 @@ async def test_a_criterion_waiting_on_an_uncalled_tool_is_repaired_by_calling_it
     ]
 
 
+async def test_an_asserted_only_conditional_step_gets_an_actionable_plan_repair(runtime):
+    """A conditional mutation naturally tempts the planner to put its
+    judgment in a standalone no-tool step. Adding an evidence field while
+    leaving that criterion asserted does not repair P3, and a no-tool step
+    cannot produce a ``latest`` receipt in any case.
+
+    The rejection must identify that exact shape and explain the structural
+    repair. Otherwise the one allowed retry repeats the invalid step, as both
+    attempts did for task_57c70cda (2026-07-28).
+    """
+    database, registry, _ = runtime
+    asserted_conditional = {
+        "steps": [
+            {
+                "description": "Read the note",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {
+                        "text": "The note content is available",
+                        "verification": "observational",
+                        "evidence": "latest.output.content",
+                    }
+                ],
+            },
+            {
+                "description": "Decide whether the note says hello",
+                "tools": [],
+                "completion_criteria": [
+                    {
+                        "text": "The condition has been assessed",
+                        "verification": "asserted",
+                        "evidence": "latest.output.content",
+                    }
+                ],
+            },
+            {
+                "description": "Write the result if the condition holds",
+                "tools": ["write_file"],
+                "completion_criteria": [
+                    {
+                        "text": "The write succeeded",
+                        "verification": "observational",
+                        "evidence": "latest.ok",
+                    }
+                ],
+            },
+        ]
+    }
+    repaired = {
+        "steps": [
+            {
+                "description": "Read the note and decide whether it says hello",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {
+                        "text": "The note content is available",
+                        "verification": "observational",
+                        "evidence": "latest.output.content",
+                    },
+                    {
+                        "text": "The condition has been assessed",
+                        "verification": "asserted",
+                    },
+                ],
+            },
+            {
+                "description": "Write the result if the condition holds",
+                "tools": ["write_file"],
+                "completion_criteria": [
+                    {
+                        "text": "The write succeeded",
+                        "verification": "observational",
+                        "evidence": "latest.ok",
+                    }
+                ],
+            },
+        ]
+    }
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [asserted_conditional, repaired])
+    task = new_task(database, goal="If note.txt says hello, write result.txt")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+
+    committed = await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    rejection = next(
+        event for event in events.list_events(database) if event.type == "plan_rejected"
+    )
+    assert rejection.payload["offending_steps"] == [
+        {
+            "declared_tools": [],
+            "step_number": 2,
+            "verification_classes": ["asserted"],
+        }
+    ]
+    assert "no tools" in rejection.payload["repair"]
+    assert "leaving verification as asserted" in rejection.payload["repair"]
+    assert len(tasks.get_steps(database, committed.plan_id)) == 2
+
+
 async def test_a_dead_evidence_path_is_answered_with_every_receipt_the_step_earned(runtime):
     """Once every declared tool has run, a path that resolves nowhere really is
     unsatisfiable — and the alternatives offered must be the ones the evaluator
@@ -437,3 +545,75 @@ async def test_an_interrupted_iteration_resumes_from_its_checkpoint(runtime):
 
     assert final.status == "completed"
     assert len(tasks.list_actions(database, task.task_id)) == 1, "resumption re-ran the tool"
+
+
+async def test_a_false_precondition_never_leaves_the_side_effect_as_the_only_legal_move(runtime):
+    """A conditional mutation whose condition turned out false must be
+    abandonable. The step declares only the mutating tool, so the missing
+    observation is real — but "call the tool" is the wrong repair, and it is
+    the only one the refusal used to name.
+
+    task_9271cd17 asked for a calendar event only if the weather was nice.
+    The model judged the weather bad, tried to close the step, and was told to
+    call ``mcp.gcal.create_event`` before completing it. It complied. A real
+    event was created on the operator's calendar, and the task then reported
+    that it had created nothing (2026-07-29).
+    """
+    database, _, _ = runtime
+    conditional_write = {
+        "steps": [
+            {
+                "description": "Read the note and decide whether it says goodbye",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {
+                        "text": "Read succeeded",
+                        "verification": "observational",
+                        "evidence": "latest.ok",
+                    },
+                    {
+                        "text": "Whether the note says goodbye has been assessed",
+                        "verification": "asserted",
+                    },
+                ],
+            },
+            {
+                "description": "If the note says goodbye, write the farewell file",
+                "tools": ["write_file"],
+                "completion_criteria": [
+                    {
+                        "text": "If the note says goodbye, the farewell file is written",
+                        "verification": "observational",
+                        "evidence": "latest.ok",
+                    }
+                ],
+            },
+        ]
+    }
+    fake = scripted(
+        plan=conditional_write,
+        decisions=[
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            # The note says "hello", not "goodbye". The condition is false, so
+            # the write must not happen — but the step's only tool is the write.
+            {"decision": "complete_step"},
+        ],
+    )
+    task = new_task(database, goal="Read note.txt and write farewell.txt if it says goodbye")
+
+    await drive(runtime, fake, task.task_id, iterations=4)
+
+    refusals = [e for e in events.list_events(database) if e.type == "decision_refused"]
+    assert refusals, "closing a side-effect step with no observation must still be refused"
+    detail = refusals[0].payload["failures"][0]["detail"]
+    assert "revise_plan" in detail, (
+        "a step whose only remaining tool mutates the world must offer abandonment; "
+        "naming the tool alone is what produced the uncommanded write in task_9271cd17"
+    )
+
+    # The invariant: the refusal never leaves performing the side effect as the
+    # only way forward, and no write is dispatched to satisfy a criterion.
+    assert [action.tool_id for action in tasks.list_actions(database, task.task_id)] == [
+        "read_file"
+    ], "the mutation must never be dispatched to satisfy a criterion"

@@ -2,6 +2,11 @@
 
 Date: 2026-07-19
 
+> **Partly superseded, 2026-07-29.** The bridge now exposes five tools, not
+> four, and delete is no longer absent. See
+> `GCAL_DELETE_TOOL.md` and the DECISIONS.md entry it names. Everything else
+> below still holds.
+
 ## Offline acceptance coverage
 
 `tests/servers/test_gcal_bridge.py` uses a local fake token/Calendar API and

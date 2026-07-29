@@ -1,5 +1,57 @@
 # Decisions
 
+## The Calendar bridge gets a delete tool (2026-07-29)
+
+Directed by Peter the day `task_9271cd17` put an uncommanded event on the live
+calendar. No spec forbade this: Phase 5 §9 stops model-initiated server and
+policy change and payment-type servers, Phase 7 §9 governs ingestion, and
+neither speaks to what a ratified server's own tools may do. What it does
+change is a recorded design posture — `servers/gcal_bridge.py` documented a
+deliberately non-destructive four-tool surface, and
+`build_history/phase5/verification/GCAL_BRIDGE.md` lists "delete absence" among
+its verified properties. That record is superseded by this entry, and the
+Phase 5 verification file now points here.
+
+**Why the posture changed.** The remediation section of
+`UNCOMMANDED_SIDE_EFFECT_AND_CLOCK_REPAIR.md` had to say the calendar event was
+removed by hand, because the harness could create an event it should not have
+created and had no way to retract it. A system trusted with an external
+mutation that it cannot reverse concentrates all of the risk in the one moment
+its judgment is least reliable. Symmetry between the write and its undo is the
+cheaper safety property.
+
+**What it does not change.** `delete_event` registers like every other MCP
+tool: `side_effect_level: "external"`, `confirmation_policy: "always"`,
+`receipt_class: "transactional"`, `max_retries: 0`. The bridge's
+`destructiveHint: true` is a third-party claim under Phase 5 §6 and buys the
+tool nothing. Nothing was added to the artifact-memory allowlist — the
+distiller's `_CALENDAR_TOOLS` still holds `{create_event, get_event,
+update_event}`, so a deletion records an `artifact_distillation_skipped` event
+with reason `unsupported_tool` and writes no memory. That is the closed default
+of the hard rule working as intended, not an oversight.
+
+**The consequence that follows from it and is accepted.** Deleting an event
+does not retract the memory distilled from its creation. Phase 8 forbids
+automatic memory deletion for any lifecycle reason, so the harness must not
+tombstone on its own; the operator does it with `harness.cli.memory delete`.
+Whether an operator-visible link between the two belongs anywhere is a separate
+decision, not this one.
+
+**404 and 410 are not the same answer.** A 410 means the event existed and is
+already cancelled, so a retry after an ambiguous failure resolves to the same
+success and the tool reports `idempotent_replay`. A 404 means the `event_id`
+was wrong, and reporting it as a deletion would tell the operator something was
+removed when nothing was — the same false-report failure mode as the incident
+that prompted the tool. It raises `event_not_found`.
+
+**`read_no_content` in `servers/http_bridge.py`.** Google answers a successful
+delete with HTTP 204 and no body, which `read_json` turns into
+`upstream_invalid_json` — a failed receipt for an effect that happened. That is
+the worst error shape a destructive tool can produce, since the caller's safe
+response to an unclear failure is to try again. Verified red before the change.
+
+Evidence: `build_history/phase5/verification/GCAL_DELETE_TOOL.md`.
+
 ## Reconciliation evidence is a sibling of the tool payload, not a wrapper around it (2026-07-28)
 
 Directed by Peter after the `task_91235450` diagnosis and planned in

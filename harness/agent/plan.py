@@ -42,6 +42,12 @@ _SIDE_EFFECT_GUIDANCE = (
     "least one deterministic or observational completion criterion; asserted-only criteria are "
     "not sufficient there. For a step verified by its tool result, use observational evidence "
     'such as "latest.ok".'
+    "\nConditional-side-effect rule: Do not put a model judgment such as whether weather is "
+    '"nice" in a standalone no-tool asserted-only step before a mutation. Put that judgment in '
+    "the same step as the evidence-bearing lookup it evaluates, so the step has both the "
+    "observational receipt criterion and any asserted judgment criterion. If the condition is "
+    "false at execution time, revise the remaining plan to replace the mutation with one new "
+    "no-tool asserted reporting step; do not return only steps that are already complete."
 )
 _OBSERVATION_GUIDANCE = (
     "\nObservational evidence paths address the tool receipt envelope. Use latest.ok for overall "
@@ -374,24 +380,46 @@ def validate_plan(
     ]
     if side_effect_indexes:
         last = max(side_effect_indexes)
-        for step in steps[: last + 1]:
+        offending_steps = []
+        for index, step in enumerate(steps[: last + 1]):
             if not any(
                 criterion["verification"] in {"deterministic", "observational"}
                 for criterion in step["completion_criteria"]
             ):
-                raise PlanRejected(
-                    "P3_SIDE_EFFECT_VERIFIABILITY",
+                offending_steps.append(
                     {
-                        "requirement": (
-                            "Every step through the final side-effect step needs a deterministic "
-                            "or observational criterion. Asserted-only criteria are insufficient."
+                        "step_number": index + 1,
+                        "declared_tools": step["tools"],
+                        "verification_classes": sorted(
+                            {criterion["verification"] for criterion in step["completion_criteria"]}
                         ),
-                        "tool_result_example": {
-                            "evidence": "latest.ok",
-                            "verification": "observational",
-                        },
-                    },
+                    }
                 )
+        if offending_steps:
+            raise PlanRejected(
+                "P3_SIDE_EFFECT_VERIFIABILITY",
+                {
+                    "requirement": (
+                        "Every step through the final side-effect step needs a deterministic "
+                        "or observational criterion. Asserted-only criteria are insufficient."
+                    ),
+                    "offending_steps": offending_steps,
+                    "repair": (
+                        "Each offending_steps entry names its declared tools. An entry with no "
+                        "tools cannot produce a latest.* receipt: merge its judgment into the "
+                        "preceding evidence-bearing lookup step, or restructure it to call a "
+                        "registered tool and observe that tool's receipt. For an entry with tools, "
+                        "add an observational criterion for one of those tools' actual receipt "
+                        "paths. Merely adding an evidence field while leaving verification as "
+                        "asserted does not change the criterion's verification class. Keep the "
+                        "mutation's own observational or deterministic criterion intact."
+                    ),
+                    "tool_result_example": {
+                        "evidence": "latest.ok",
+                        "verification": "observational",
+                    },
+                },
+            )
 
     if estimate_tokens(tasks.canonical_json(steps)) > int(task.budgets["max_output_tokens_plan"]):
         raise PlanRejected("P4_TOKEN_BUDGET")

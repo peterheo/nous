@@ -18,10 +18,14 @@ from threading import Thread
 # exception classes would not be the ones the bridges actually raise.
 import exa_bridge
 import firecrawl_bridge
+import gcal_bridge
 import pytest
 from http_bridge import BridgeError, UpstreamHTTPError, base_origin, redact
 
 CREDENTIAL = "sk-live-abcdef0123456789"
+REFRESH_TOKEN = "1//refresh-abcdef0123456789"
+ACCESS_TOKEN = "ya29.access-abcdef0123456789"
+EVENT_ID = "abc123def456"
 
 
 class FakeProvider:
@@ -71,9 +75,98 @@ class FakeProvider:
         return f"http://{host}:{port}"
 
 
+class FakeCalendar(FakeProvider):
+    """Google's token endpoint and Calendar v3 on one loopback origin.
+
+    Inherits the socket lifecycle but not the request handling: Calendar
+    speaks a different protocol from the search providers — a form-encoded
+    OAuth refresh first, then REST paths where the method carries the meaning
+    and a success can have no body at all.
+    """
+
+    def __init__(self, respond):  # noqa: D107 - replaces, not extends, the base handler
+        outer = self
+
+        def reply(handler, status, body):
+            handler.send_response(status)
+            handler.send_header("content-length", str(len(body)))
+            if body:
+                handler.send_header("content-type", "application/json")
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
+                """The OAuth refresh; the calendar writes are not exercised here."""
+                length = int(self.headers.get("content-length", 0))
+                outer.requests.append(
+                    {
+                        "method": "POST",
+                        "path": self.path,
+                        "body": self.rfile.read(length).decode(),
+                        "headers": outer.headers(self),
+                    }
+                )
+                token = {"access_token": ACCESS_TOKEN, "expires_in": 3600}
+                reply(self, 200, json.dumps(token).encode())
+
+            def do_DELETE(self):  # noqa: N802 - BaseHTTPRequestHandler's interface
+                outer.requests.append(
+                    {
+                        "method": "DELETE",
+                        "path": self.path,
+                        "body": "",
+                        "headers": outer.headers(self),
+                    }
+                )
+                status, body = respond()
+                reply(self, status, body)
+
+            def log_message(self, *_args):
+                return
+
+        self.requests: list[dict] = []
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+
+    @staticmethod
+    def headers(handler) -> dict[str, str]:
+        """Lowercased: urllib picks the casing, and these assertions name headers."""
+        return {name.lower(): value for name, value in handler.headers.items()}
+
+
 @pytest.fixture(autouse=True)
 def credential(monkeypatch):
     monkeypatch.setenv("MCP_CREDENTIAL", CREDENTIAL)
+
+
+@pytest.fixture
+def calendar_credential(monkeypatch):
+    """The three-field OAuth JSON, plus a cleared module-level token cache.
+
+    The bridge holds its access token in a process global; leaving one behind
+    would let a later test skip the refresh it means to observe.
+    """
+    monkeypatch.setenv(
+        "MCP_CREDENTIAL",
+        json.dumps(
+            {
+                "client_id": "client-id",
+                "client_secret": "client-secret",
+                "refresh_token": REFRESH_TOKEN,
+            }
+        ),
+    )
+    monkeypatch.setattr(gcal_bridge, "_access_token", "")
+    monkeypatch.setattr(gcal_bridge, "_access_token_expiry", 0.0)
+
+
+def calendar_config(origin):
+    import argparse
+
+    return argparse.Namespace(api_base=origin, token_base=origin, calendar="primary")
 
 
 def config(origin, **extra):
@@ -185,6 +278,61 @@ def test_the_firecrawl_bridge_normalizes_a_scrape_the_same_way():
 
     assert "A page" in rendered
     assert CREDENTIAL not in rendered
+
+
+# --------------------------------------------------------------------------
+# Google Calendar: the destructive tool
+# --------------------------------------------------------------------------
+
+
+def test_the_calendar_delete_request_is_built_as_the_provider_expects(calendar_credential):
+    """One fixed path on the pinned calendar, and no attendee ever notified."""
+    with FakeCalendar(lambda: (204, b"")) as provider:
+        gcal_bridge.tool_delete_event(calendar_config(provider.origin), {"event_id": EVENT_ID})
+
+        token_request, delete_request = provider.requests
+
+    assert token_request["path"] == "/token"
+    assert delete_request["method"] == "DELETE"
+    assert delete_request["path"].startswith(f"/calendar/v3/calendars/primary/events/{EVENT_ID}?")
+    assert "sendUpdates=none" in delete_request["path"]
+    assert delete_request["headers"]["authorization"] == f"Bearer {ACCESS_TOKEN}"
+    assert REFRESH_TOKEN not in json.dumps(delete_request)
+
+
+def test_a_deletion_that_returns_no_body_is_a_receipt_and_not_a_parse_error(calendar_credential):
+    """Google answers a successful delete with 204 and nothing else.
+
+    Reading that as JSON yields `upstream_invalid_json` — a failed receipt for
+    an effect that happened, which is the one error shape a destructive tool
+    must never produce, because the safe response to an unclear failure is to
+    try again.
+    """
+    with FakeCalendar(lambda: (204, b"")) as provider:
+        rendered, _structured = gcal_bridge.tool_delete_event(
+            calendar_config(provider.origin), {"event_id": EVENT_ID}
+        )
+
+    assert json.loads(rendered) == {"event": {"event_id": EVENT_ID, "status": "cancelled"}}
+
+
+def test_an_already_cancelled_event_is_idempotent_but_an_unknown_id_is_not(calendar_credential):
+    """Both are "upstream has no such event"; only one means the caller won.
+
+    410 says it existed and is gone, so a retry resolves to the same success.
+    404 says the `event_id` was wrong — reporting that as a deletion would
+    tell the operator something was removed when nothing was.
+    """
+    with FakeCalendar(lambda: (410, b"")) as provider:
+        rendered, _structured = gcal_bridge.tool_delete_event(
+            calendar_config(provider.origin), {"event_id": EVENT_ID}
+        )
+
+    assert json.loads(rendered)["idempotent_replay"] is True
+
+    with FakeCalendar(lambda: (404, b"")) as provider:
+        with pytest.raises(BridgeError, match="event_not_found"):
+            gcal_bridge.tool_delete_event(calendar_config(provider.origin), {"event_id": EVENT_ID})
 
 
 # --------------------------------------------------------------------------

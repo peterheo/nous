@@ -1,5 +1,74 @@
 # Progress
 
+## Calendar delete tool (2026-07-29)
+
+Directed by Peter the same day `task_9271cd17` put an uncommanded event on the
+live calendar and the remediation had to be done by hand. The gcal bridge now
+exposes `delete_event` alongside its two reads and two writes: one fixed
+`DELETE` on the pinned calendar, `sendUpdates=none`, returning a cancelled-event
+receipt. A 410 is idempotent success, so a retry after an ambiguous failure is
+safe; a 404 raises `event_not_found`, because reporting a deletion that never
+happened is the same false-report failure that made the incident a defect
+record. Google answers a successful delete with 204 and no body, which
+`read_json` turns into `upstream_invalid_json` — a failed receipt for a
+completed effect — so `servers/http_bridge.py` grew `read_no_content` around
+the shared redirect, size, and error-reason plumbing. The harness posture is
+unchanged and was checked rather than assumed: external side effect,
+confirmation always, transactional receipt, no retries, and nothing added to
+the artifact-memory allowlist, so a deletion writes no memory. Three contract
+tests cover the request shape, the empty body, and the 404/410 split; the 204
+case was red before the change. 465 offline tests pass with 6 live ceremonies
+deselected, Ruff clean. No live call made and not yet deployed. Governance in
+`docs/project/DECISIONS.md`; evidence in
+`build_history/phase5/verification/GCAL_DELETE_TOOL.md`.
+
+## Uncommanded side effect and operator-local clock repair (2026-07-29)
+
+`task_9271cd17` — schedule pickleball tomorrow at 8pm if the weather is nice —
+created a real calendar event and then reported that it had created nothing.
+Four defects chained. `grounding_block` rendered `utc_iso8601` alongside the
+local instant; at 21:31 EDT those name different calendar days, so relative
+arithmetic from the UTC field landed on Thursday 2026-07-30 instead of
+Wednesday 2026-07-29. The search query passed the literal word "tomorrow" to a
+provider that resolves it against its own clock, returning that evening's
+weather. The wrong weekday then matched a "busy on Thursday evenings" memory
+that did not apply, and the task cited it as grounds to give up rather than
+asking. Finally, the conditional criterion on the mutation step could not be
+satisfied without calling the tool, and the refusal named only that one move,
+so the model performed the side effect its own judgment had ruled out. The
+clock block is now operator-local only and states that relative dates resolve
+here and travel no further; the missing-observation refusal names `revise_plan`
+alongside the call whenever the step declares a side-effecting tool, leaving the
+read-only wording untouched. Both regressions were red before the change and are
+green; the full offline suite passes 462 tests with 6 live ceremonies
+deselected, and Ruff lint and format are clean. `harness/temporal.py` had no
+test coverage before this, which is how the trap shipped. Not yet deployed.
+Evidence in
+`build_history/phase4/verification/UNCOMMANDED_SIDE_EFFECT_AND_CLOCK_REPAIR.md`.
+
+## Conditional side-effect planning repair deployed (2026-07-28)
+
+Fixed the repeated `P3_SIDE_EFFECT_VERIFIABILITY` failures in
+`task_23c654f6` and `task_57c70cda`, both for the conditional request to check
+tomorrow evening's weather before scheduling pickleball. The safety gate was
+correct: the planner inserted a standalone no-tool weather-judgment step with
+only an asserted criterion, then repeated it on repair by adding an evidence
+field without changing `verification: "asserted"`. P3 behavior is unchanged.
+The initial guidance now gives conditional plans the valid structure, and a P3
+rejection identifies every offending step's number, tools, and verification
+classes, explains that a no-tool step cannot produce a `latest.*` receipt, and
+distinguishes changing the verification class from merely adding evidence.
+The regression was red before the change and is green; the full offline suite
+passes 458 tests with 6 live ceremonies deselected, and Ruff lint/format are
+clean. A restore drill and current-tree initialization against a consistent
+production copy both passed. The image was rebuilt and only `nous` was
+recreated; authenticated health is green with a live worker and empty job
+queues. A final deployed-code, model-only replay against a disposable database
+copy reproduced the invalid first plan, repaired it on attempt two, and
+committed successfully without dispatching a weather or calendar tool. Full
+evidence is in
+`build_history/phase4/verification/CONDITIONAL_SIDE_EFFECT_PLAN_REPAIR.md`.
+
 ## Reconciliation evidence moved out of the tool payload (2026-07-28)
 
 Implemented `docs/plans/RECEIPT_RECONCILIATION_ENVELOPE.md` after the

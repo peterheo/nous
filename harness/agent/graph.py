@@ -392,7 +392,9 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
         action.step_id == step.step_id for action in observed
     )
     if step is not None and has_observation:
-        criteria = evaluate_criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
+        criteria = evaluate_criteria(
+            deps.database, state["task_id"], step, deps.gateway.workspace, deps.gateway.registry
+        )
     active_step_ready = step is not None and has_observation and not criteria[0]
     instruction = build_decision_instruction(
         all_steps_complete=all_steps_complete,
@@ -1154,7 +1156,9 @@ async def evaluate_completion(state: IterationState, deps: IterationDeps) -> dic
     assert step is not None
     criteria = state.get("criteria")
     if criteria is None:
-        criteria = evaluate_criteria(deps.database, state["task_id"], step, deps.gateway.workspace)
+        criteria = evaluate_criteria(
+            deps.database, state["task_id"], step, deps.gateway.workspace, deps.gateway.registry
+        )
     return {"criteria": criteria, "route": "failures" if criteria[0] else "ok"}
 
 
@@ -1283,7 +1287,11 @@ async def refuse_finish(state: IterationState, deps: IterationDeps) -> dict[str,
             payload["blocked_by"] = "asserted_criteria_require_complete_step"
         elif first.status == "active":
             failures, _claims = evaluate_criteria(
-                deps.database, state["task_id"], first, deps.gateway.workspace
+                deps.database,
+                state["task_id"],
+                first,
+                deps.gateway.workspace,
+                deps.gateway.registry,
             )
             if failures:
                 payload["blocked_by"] = "completion_criteria_failed"

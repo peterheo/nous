@@ -164,13 +164,22 @@ def budget_failure(database: Database, task: tasks.Task, *, trace_id: str) -> bo
     return True
 
 
-def _missing_observation_detail(step: tasks.PlanStep) -> str:
+def _missing_observation_detail(step: tasks.PlanStep, registry: ToolRegistry) -> str:
     """Say what to do about an unobserved step, not just that it is unobserved.
 
     "observation not found" reads, to a model whose context still shows a
     successful call from another step, like the harness losing a result it can
     plainly see. It repeats `complete_step` instead of calling the tool, and the
     step dies unobserved (task_bf69565a).
+
+    When the step's tools change the world, "call the tool" cannot be the only
+    move offered. A conditional step — create the event *if* the weather is
+    nice — reaches here precisely when its condition turned out false and the
+    mutation must not happen. task_9271cd17 was told to call
+    `mcp.gcal.create_event` before completing the step, complied, put a real
+    event on the operator's calendar, and then reported it had created nothing
+    (2026-07-29). Abandonment has to be named alongside the call, or the only
+    legal path out of a false precondition is to perform the side effect.
     """
     if not step.tools:
         return (
@@ -178,11 +187,34 @@ def _missing_observation_detail(step: tasks.PlanStep) -> str:
             "criterion can never hold here — return revise_plan"
         )
     names = " or ".join(step.tools)
-    return (
+    opening = (
         "no tool has run for this step yet, so there is nothing to observe. A result shown in "
-        f"your context from another step does not count for this one: call {names} for this "
-        "step before completing it"
+        "your context from another step does not count for this one"
     )
+    if not _has_side_effect(step.tools, registry):
+        return f"{opening}: call {names} for this step before completing it"
+    return (
+        f"{opening}. Call {names} for this step if the step should still happen. If this step "
+        "was conditional and its condition turned out false, calling it would cause an effect "
+        "the goal does not want: return revise_plan replacing this step with a no-tool "
+        f"reporting step. Do not call {names} only to make this criterion resolve"
+    )
+
+
+def _has_side_effect(tool_ids: tuple[str, ...] | list[str], registry: ToolRegistry) -> bool:
+    """Whether any of these tools reaches past the agent's own reasoning.
+
+    Deliberately the broad test rather than a read/write split. Every MCP tool
+    registers as ``external`` and no per-tool policy on this deployment marks
+    one read-only, so the registry has no basis to call any of them safe — and
+    the wording above stays correct for a read, which simply has no false
+    condition to abandon.
+    """
+    for tool_id in tool_ids:
+        spec = registry.get(tool_id)
+        if spec is not None and spec.side_effect_level != "none":
+            return True
+    return False
 
 
 def _unresolved_evidence_detail(
@@ -247,6 +279,7 @@ def evaluate_criteria(
     task_id: str,
     step: tasks.PlanStep,
     workspace: Path,
+    registry: ToolRegistry,
 ) -> tuple[list[dict[str, Any]], list[int]]:
     failures: list[dict[str, Any]] = []
     claims: list[int] = []
@@ -273,7 +306,7 @@ def evaluate_criteria(
         if not result.passed:
             detail = result.detail
             if detail == validators.NO_STEP_OBSERVATION:
-                detail = _missing_observation_detail(step)
+                detail = _missing_observation_detail(step, registry)
             elif detail == validators.UNRESOLVED_EVIDENCE:
                 detail = _unresolved_evidence_detail(database, task_id, step, criterion["evidence"])
             failures.append({"criterion": criterion["text"], "detail": detail})
