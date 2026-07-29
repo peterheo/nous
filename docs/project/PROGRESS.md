@@ -1,5 +1,22 @@
 # Progress
 
+## MCP search steps get a fetch fallback (2026-07-29)
+
+`task_0a92419c` ran `mcp.exa.search`, judged the snippets insufficient to
+settle the 8pm forecast, reached for `mcp.exa.get_contents`, was denied
+`tool_not_allowed`, and gave up. `augment_fetch_steps` was built for exactly
+this failure on 2026-07-24 but its trigger set named only `web_search`,
+`web_fetch`, and the two MCP fetch tools — so a step planned with an MCP
+*search* tool alone got no fallback. `_SEARCH_TOOLS` now drives both the
+trigger and the two-stage guard, widening no tool surface. `tool_not_allowed`
+additionally carries the step's own `allowed_tools` on both admission paths, so
+the deliberately-unrevised first policy denial is actionable. Four new tests
+(three parametrized over the search tools, plus the two-stage guard and the
+denial payload); 486 offline tests pass with 6 live ceremonies deselected, Ruff
+clean. Built, deployed, and health checked on peter-sys. Governance in
+`docs/project/DECISIONS.md`; evidence appended to
+`build_history/maintenance/TASK_FLOW_REPAIR_2026-07-29.md`.
+
 ## Plan rejections name their repair (2026-07-29)
 
 `task_767bf643` died at zero steps with `plan rejected:

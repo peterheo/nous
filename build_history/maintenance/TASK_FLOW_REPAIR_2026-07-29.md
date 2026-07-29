@@ -198,3 +198,80 @@ Rebuilt and deployed on peter-sys; `deploy/check-nous.sh` green.
 
 Unchanged from above: no live task has been run against the model. Both this
 repair and the envelope repair need one confirmed calendar task to close.
+
+---
+
+# Addendum 2: `task_0a92419c` — a search step with no way to fetch (2026-07-29)
+
+Third rerun of the pickleball goal, third distinct failure. Terminal state
+`failed`, reason "the model reported failure without a stated reason", spent
+`{steps: 4, tool_calls: 1, failures: 1, revisions: 0}`.
+
+## Trace
+
+```
+14:20:50  plan_rejected   P3_SIDE_EFFECT_VERIFIABILITY (repaired — the retry worked)
+14:21:02  plan_committed  plan_64707ee5
+14:21:09  mcp.exa.search dispatched → confirmed 14:21:12 → completed 14:21:14
+14:21:29  step_completed  (seq 1)
+14:21:36  action_denied   {"reason": "tool_not_allowed", "tool_id": "mcp.exa.get_contents"}
+14:21:44  failed
+```
+
+Committed plan:
+
+| seq | tools | criterion |
+|---:|---|---|
+| 1 | `mcp.exa.search` | `latest.output.mcp_result.results` |
+| 2 | `mcp.gcal.create_event` | `latest.output.mcp_result.id` |
+
+## Cause
+
+`augment_fetch_steps` triggers on a step whose tools intersect
+`{web_search, web_fetch}` or `_FETCH_FALLBACK_TOOLS`
+(`mcp.firecrawl.scrape`, `mcp.exa.get_contents`). Step 1's only tool was
+`mcp.exa.search` — in none of those sets. No fallback was added, so when the
+model correctly decided snippets could not settle the 8pm condition, the tool
+it needed was not on the step and the denial was structural.
+
+This is the identical shape the 2026-07-24 entry fixed for `task_b71038ff`.
+That repair enumerated `web_search`; the ratified MCP search tools
+(`mcp.exa.search`, `mcp.firecrawl.search`, both live since 2026-07-19) were
+never added to the trigger.
+
+## Changes
+
+| Area | Change |
+|---|---|
+| `harness/agent/plan.py` | `_SEARCH_TOOLS` names all three search tools; drives the trigger and the two-stage guard |
+| `harness/agent/graph.py` | `tool_not_allowed` carries `allowed_tools`, single and parallel paths |
+| `harness/agent/execution.py` | `deny_decision_or_revise` accepts and records `details` |
+
+No tool surface widens: augmentation only offers tools already in the plan's
+allowed set, and the fallback list is unchanged.
+
+## Tests
+
+Four functions, red first — `web_search` passed and both MCP search tools
+failed, isolating the gap exactly:
+
+- one parametrized over `web_search`, `mcp.exa.search`, `mcp.firecrawl.search`:
+  every search step is given a way to fetch what it finds
+- a deliberate search-then-fetch two-stage plan is left uncollapsed
+- `tool_not_allowed` names the step's own tools
+
+`486 passed, 6 deselected` (was 481). Ruff clean.
+
+## Also observed, not fixed here
+
+Step 2's criterion was `latest.output.mcp_result.id`. The envelope repair makes
+`mcp_result` walkable, but the real path is `mcp_result.event.event_id` — the
+planner guessed the subpath. This is recoverable at execution time: the
+criterion refusal lists the receipt's resolvable paths and the model can revise
+against them, which is the machinery that already exists. Worth watching on the
+next run rather than pre-emptively special-casing the calendar envelope in the
+prompt.
+
+## Still not verified live
+
+Unchanged. No repair in this file has yet been proven against the live model.

@@ -556,9 +556,21 @@ async def deny_step_not_active(state: IterationState, deps: IterationDeps) -> di
 
 
 class _ParallelAdmissionError(ValueError):
-    def __init__(self, tool_id: str, reason: str, *, revisable: bool = False) -> None:
+    def __init__(
+        self,
+        tool_id: str,
+        reason: str,
+        *,
+        revisable: bool = False,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(reason)
-        self.denial = {"tool_id": tool_id, "reason": reason, "revisable": revisable}
+        self.denial = {
+            "tool_id": tool_id,
+            "reason": reason,
+            "revisable": revisable,
+            "details": details or {},
+        }
 
 
 def _prepare_parallel_spec(
@@ -571,7 +583,12 @@ def _prepare_parallel_spec(
     assert step is not None
     tool_id = call["tool_id"]
     if tool_id not in step.tools:
-        raise _ParallelAdmissionError(tool_id, "tool_not_allowed", revisable=True)
+        raise _ParallelAdmissionError(
+            tool_id,
+            "tool_not_allowed",
+            revisable=True,
+            details={"allowed_tools": sorted(step.tools)},
+        )
     try:
         spec, arguments = deps.gateway.prepare(
             tool_id, call["arguments"], allowed_tools=set(step.tools)
@@ -713,8 +730,16 @@ async def tool_admission(state: IterationState, deps: IterationDeps) -> dict[str
     assert step is not None and decision is not None
     tool_id = decision["tool_id"]
     if tool_id not in step.tools:
+        # Name the step's own tools. A denial that says only what was refused
+        # leaves the model to guess again or give up, which is what
+        # task_0a92419c did one decision later (2026-07-29).
         return {
-            "denial": {"tool_id": tool_id, "reason": "tool_not_allowed", "revisable": True},
+            "denial": {
+                "tool_id": tool_id,
+                "reason": "tool_not_allowed",
+                "revisable": True,
+                "details": {"allowed_tools": sorted(step.tools)},
+            },
             "route": "deny",
         }
     try:
@@ -1122,6 +1147,7 @@ async def deny_tool_decision(state: IterationState, deps: IterationDeps) -> dict
             trace_id=state["trace_id"],
             tool_id=denial["tool_id"],
             reason=denial["reason"],
+            details=denial.get("details"),
             context_settings=deps.context_settings,
             retrieved_memories=state["retrieved_memories"],
             prior_tasks=state["prior_tasks"],
@@ -1133,6 +1159,7 @@ async def deny_tool_decision(state: IterationState, deps: IterationDeps) -> dict
             trace_id=state["trace_id"],
             tool_id=denial["tool_id"],
             reason=denial["reason"],
+            details=denial.get("details"),
         )
     return {"route": "ok"}
 

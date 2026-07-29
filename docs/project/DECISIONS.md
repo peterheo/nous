@@ -1,5 +1,33 @@
 # Decisions
 
+## MCP search steps get the fetch fallback web_search already had (2026-07-29)
+
+`task_0a92419c` planned a sound two-step plan, ran `mcp.exa.search`, correctly
+judged that result snippets could not settle "is the weather nice at 8pm",
+reached for `mcp.exa.get_contents`, was denied `tool_not_allowed`, and returned
+a bare failure on its next decision.
+
+`augment_fetch_steps` exists precisely to prevent this — the 2026-07-24 entry
+built it after `task_b71038ff` died the same way. Its trigger set was
+`{web_search, web_fetch}` plus the two MCP *fetch* tools, and the ratified MCP
+*search* tools were never added. A step planned with `mcp.exa.search` alone
+therefore matched nothing and received no fallback, leaving it no legal way to
+read anything it found. `_SEARCH_TOOLS` now names all three search tools
+(`web_search`, `mcp.exa.search`, `mcp.firecrawl.search`) and drives both the
+trigger and the two-stage guard that keeps a deliberate search-then-fetch plan
+from being collapsed. The fallback list itself is unchanged, so this widens no
+tool surface: it only offers a step tools the plan was already allowed.
+
+`tool_not_allowed` now carries the step's own tool list in `allowed_tools`, on
+both the single and parallel admission paths. `deny_decision_or_revise`
+deliberately leaves the first policy denial unrevised so the model can
+self-correct within the step; that only works if the denial says what the step
+permits. Here it could not have worked at all — the step's one tool had already
+run — but the bare refusal is what turned a recoverable state into a give-up.
+
+Same class as the two entries below and the 2026-07-24 entry: **a refusal that
+does not name a legal alternative is a harness defect.** Fourth instance.
+
 ## A plan rejection names the repair, never only the rule (2026-07-29)
 
 `task_767bf643` — Peter's rerun of the pickleball task minutes after the

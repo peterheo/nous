@@ -22,6 +22,7 @@ from harness.llm.fake import FakeLLM
 from harness.store import events, tasks
 from harness.tools.builtin import build_registry
 from harness.tools.gateway import ToolGateway
+from harness.tools.registry import ToolRegistry, ToolSpec
 
 TRACE = "trace_agent"
 READ_PLAN = {
@@ -721,3 +722,112 @@ def test_a_rejection_always_names_the_repair_and_not_only_the_rule(runtime, rule
     assert rejected.value.rule_id == rule
     repair = rejected.value.detail.get("repair")
     assert repair, "a bare rule id leaves the one allowed retry nothing to act on"
+
+
+def _search_registry() -> ToolRegistry:
+    """The builtin registry plus the four ratified MCP search/fetch tools."""
+    registry = build_registry(write_file_max_bytes=262144)
+    for server, tool in (
+        ("exa", "search"),
+        ("exa", "get_contents"),
+        ("firecrawl", "search"),
+        ("firecrawl", "scrape"),
+    ):
+        registry.register_dynamic(
+            server,
+            ToolSpec(
+                tool_id=f"mcp.{server}.{tool}",
+                description=f"{server} {tool}",
+                input_schema={"type": "object", "additionalProperties": False, "properties": {}},
+                handler=lambda *_: None,
+                side_effect_level="external",
+                confirmation_policy="always",
+                provider=f"MCP server {server}",
+                hosts=("local-process",),
+                data_categories=("tool arguments",),
+                mcp_server_id=f"server_{server}",
+                mcp_tool_name=tool,
+            ),
+        )
+    return registry
+
+
+@pytest.mark.parametrize("search_tool", ["web_search", "mcp.exa.search", "mcp.firecrawl.search"])
+def test_every_search_step_is_given_a_way_to_fetch_what_it_finds(search_tool):
+    """A search step with no fetch tool has no legal next move.
+
+    Search returns titles, URLs, and snippets; judging "is the weather nice at
+    8pm" needs the page. `augment_fetch_steps` was written for `web_search` and
+    the two MCP *fetch* tools, so a step planned with an MCP *search* tool
+    alone matched nothing and got no fallback. task_0a92419c (2026-07-29)
+    reached for mcp.exa.get_contents, was denied `tool_not_allowed`, and gave
+    up — the same shape as task_b71038ff, which the 2026-07-24 entry fixed only
+    for `web_search`.
+    """
+    registry = _search_registry()
+    steps = [
+        {
+            "description": "Find tomorrow's forecast",
+            "tools": [search_tool],
+            "completion_criteria": [
+                {"text": "Results", "verification": "observational", "evidence": "latest.ok"}
+            ],
+        }
+    ]
+
+    plan.augment_fetch_steps(steps, registry=registry, allowed_tools=set(registry.tool_ids()))
+
+    assert set(steps[0]["tools"]) >= {search_tool, *plan._FETCH_FALLBACK_TOOLS}
+
+
+def test_a_search_step_is_left_alone_when_fetching_is_already_its_own_stage():
+    """Augmentation must not collapse a planner's deliberate two-stage shape."""
+    registry = _search_registry()
+    steps = [
+        {"description": "Search", "tools": ["mcp.exa.search"], "completion_criteria": []},
+        {"description": "Fetch", "tools": ["mcp.exa.get_contents"], "completion_criteria": []},
+    ]
+
+    plan.augment_fetch_steps(steps, registry=registry, allowed_tools=set(registry.tool_ids()))
+
+    assert steps[0]["tools"] == ["mcp.exa.search"]
+
+
+async def test_a_disallowed_tool_is_denied_with_the_tools_the_step_does_allow(runtime):
+    """A denial that names only what was refused leaves nothing to act on.
+
+    task_0a92419c returned a bare failure one decision after being told
+    `tool_not_allowed`. The step's own tool list is the legal alternative and
+    costs nothing to state.
+    """
+    database, registry, gateway = runtime
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [READ_PLAN])
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [{"decision": "call_tool", "tool_id": "write_file", "arguments": {}}],
+    )
+    task = new_task(database, goal="Read note.txt")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+    await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    denial = next(e for e in events.list_events(database) if e.type == "action_denied")
+    assert denial.payload["reason"] == "tool_not_allowed"
+    assert denial.payload["allowed_tools"] == ["read_file"]

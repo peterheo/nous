@@ -534,6 +534,7 @@ async def deny_decision_or_revise(
     trace_id: str,
     tool_id: str,
     reason: str,
+    details: dict[str, Any] | None = None,
     context_settings: ContextSettings,
     retrieved_memories: list[ContextItem] | None,
     prior_tasks: list[dict[str, object]] | None,
@@ -547,9 +548,12 @@ async def deny_decision_or_revise(
     step — but a policy denial that lands at two consecutive failures replans
     with the denial named, one strike before the streak turns fatal. Once the
     revision budget is exhausted the denial stands as an ordinary strike.
+
+    `details` carries what the model may legally do instead, so that first
+    left-alone strike is actionable rather than a bare refusal.
     """
     current = tasks.deny_decision(
-        database, task.task_id, trace_id=trace_id, tool_id=tool_id, reason=reason
+        database, task.task_id, trace_id=trace_id, tool_id=tool_id, reason=reason, details=details
     )
     if reason not in POLICY_DENIAL_REASONS:
         return

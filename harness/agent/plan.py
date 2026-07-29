@@ -112,6 +112,12 @@ _EXECUTION_EFFICIENCY_GUIDANCE = (
     "annotation."
 )
 _FETCH_FALLBACK_TOOLS = ("mcp.firecrawl.scrape", "mcp.exa.get_contents")
+# Every tool that returns result *references* rather than page content. Each one
+# leaves a step needing a way to fetch what it found, so each must trigger
+# fallback augmentation. The 2026-07-24 repair listed only `web_search`, so a
+# step planned with an MCP search tool alone matched nothing and was left with
+# no legal fetch (task_0a92419c, 2026-07-29).
+_SEARCH_TOOLS = ("web_search", "mcp.exa.search", "mcp.firecrawl.search")
 _RECEIPT_FIELDS = validators.RECEIPT_FIELDS
 _EVIDENCE_PATH = re.compile(
     r"^latest\.(?:error|ok|tool_id|truncated|(?:output|reconciliation)(?:\.[A-Za-z0-9_-]+)*)$"
@@ -157,12 +163,14 @@ def augment_fetch_steps(
     """
     for index, step in enumerate(steps):
         lookup_tools = set(step["tools"])
+        searches = lookup_tools.intersection(_SEARCH_TOOLS)
         if not (
-            {"web_search", "web_fetch"}.intersection(lookup_tools)
+            searches
+            or "web_fetch" in lookup_tools
             or lookup_tools.intersection(_FETCH_FALLBACK_TOOLS)
         ):
             continue
-        if "web_search" in step["tools"] and "web_fetch" not in step["tools"]:
+        if searches and "web_fetch" not in step["tools"]:
             later_tools = {tool_id for later in steps[index + 1 :] for tool_id in later["tools"]}
             if any(tool_id in later_tools for tool_id in _FETCH_FALLBACK_TOOLS):
                 # The planner already kept search and fetch receipts in separate
@@ -176,7 +184,7 @@ def augment_fetch_steps(
                 and registry.get(tool_id) is not None
             ):
                 step["tools"].append(tool_id)
-        if "web_search" not in lookup_tools and len(set(step["tools"])) > 1:
+        if not searches and len(set(step["tools"])) > 1:
             _normalize_content_fetch_criteria(step)
 
 
