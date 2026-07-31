@@ -29,8 +29,10 @@ from http_bridge import (
 from stdio_mcp import run_server
 
 SERVER_NAME = "nous-exa-bridge"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 OUTPUT_LIMIT_BYTES = 200_000
+# Exa's failure tags are screaming snake case (`CRAWL_LIVECRAWL_TIMEOUT`).
+_TAG_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 
 
 def _base_origin(value: str) -> str:
@@ -148,21 +150,56 @@ def tool_search(
     return rendered, value
 
 
+def _status_row(response: dict[str, Any]) -> dict[str, Any]:
+    """Exa's per-item report for the one id we asked about, or an empty dict.
+
+    `/contents` answers a fetch it could not perform with HTTP 200, an empty
+    ``results``, and the reason here. Reading only ``results`` reports that as
+    a malformed response, which is both wrong and useless to the caller.
+    """
+    rows = response.get("statuses")
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        return rows[0]
+    return {}
+
+
+def _failure_reason(response: dict[str, Any]) -> str:
+    """Name the upstream failure without letting a provider string travel.
+
+    A tag is an error body like any other — the place a credential is most
+    likely to be echoed back — so only Exa's fixed token shape passes, and
+    anything else degrades to a reason that still says which stage failed.
+    """
+    error = _status_row(response).get("error")
+    tag = error.get("tag") if isinstance(error, dict) else None
+    if isinstance(tag, str) and 0 < len(tag) <= 64 and set(tag) <= _TAG_CHARACTERS:
+        return f"upstream_crawl_failed:{tag}"
+    return "upstream_crawl_failed:unknown"
+
+
 def tool_get_contents(
     config: argparse.Namespace, arguments: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
     url = _public_url(arguments)
-    # maxAgeHours=0 fetches the page now. Omitted, /contents serves Exa's stored
-    # crawl with nothing in the response saying how old it is: a "weather
-    # tomorrow" task got a three-month-old AccuWeather page, read the weekday
-    # off it, and reported it to the user as today's forecast (task_e3d5d58e,
-    # 2026-07-27). A fetch tool that silently answers from cache is worse than
-    # one that fails, so prefer the live crawl and let a failure be visible.
-    # `livecrawl` is the deprecated spelling of the same control.
-    response = _post(config, "/contents", {"ids": [url], "text": True, "maxAgeHours": 0})
+    # Omitted entirely, /contents serves Exa's stored crawl with nothing in the
+    # response saying how old it is: a "weather tomorrow" task got a
+    # three-month-old AccuWeather page, read the weekday off it, and reported it
+    # as today's forecast (task_e3d5d58e, 2026-07-27). The first fix demanded a
+    # live crawl (`maxAgeHours: 0`), which made every page Exa cannot re-crawl
+    # unreadable even when it held good text — 404 CRAWL_NOT_FOUND and 504
+    # CRAWL_LIVECRAWL_TIMEOUT, three times in six minutes (task_64b8ac4a,
+    # 2026-07-31). `livecrawl: "preferred"` tries live first and falls back, and
+    # the answer to staleness is `source` below rather than a refusal.
+    response = _post(config, "/contents", {"ids": [url], "text": True, "livecrawl": "preferred"})
     rows = response.get("results")
-    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+    if not isinstance(rows, list):
         raise BridgeError("upstream_invalid_shape")
+    if not rows or not isinstance(rows[0], dict):
+        # An empty result with a side channel explaining it is a well-formed
+        # answer that failed, not a shape we failed to understand.
+        raise BridgeError(
+            _failure_reason(response) if _status_row(response) else "upstream_invalid_shape"
+        )
     row = rows[0]
     text = row.get("text")
     if not isinstance(text, str):
@@ -175,6 +212,9 @@ def tool_get_contents(
             # Carried through so a stale page is legible as stale downstream;
             # `search` has always rendered it.
             "published_date": clean_string(row.get("publishedDate"), maximum=64),
+            # "crawled" or "cached" — which one answered, so preferring a live
+            # crawl instead of demanding one still leaves staleness observable.
+            "source": clean_string(_status_row(response).get("source"), maximum=64),
         },
         os.environ.get("MCP_CREDENTIAL", ""),
     )
@@ -203,7 +243,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any]] = {
         tool_search,
     ),
     "get_contents": (
-        "Fetch capped text for one public result URL through the Exa contents API.",
+        "Fetch capped text for one public result URL through the Exa contents API. "
+        "The result's `source` says whether the page was crawled live or served from "
+        "Exa's cache, and `published_date` when the page states one — check both before "
+        "answering a question about a specific date.",
         {
             "type": "object",
             "properties": {"url": {"type": "string", "maxLength": 4096}},

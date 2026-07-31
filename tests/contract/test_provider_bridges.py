@@ -9,6 +9,12 @@ at the end, which hold invariant 1 in the form a single-page read broke: a
 normalized observation must report whether the provider had more to give.
 `task_e1b96871` (2026-07-31) answered a week-long window with its first four
 days and flagged the answer complete, so Friday was reported as empty.
+
+And by the two Exa contents cases, which hold invariants 1 and 2 in the form
+a side channel broke them: a provider that reports a per-item failure beside
+a 200 must become a named failure, not a bad shape, and a fetch must prefer
+freshness rather than require it. `task_64b8ac4a` (2026-07-31) could not read
+pages Exa was holding perfectly good text for.
 """
 
 from __future__ import annotations
@@ -308,6 +314,66 @@ def test_a_credential_echoed_inside_a_successful_response_is_redacted():
     assert CREDENTIAL not in rendered
     assert CREDENTIAL not in json.dumps(value)
     assert "[REDACTED]" in rendered
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        # The two tags seen live on 2026-07-31: a page Exa cannot re-crawl, and
+        # one whose live crawl times out. Both arrive as HTTP 200.
+        (
+            [{"status": "error", "error": {"httpStatusCode": 404, "tag": "CRAWL_NOT_FOUND"}}],
+            "upstream_crawl_failed:CRAWL_NOT_FOUND",
+        ),
+        (
+            [{"status": "error", "error": {"tag": "CRAWL_LIVECRAWL_TIMEOUT"}}],
+            "upstream_crawl_failed:CRAWL_LIVECRAWL_TIMEOUT",
+        ),
+        # A tag is a provider string, so it is an error body like any other:
+        # anything outside the fixed token class degrades rather than travels.
+        ([{"error": {"tag": f"leaked {CREDENTIAL}"}}], "upstream_crawl_failed:unknown"),
+        # No side channel at all is the one case that really is a bad shape.
+        ([], "upstream_invalid_shape"),
+    ],
+)
+def test_a_per_item_upstream_error_is_named_rather_than_called_a_bad_shape(statuses, expected):
+    """Invariant 2, in the form a live task broke it. Exa reports a failed
+    fetch as HTTP 200 with an empty ``results`` and the reason in ``statuses``.
+    Reading only ``results`` turned every such reply into
+    ``upstream_invalid_shape`` — a receipt that names neither what went wrong
+    nor what to try instead, which cost task_64b8ac4a three strikes on
+    2026-07-31."""
+    payload = {"results": [], "statuses": statuses}
+
+    with FakeProvider(lambda _: (200, payload)) as provider:
+        with pytest.raises(BridgeError) as caught:
+            exa_bridge.tool_get_contents(config(provider.origin), {"url": "https://example.test/a"})
+
+    assert str(caught.value) == expected
+    assert CREDENTIAL not in str(caught.value)
+
+
+def test_a_fetch_prefers_a_live_crawl_but_reports_when_it_got_a_cached_one():
+    """Invariant 1. Requiring a live crawl (``maxAgeHours: 0``) is what made a
+    fetchable page unfetchable; the freshness concern it was added for is met
+    by carrying the provider's own ``source`` into the observation, so a stale
+    page is legible as stale instead of being refused."""
+    payload = {
+        "results": [{"text": "Body text.", "title": "A page", "url": "https://example.test/a"}],
+        "statuses": [{"status": "success", "source": "cached"}],
+    }
+
+    with FakeProvider(lambda _: (200, payload)) as provider:
+        _rendered, value = exa_bridge.tool_get_contents(
+            config(provider.origin), {"url": "https://example.test/a"}
+        )
+
+        (request,) = provider.requests
+
+    assert "maxAgeHours" not in request["body"], "a live crawl is preferred, never required"
+    assert request["body"]["livecrawl"] == "preferred"
+    (result,) = value["results"]
+    assert result["source"] == "cached"
 
 
 def test_the_firecrawl_bridge_normalizes_a_scrape_the_same_way():
