@@ -80,10 +80,12 @@ Full offline suite: 504 passed, 6 deselected. `ruff check` and `ruff format --ch
 
 ## What this does not address
 
-`livecrawl: "preferred"` leaves the freshness decision to Exa, which serves a recent cache
-rather than re-crawling — all four live probes returned `source: "cached"`, including a page
-crawled live twenty minutes earlier. That is the intended trade (an answer with its
-provenance beats a refusal), but it means `source: "crawled"` will be rare, and nothing yet
-*acts* on `source` — it is guidance to the model, not a gate. If a dated question is ever
-answered wrongly from a cached page again, the next step is a temporal check in the harness
-rather than a stricter request parameter, which is what failed here.
+`livecrawl: "preferred"` leaves the freshness decision to Exa. Post-deploy it does crawl
+live when it can — `jobs.ashbyhq.com` returned `source: "crawled"` — and serves cache when
+it cannot or has just crawled, which is the intended trade: an answer carrying its
+provenance beats a refusal.
+
+Nothing yet *acts* on `source`; it is guidance to the model, not a gate, and no test asserts
+that the model reads it. If a dated question is ever answered wrongly from a cached page
+again, the next step is a temporal check in the harness — not a stricter request parameter,
+which is what failed here.

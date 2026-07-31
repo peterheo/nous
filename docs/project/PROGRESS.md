@@ -1,5 +1,37 @@
 # Progress
 
+## A page fetch prefers a live crawl instead of requiring one (2026-07-31)
+
+`task_64b8ac4a` ("find me more roles, but ones that are remote?") failed
+`mcp.exa.get_contents` three times in six minutes with `upstream_invalid_shape`,
+and nothing about the responses was malformed. Two defects, the second hiding
+the first. `maxAgeHours: 0`, added 2026-07-27 after a three-month-old forecast
+page was read as current, does not prefer a fresh crawl but requires one — so
+any page Exa cannot crawl at call time became unreadable even while Exa held
+good text for it, including a URL `exa.search` had returned two calls earlier.
+And Exa reports such a failure as HTTP 200 with an empty `results` and the
+reason in a sibling `statuses[]` array; reading only `results` turned a
+well-formed answer into a receipt that named neither the failure nor a legal
+alternative, so the model spent a confirmation round trip each time
+rediscovering firecrawl. The request now sends `livecrawl: "preferred"`, and
+the staleness concern is answered by observation rather than refusal: the
+result carries the provider's own `source` (`crawled` or `cached`) beside
+`published_date`, and the tool description says to check both before answering
+a dated question. `statuses[0].error.tag` becomes
+`upstream_crawl_failed:<TAG>`, allowlisted to Exa's fixed token shape so no
+provider free text or credential travels on a reason, with
+`upstream_invalid_shape` left for a response carrying no side channel at all.
+The other bridges were audited for the same shape: firecrawl already handles
+its in-band `success: false`, while gcal, the search bridge, and the Cloudflare
+worker report failures by HTTP status only — the audit table is in the
+implementation record. Two contract tests written red first; 504 offline tests
+pass with 6 live ceremonies deselected, Ruff clean. Built, deployed, and
+verified live: both URLs that failed now read through the harness MCP path, one
+of them `source='crawled'`. No ack was needed — Exa holds no
+`mcp_tool_policies` row and its input schema did not move. Records under
+`build_history/phase5/{implementation,verification}/
+EXA_CONTENTS_LIVECRAWL_REPAIR.md`.
+
 ## Calendar listings are paginated and attributable (2026-07-31)
 
 `task_e1b96871` ("tell me my schedule for next week") reported Monday through
