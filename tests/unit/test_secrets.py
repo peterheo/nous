@@ -112,7 +112,62 @@ def test_empty_input_is_handled(value):
     assert redact(value).value == value
 
 
-def test_a_markdown_page_of_asset_urls_survives_instead_of_being_dropped_whole():
+_HASHED_ASSETS = (
+    "a3f9c1e2b7d4",
+    "9f2e8a1c4b6d",
+    "7c5d3e9f1a2b",
+    "b8e4f6a2c9d1",
+    "1d7b3f5e8a4c",
+    "e2a6c8b4d1f7",
+    "4f9d2e7a5c3b",
+    "c1b5a9e3f7d2",
+    "6a3e1c8b5d9f",
+    "2b7f4a6c1e8d",
+    "8d4c2f9b6a3e",
+    "5e1a7d3c9b4f",
+)
+
+ORDINARY_PAGES = [
+    # Queryless asset URLs — the 2026-07-29 case.
+    (
+        "hashed-asset-urls",
+        " ".join(
+            f"![i](https://cdn.example.com/assets/{token}/sprite.png)" for token in _HASHED_ASSETS
+        ),
+    ),
+    # The same markup with a query string on each link, which is what every
+    # link on a real forecast page looks like — the 2026-07-31 case.
+    (
+        "links-with-query-strings",
+        " ".join(
+            f"[{index}%](https://www.example.com/en/us/falls-church/weather-forecast/336255?day={index}&partner=web)"
+            for index in range(1, 13)
+        ),
+    ),
+    # A fragment disqualified the URL exactly as a query did, so a page of
+    # section anchors — a documentation page — failed the same way.
+    (
+        "anchor-links",
+        " ".join(
+            f"[Section {index}](https://sqlite.example.org/wal.html#checkpoint_starvation_{index})"
+            for index in range(1, 13)
+        ),
+    ),
+    # Opaque query values under ordinary names: CDN signatures and cache
+    # busters. Redacted like any hashed path segment, but they are not evidence
+    # the page is a secret dump — counting them cost a whole article.
+    (
+        "cdn-signature-query-values",
+        " ".join(
+            f"![i](https://images.example.com/photo-{index}?auto=format&w=1200&s={token}{token})"
+            for index, token in enumerate(_HASHED_ASSETS)
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize(("label", "links"), ORDINARY_PAGES, ids=[x for x, _ in ORDINARY_PAGES])
+def test_a_markdown_page_of_ordinary_links_survives_instead_of_being_dropped_whole(label, links):
     """A URL glued to markup is still a URL, and must be judged as one.
 
     `_TOKEN` grabs whitespace-delimited runs, so a scraped `![alt](https://…)`
@@ -124,51 +179,103 @@ def test_a_markdown_page_of_asset_urls_survives_instead_of_being_dropped_whole()
     task_5c3dc0b5 and again in task_8d60dc18 (2026-07-29), and losing the page
     the second time is why the agent answered from stale snippets and got the
     forecast wrong.
+
+    The 2026-07-29 repair recognized only *queryless* URLs, so every link
+    carrying `?day=2` stayed on the blunt-entropy path and the same page kept
+    failing — 11 of the 25 fetch failures to 2026-07-31, and the single largest
+    cause of them. Shannon entropy over a 100-character run of prose plus a URL
+    measures character diversity, not secrecy: such a token is above 4.5 as a
+    matter of course, so this was never a near miss.
     """
-    page = "Tomorrow: mostly sunny, high 85. " + " ".join(
-        f"![i](https://cdn.example.com/assets/{token}/sprite.png)"
-        for token in (
-            "a3f9c1e2b7d4",
-            "9f2e8a1c4b6d",
-            "7c5d3e9f1a2b",
-            "b8e4f6a2c9d1",
-            "1d7b3f5e8a4c",
-            "e2a6c8b4d1f7",
-            "4f9d2e7a5c3b",
-            "c1b5a9e3f7d2",
-            "6a3e1c8b5d9f",
-            "2b7f4a6c1e8d",
-            "8d4c2f9b6a3e",
-            "5e1a7d3c9b4f",
-        )
-    )
+    page = f"Tomorrow: mostly sunny, high 85. {links}"
 
     scrubbed, failed, _count, _patterns = _scrub(
         {"mcp_result": {"markdown": page}}, max_redactions=10
     )
 
-    assert not failed, "a page of hashed asset URLs is not a secret dump"
+    assert not failed, f"a page of {label} is not a secret dump"
     assert "mostly sunny, high 85" in scrubbed["mcp_result"]["markdown"]
 
 
-def test_a_credential_in_a_wrapped_url_path_is_still_caught():
+_LONG_SECRET = "Xq7vZ2pL9wR4kT6nJ8mB3cF5dH1gS0aY"
+
+CREDENTIALS_IN_URLS = [
+    (
+        "in-a-path-segment",
+        f"[click](https://example.com/reset/{_LONG_SECRET}/confirm)",
+        _LONG_SECRET,
+    ),
+    # A meeting password is the case that cost four real calendar events on
+    # 2026-07-31, so widening the URL branch must not stop catching it.
+    (
+        "in-a-query-value",
+        f"[join](https://example.zoom.us/j/98765432101?pwd={_LONG_SECRET})",
+        _LONG_SECRET,
+    ),
+    # And a short one, which no entropy measure can distinguish from a slug.
+    # The parameter name is the evidence here; before this the blunt score on
+    # the glued token was doing the work, and it no longer sees the token.
+    (
+        "in-a-short-query-value",
+        "[join](https://example.zoom.us/j/98765432101?pwd=aB3dE7gH)",
+        "aB3dE7gH",
+    ),
+    # Glued in front of the URL, as a markdown link label. Recognizing a URL
+    # inside a token means the rest of that token stops being scored, so the
+    # prefix must be scored on its own — otherwise widening the URL branch
+    # would have built a place to hide a credential in plain sight.
+    (
+        "as-the-link-label-before-a-url",
+        f"[{_LONG_SECRET}](https://example.com/page)",
+        _LONG_SECRET,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("label", "wrapped", "secret"), CREDENTIALS_IN_URLS, ids=[x for x, _, _ in CREDENTIALS_IN_URLS]
+)
+def test_a_credential_inside_a_wrapped_url_is_still_caught(label, wrapped, secret):
     """The other half: recognizing the URL must sharpen detection, not blunt it.
 
-    Before, a credential-like path segment inside `![alt](…)` was caught only
-    by accident, if the whole wrapper happened to score high enough. Now the
-    path check applies to it directly.
+    Before, a credential-like segment inside `![alt](…)` was caught only by
+    accident, if the whole wrapper happened to score high enough. Now the URL's
+    own parts are checked directly — path segments, and query values by both
+    name and shape.
     """
-    wrapped = "[click](https://example.com/reset/Xq7vZ2pL9wR4kT6nJ8mB3cF5dH1gS0aY/confirm)"
+    assert check(wrapped) is not None, f"a credential {label} must be detected"
+    cleaned = redact(wrapped).value
+    assert secret not in cleaned
+    # Idempotence is load-bearing, not hygiene: `_scrub` re-scans after
+    # redacting and fails the whole observation on anything still matching. A
+    # rule that judges a query value by its parameter name goes on matching
+    # after the value is gone unless it is told not to, which discarded a real
+    # page that held nothing but an `apikey=` template placeholder.
+    assert check(cleaned) is None, f"redacting a credential {label} must settle"
 
-    assert check(wrapped) is not None
-    assert "Xq7vZ2pL9wR4kT6nJ8mB3cF5dH1gS0aY" not in redact(wrapped).value
+
+SECRET_DUMPS = [
+    (
+        "bare-assignments",
+        "\n".join(f"api_key_{i} = xQ7#vZ2!pL9@wR4$kT6%nJ8^mB3&cF5*" for i in range(12)),
+    ),
+    # Credential-*named* query parameters are the half of the URL rule that
+    # must still count toward density, or widening the URL branch would have
+    # turned a page of live api keys into an ordinary page.
+    (
+        "credential-named-query-parameters",
+        "\n".join(
+            f"[link](https://api.example.com/v1/resource/{i}?apikey=Xq7vZ2pL9wR4kT6nJ8mB3cF5dH1gS0aY)"
+            for i in range(12)
+        ),
+    ),
+]
 
 
-def test_density_still_discards_an_output_that_is_genuinely_dense_with_secrets():
-    """The cutoff must survive the change above, or it protects nothing."""
-    dump = "\n".join(f"api_key_{index} = xQ7#vZ2!pL9@wR4$kT6%nJ8^mB3&cF5*" for index in range(12))
-
+@pytest.mark.parametrize(("label", "dump"), SECRET_DUMPS, ids=[x for x, _ in SECRET_DUMPS])
+def test_density_still_discards_an_output_that_is_genuinely_dense_with_secrets(label, dump):
+    """The cutoff must survive the changes above, or it protects nothing."""
     _scrubbed, failed, _count, patterns = _scrub({"body": dump}, max_redactions=10)
 
-    assert failed
+    assert failed, f"{label} must still be discarded as a secret dump"
     assert patterns

@@ -1,5 +1,40 @@
 # Progress
 
+## Ordinary web pages stop reading as credential dumps (2026-07-31)
+
+Asked why exa and firecrawl felt unreliable, the receipts said something else:
+of 25 fetch failures, 16 were `secret_detected` — the harness's own detector,
+not either provider. Probing the real AccuWeather page the deployment kept
+losing showed 29 tokens scoring as dense `high_entropy` against a cutoff of 10,
+and every one was a markdown link. `_TOKEN` hands the detector the label,
+brackets, and URL as one whitespace-delimited run; `_public_url` refused to
+treat that as a URL because of the query string, so it fell to
+`_entropy(token) > 4.5`, which measures character diversity rather than
+secrecy — a hundred characters of prose plus a URL clears it as a matter of
+course. The 2026-07-29 `_embedded_url` repair had fixed exactly this shape for
+queryless URLs and left the rest standing; fragments cost the same way, 22 of
+them on a single documentation page. `_public_url` now drops both restrictions
+and the URL's own parts are checked instead: query and fragment share
+`_keyed_components`, a credential-*named* parameter (`pwd`, `apikey`) counts
+toward density while a merely high-entropy value under an ordinary name is
+tallied as `high_entropy_url_path` and excluded, the same reasoning that
+already excluded hashed path segments. Detection is stricter where it matters —
+a short `pwd=` is now caught by name, where only the glued token's blunt score
+reached it before. Two guards came with it, both surfaced by tests rather than
+review: the non-URL prefix of a token is scored on its own so recognizing a URL
+never creates a hiding place, and a credential-named parameter stops matching
+its own `[REDACTED]`, without which redaction is not idempotent and the re-scan
+backstop failed every `apikey=` page. Separately, `_FETCH_FALLBACK_TOOLS`
+offered `mcp.firecrawl.scrape` (51.7% failure) ahead of `mcp.exa.get_contents`
+(28.1%); order is a preference there, so it is swapped. Test data added to
+existing functions, red first, leaving the secrets budget unchanged; 511
+offline tests pass with 6 live ceremonies deselected, Ruff clean, 94% branch
+coverage on the detector with no new uncovered line. Verified against all five
+real pages that had failed — every one now passes, while the credential corpus
+and a page of `apikey=` URLs still fail closed. Governance in
+`docs/project/DECISIONS.md`; record under `build_history/phase5/
+implementation/SCRAPED_PAGE_SECRET_DETECTION_REPAIR.md`.
+
 ## A page fetch prefers a live crawl instead of requiring one (2026-07-31)
 
 `task_64b8ac4a` ("find me more roles, but ones that are remote?") failed

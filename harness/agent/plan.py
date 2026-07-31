@@ -119,7 +119,14 @@ _EXECUTION_EFFICIENCY_GUIDANCE = (
     "call's output, and never infer parallel safety from a tool name, description, or MCP "
     "annotation."
 )
-_FETCH_FALLBACK_TOOLS = ("mcp.firecrawl.scrape", "mcp.exa.get_contents")
+# Order is a preference, not just a set: `augment_fetch_steps` appends in this
+# sequence, so the first entry is what a step offers the model first. Exa leads
+# on measured reliability — over every action to 2026-07-31, exa fetches failed
+# 28.1% (9/32) against firecrawl's 51.7% (15/29). Both figures are dominated by
+# causes since repaired, so revisit this order rather than treating it as
+# settled; what must not recur is the least reliable backend sitting first by
+# accident.
+_FETCH_FALLBACK_TOOLS = ("mcp.exa.get_contents", "mcp.firecrawl.scrape")
 # Every tool that returns result *references* rather than page content. Each one
 # leaves a step needing a way to fetch what it found, so each must trigger
 # fallback augmentation. The 2026-07-24 repair listed only `web_search`, so a

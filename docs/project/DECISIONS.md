@@ -1,5 +1,48 @@
 # Decisions
 
+## A URL is judged by its parts, whatever follows the path (2026-07-31)
+
+The secret detector's high-entropy backstop is a hard rule, so this records why
+it moved. It narrows what the blunt score sees and widens what the precise
+checks see; it does not relax the density cutoff, the re-scan backstop, or any
+named pattern.
+
+**`_public_url` no longer disqualifies a URL for having a query or fragment.**
+It required both to be absent, so `_TOKEN`'s whitespace run — a markdown link
+with its wrapper attached — fell through to `_entropy(token) > 4.5`. That
+measure reads character *diversity*, and a hundred characters of prose glued to
+a URL clears 4.5 as a matter of course, so every `?day=2` link and every
+`#section` anchor on a scraped page scored as a credential. Past ten of them the
+density cutoff discarded the whole observation. This was the single largest
+cause of fetch failure on the deployment: 16 of 25, across five distinct pages
+over two weeks, and the reason `mcp.firecrawl.scrape` read as 51.7% unreliable.
+The 2026-07-29 repair fixed the queryless half of exactly this and left the
+rest standing.
+
+**Query and fragment values are now checked directly, and named apart.** A
+value under a credential-*named* parameter (`pwd`, `apikey`, `token`, …) is
+evidence the output holds a secret and counts toward density. A merely
+high-entropy value under an ordinary name is a CDN signature or cache buster:
+redacted identically, but tallied as `high_entropy_url_path` and excluded from
+density, on the same reasoning that already excluded hashed path segments. An
+Anthropic news article carried 16 of those. Detection is *stricter* here than
+before on the case that matters — a short `pwd=` is now caught by name, where
+previously only the glued token's blunt score reached it, and that score is
+what this change removes.
+
+**Two guards came with it.** The non-URL prefix of a token is scored on its own,
+so recognizing a URL inside a token never creates a place to hide a credential
+in front of one. And a credential-named parameter stops matching once its value
+reads `[REDACTED]`, without which `redact` is not idempotent and the re-scan
+backstop fails every output holding an `apikey=` link however well cleaned.
+Userinfo (`user:password@`) still disqualifies a URL outright.
+
+Unchanged and deliberately so: the density cutoff of 10, the re-scan backstop,
+the hex-in-path blind spot, and `drop_redacted_results`, which still discards a
+whole results[] item on any hit. Verified against the five real pages that had
+failed; all five now pass, with the credential corpus and a dump of
+`apikey=`-bearing URLs still failing closed.
+
 ## A calendar listing is paginated, and carries no free text (2026-07-31)
 
 Two thresholds moved in `servers/gcal_bridge.py`, both narrowing risk rather
