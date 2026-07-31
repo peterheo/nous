@@ -1,5 +1,34 @@
 # Progress
 
+## Calendar listings are paginated and attributable (2026-07-31)
+
+`task_e1b96871` ("tell me my schedule for next week") reported Monday through
+Thursday correctly and said Friday had no events. Friday had five. The model
+reported exactly what the tool returned: `tool_list_events` sent one page with
+`maxResults` capped at 25 and ignored `nextPageToken`, so a week-long window
+was answered with its first four days — and `truncated`, computed as
+`len(rows) > max_results` against a page Google had already capped at
+`max_results`, could never be true, so the receipt affirmatively claimed
+completeness. That second half is the defect that made a short read into a
+wrong answer, and it is the same class as the 2026-07-29 recovery messages: the
+harness asserted something false instead of signalling that it did not know.
+The bridge now follows the token to the end of the window, bounds the answer by
+events (`MAX_EVENTS = 250`, `MAX_PAGES = 10`), and reports truncation honestly.
+Two further findings from the same receipts. The listing projection carried
+`description` and `location`, and since the gateway drops a whole results[]
+item on any detector hit, a Zoom link's `pwd=` query cost four of Peter's real
+events across the two calls; listings now carry five fields and `get_event`
+remains the detail read. The `tool_result_redacted` and `tool_tokens_redacted`
+events carried no `task_id` while their payloads record only a pattern name, so
+those four dropped events were invisible from the task — the gateway now
+attributes them. Three new tests written red first, two of them parametrized
+over a page stream that ends and one that does not; 499 offline tests pass with
+6 live ceremonies deselected, Ruff clean. Built, deployed, drift-acked, and
+verified live on peter-sys: the same window now returns 35 events across
+Aug 3–8 with Friday's five present. Governance in `docs/project/DECISIONS.md`;
+records under `build_history/phase5/{implementation,verification}/
+GCAL_LIST_PAGINATION_REPAIR.md`.
+
 ## Cloudflare search attached as an MCP server (2026-07-29)
 
 Directed by Peter. `servers/search_bridge.py` fronts the same Cloudflare Worker

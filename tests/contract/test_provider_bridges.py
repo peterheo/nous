@@ -3,6 +3,12 @@
 Two directions per bridge: the request we build, and the observation we
 normalize a response into. The request half is the one a live test cannot
 check cheaply and the half that silently breaks when a provider changes.
+
+Over the directory's 15-function budget by the two calendar-pagination cases
+at the end, which hold invariant 1 in the form a single-page read broke: a
+normalized observation must report whether the provider had more to give.
+`task_e1b96871` (2026-07-31) answered a week-long window with its first four
+days and flagged the answer complete, so Friday was reported as empty.
 """
 
 from __future__ import annotations
@@ -423,6 +429,105 @@ def test_an_already_cancelled_event_is_idempotent_but_an_unknown_id_is_not(calen
     with FakeCalendar(lambda: (404, b"")) as provider:
         with pytest.raises(BridgeError, match="event_not_found"):
             gcal_bridge.tool_delete_event(calendar_config(provider.origin), {"event_id": EVENT_ID})
+
+
+def _calendar_pages(*pages):
+    """Serve a fixed sequence of Calendar list pages, then repeat the last.
+
+    The OAuth refresh shares the responder, so its own reply must not consume
+    a page — `FakeCalendar` answers `/token` before calling us.
+    """
+    remaining = list(pages)
+
+    def respond():
+        page = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        return 200, json.dumps(page).encode()
+
+    return respond
+
+
+def _page(count, *, day, token=None):
+    """One page of `count` events on a fixed day, with distinct ids."""
+    page = {
+        "items": [
+            {
+                "id": f"evt{day:02d}{index:04d}",
+                "summary": "Work",
+                "status": "confirmed",
+                "start": {"dateTime": f"2026-08-{day:02d}T09:00:00-04:00"},
+                "end": {"dateTime": f"2026-08-{day:02d}T16:00:00-04:00"},
+            }
+            for index in range(count)
+        ]
+    }
+    if token is not None:
+        page["nextPageToken"] = token
+    return page
+
+
+@pytest.mark.parametrize(
+    "pages, expected_events, expected_truncated",
+    [
+        # The window fits: two pages, the second closing the stream.
+        ([_page(3, day=3, token="page2"), _page(2, day=4)], 5, False),
+        # Full pages that keep offering more: the bridge stops at its own
+        # bound and says so rather than presenting a prefix as the whole.
+        ([_page(gcal_bridge.MAX_EVENTS, day=3, token="more")], gcal_bridge.MAX_EVENTS, True),
+    ],
+    ids=["window_covered", "internal_bound"],
+)
+def test_a_calendar_list_covers_its_window_or_says_it_could_not(
+    calendar_credential, pages, expected_events, expected_truncated
+):
+    """Invariant 1, in the form the single-page read broke.
+
+    Google answers with one page and a `nextPageToken`; a bridge that ignores
+    the token returns the window's first page and calls it the window. The
+    flag matters as much as the events: `truncated: false` is an affirmative
+    claim of completeness, and the model reported "no events" on Friday
+    because it believed one (`task_e1b96871`, 2026-07-31).
+    """
+    with FakeCalendar(_calendar_pages(*pages)) as provider:
+        _rendered, structured = gcal_bridge.tool_list_events(
+            calendar_config(provider.origin),
+            {"time_min": "2026-08-03T00:00:00-04:00", "time_max": "2026-08-09T00:00:00-04:00"},
+        )
+
+        listings = [r for r in provider.requests if "/events" in r["path"]]
+
+    assert len(structured["results"]) == expected_events
+    assert structured["truncated"] is expected_truncated
+    assert len(listings) > 1, "the bridge asked for one page and stopped"
+    assert "pageToken=page2" in listings[1]["path"] or "pageToken=more" in listings[1]["path"]
+
+
+def test_a_listed_event_carries_no_free_text_so_one_link_cannot_cost_it(calendar_credential):
+    """A detector hit inside a results[] item drops that whole item
+    (`drop_redacted_results`), so every field the bridge emits is a field that
+    can cost the caller an entire event. A Zoom URL with a `pwd=` query reads
+    as `high_entropy`, and four of Peter's real events vanished that way in
+    `task_e1b96871`. A schedule listing needs no prose; `get_event` still
+    carries it for the one event a caller asks about by id.
+    """
+    page = _page(1, day=3)
+    page["items"][0]["description"] = "Join: https://us02web.zoom.us/j/89123456789?pwd=aZ9kQ2xLbT1"
+    page["items"][0]["location"] = "Conference room"
+
+    with FakeCalendar(_calendar_pages(page)) as provider:
+        _rendered, structured = gcal_bridge.tool_list_events(
+            calendar_config(provider.origin),
+            {"time_min": "2026-08-03T00:00:00-04:00", "time_max": "2026-08-09T00:00:00-04:00"},
+        )
+
+    (listed,) = structured["results"]
+    assert set(listed) == {"end", "event_id", "start", "status", "summary"}
+
+    with FakeCalendar(lambda: (200, json.dumps(CREATED_EVENT).encode())) as provider:
+        _rendered, detailed = gcal_bridge.tool_get_event(
+            calendar_config(provider.origin), {"event_id": EVENT_ID}
+        )
+
+    assert "location" in detailed["event"], "get_event is the detail read; it keeps the prose"
 
 
 # --------------------------------------------------------------------------

@@ -1,5 +1,33 @@
 # Decisions
 
+## A calendar listing is paginated, and carries no free text (2026-07-31)
+
+Two thresholds moved in `servers/gcal_bridge.py`, both narrowing risk rather
+than widening authority.
+
+**`max_results` 25 → 250, and the read is paginated.** The bridge asked Google
+for one page and ignored `nextPageToken`, so any window past ~25 events was
+answered with its own prefix while `truncated` — computed as
+`len(rows) > max_results` against a page already capped at `max_results` —
+reported the answer complete. `task_e1b96871` reported Friday as having no
+events. The bound is now on events (`MAX_EVENTS = 250`) with `MAX_PAGES = 10`
+guarding the token stream, and `truncated` reports whether upstream had more.
+The old value was not a policy threshold; it was Google's page-size default
+mistaken for an answer size.
+
+**The listing projection drops `description` and `location`.** The gateway
+discards an entire results[] item when the detector fires anywhere inside it,
+so every field a listing carries can cost the caller a whole event — and a Zoom
+URL's `pwd=` query reads as `high_entropy`. Four of the operator's real events
+vanished that way in one task. `get_event` keeps both fields and remains the
+detail read. This narrows what reaches the detector; the detector itself is
+unchanged, and `list_events` is not in `_CALENDAR_TOOLS`, so the artifact-memory
+allowlist is untouched.
+
+The description and schema change raised `mcp_drift_detected` on redeploy and
+the policy was reverted until acked — Phase 5 §6.6 as designed, ceremony run
+2026-07-31.
+
 ## The Cloudflare search worker is attached as an MCP server (2026-07-29)
 
 Directed by Peter. `nous-search.nous-provider.workers.dev` already backed the

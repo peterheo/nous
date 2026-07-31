@@ -191,12 +191,14 @@ class ToolGateway:
         session_id: str | None,
         event_type: str,
         payload: dict[str, Any],
+        task_id: str | None = None,
     ) -> None:
         with transaction(self.database) as connection:
             events.append(
                 connection,
                 trace_id=trace_id,
                 session_id=session_id,
+                task_id=task_id,
                 event_type=event_type,
                 payload=payload,
             )
@@ -382,6 +384,7 @@ class ToolGateway:
             self._event(
                 trace_id=trace_id,
                 session_id=session_id,
+                task_id=task_id,
                 event_type="tool_tokens_redacted",
                 payload={
                     "tool_id": tool_id,
@@ -467,6 +470,7 @@ class ToolGateway:
                 self._event(
                     trace_id=trace_id,
                     session_id=session_id,
+                    task_id=task_id,
                     event_type="tool_result_redacted",
                     payload={
                         "tool_id": spec.tool_id,
@@ -545,6 +549,7 @@ class ToolGateway:
             self._event(
                 trace_id=trace_id,
                 session_id=session_id,
+                task_id=task_id,
                 event_type="tool_result_redacted",
                 payload={
                     "tool_id": spec.tool_id,
@@ -631,6 +636,7 @@ class ToolGateway:
             self._event(
                 trace_id=trace_id,
                 session_id=session_id,
+                task_id=action.task_id,
                 event_type="tool_tokens_redacted",
                 payload={
                     "tool_id": action.tool_id,

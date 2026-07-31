@@ -32,9 +32,17 @@ from http_bridge import (
 from stdio_mcp import run_server
 
 SERVER_NAME = "nous-gcal-bridge"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 OUTPUT_LIMIT_BYTES = 200_000
 MAX_WINDOW = dt.timedelta(days=62)
+# One listing answer is bounded by events, not by pages. Google returns a page
+# and a token; asking for a single page made every window longer than ~25
+# events answer with its own prefix (`task_e1b96871`, 2026-07-31).
+MAX_EVENTS = 250
+PAGE_SIZE = 250
+# Independent of the token stream, so a provider dribbling one event per page
+# cannot hold the call open indefinitely.
+MAX_PAGES = 10
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
@@ -331,7 +339,15 @@ def _event_id(arguments: dict[str, Any]) -> str:
     return _required_string(arguments, "event_id", 1024, pattern=_EVENT_ID_RE)
 
 
-def _project_event(value: object) -> dict[str, str]:
+def _project_event(value: object, *, summary_only: bool = False) -> dict[str, str]:
+    """Normalize one upstream event.
+
+    `summary_only` is the listing projection. The gateway drops a whole
+    results[] item when the detector fires anywhere inside it, so each field a
+    listing carries is a field that can cost the caller an entire event — and
+    a Zoom link's `pwd=` query reads as high entropy. A schedule listing needs
+    no prose, and `get_event` remains the detail read for one known id.
+    """
     if not isinstance(value, dict):
         raise BridgeError("upstream_invalid_shape")
 
@@ -346,15 +362,57 @@ def _project_event(value: object) -> dict[str, str]:
         raw = item.get("dateTime", item.get("date", ""))
         return raw[:100] if isinstance(raw, str) else ""
 
-    return {
-        "description": clean("description", 20_000),
+    projected = {
         "end": boundary("end"),
         "event_id": clean("id", 1024),
-        "location": clean("location", 2_000),
         "start": boundary("start"),
         "status": clean("status", 100),
         "summary": clean("summary", 2_000),
     }
+    if summary_only:
+        return projected
+    return {
+        **projected,
+        "description": clean("description", 20_000),
+        "location": clean("location", 2_000),
+    }
+
+
+def _list_event_pages(
+    config: argparse.Namespace, query: list[tuple[str, str]], limit: int
+) -> tuple[list[Any], bool]:
+    """Follow `nextPageToken` until the window is covered or `limit` is hit.
+
+    Returns the rows and whether upstream had more to give. That flag is the
+    only honest completeness signal available: the caller cannot tell a window
+    with no events from a window whose events were never fetched, and
+    answering "no events" for the second is how Friday went missing.
+
+    One row past `limit` is requested deliberately — seeing it is what proves
+    truncation, rather than inferring it from a full page.
+    """
+    calendar = quote(config.calendar, safe="")
+    path = f"/calendar/v3/calendars/{calendar}/events"
+    rows: list[Any] = []
+    token = ""
+    for _ in range(MAX_PAGES):
+        page = list(query)
+        page.append(("maxResults", str(min(PAGE_SIZE, limit + 1 - len(rows)))))
+        if token:
+            page.append(("pageToken", token))
+        response = _api_request(config, "GET", path, query=page)
+        items = response.get("items", [])
+        if not isinstance(items, list):
+            raise BridgeError("upstream_invalid_shape")
+        rows.extend(items)
+        if len(rows) > limit:
+            return rows[:limit], True
+        token = response.get("nextPageToken", "")
+        if not isinstance(token, str):
+            raise BridgeError("upstream_invalid_shape")
+        if not token:
+            return rows, False
+    return rows[:limit], True
 
 
 def _render(value: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -390,11 +448,11 @@ def tool_list_events(
     if maximum <= minimum or maximum - minimum > MAX_WINDOW:
         raise BridgeError("invalid_argument:time_max")
     query_text = _optional_string(arguments, "query", 1_000)
-    max_results = arguments.get("max_results", 25)
+    max_results = arguments.get("max_results", MAX_EVENTS)
     if (
         isinstance(max_results, bool)
         or not isinstance(max_results, int)
-        or not 1 <= max_results <= 25
+        or not 1 <= max_results <= MAX_EVENTS
     ):
         raise BridgeError("invalid_argument:max_results")
     query = [
@@ -402,17 +460,12 @@ def tool_list_events(
         ("timeMax", time_max),
         ("singleEvents", "true"),
         ("orderBy", "startTime"),
-        ("maxResults", str(max_results)),
     ]
     if query_text is not None:
         query.append(("q", query_text))
-    calendar = quote(config.calendar, safe="")
-    response = _api_request(config, "GET", f"/calendar/v3/calendars/{calendar}/events", query=query)
-    rows = response.get("items", [])
-    if not isinstance(rows, list):
-        raise BridgeError("upstream_invalid_shape")
-    results = [_project_event(row) for row in rows[:max_results]]
-    value: dict[str, Any] = {"results": results, "truncated": len(rows) > max_results}
+    rows, more = _list_event_pages(config, query, max_results)
+    results = [_project_event(row, summary_only=True) for row in rows]
+    value: dict[str, Any] = {"results": results, "truncated": more}
     redacted = _redact(value)
     assert isinstance(redacted, dict)
     rendered = encoded(redacted)
@@ -589,7 +642,11 @@ _DESTRUCTIVE = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint":
 
 TOOLS: dict[str, tuple[str, dict[str, Any], Any, dict[str, Any]]] = {
     "list_events": (
-        "List up to 25 events in a bounded RFC 3339 time window on the pinned calendar.",
+        "List events in a bounded RFC 3339 time window on the pinned calendar. "
+        "Returns summary, start, end, status and event_id per event; call "
+        "get_event for one event's description and location. The whole window "
+        "is fetched, so `truncated` is true only when events were genuinely "
+        "left out — when it is true the listing is a prefix, not the window.",
         {
             "type": "object",
             "properties": {
@@ -599,8 +656,8 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Any, dict[str, Any]]] = {
                 "max_results": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 25,
-                    "default": 25,
+                    "maximum": MAX_EVENTS,
+                    "default": MAX_EVENTS,
                 },
             },
             "required": ["time_min", "time_max"],

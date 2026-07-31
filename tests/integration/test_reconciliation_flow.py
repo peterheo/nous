@@ -233,6 +233,12 @@ async def test_verifier_evidence_is_scrubbed_before_it_becomes_durable(runtime):
     ]
     assert redaction and redaction[-1].payload["patterns"] == ["aws_access_key"]
     assert SECRET not in json.dumps([event.payload for event in events.list_events(database)])
+    # An event recording that evidence was altered has to be findable from the
+    # task it altered: the payload names a pattern, never a value, so the task
+    # is the only handle a later reader has. Diagnosing `task_e1b96871`
+    # (2026-07-31) meant scanning the whole table because these rows carried no
+    # task_id, and four dropped calendar events were invisible from the task.
+    assert redaction[-1].task_id == action.task_id
 
 
 async def test_a_parked_action_verified_later_records_evidence_a_criterion_can_reach(runtime):
