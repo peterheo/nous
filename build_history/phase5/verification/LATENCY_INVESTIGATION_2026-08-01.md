@@ -73,7 +73,15 @@ Recorded cost: 24000 → 12000 is a real reduction in how much observation
 history a prompt can carry. It is forced by the server window, and the better
 resolution is raising `--ctx-size`, which is blocked below.
 
-## 3. Speculative decoding — NOT DONE, blocked, do not attempt
+## 3. Speculative decoding — RESOLVED LATER THE SAME DAY
+
+**Superseded by `MTP_SPECULATIVE_DECODING_2026-08-01.md`.** The host was
+rebooted (fixing the driver) and llama.cpp was rebuilt b9307 → b10216, which
+supports MTP for `LLM_ARCH_QWEN35`. MTP is **self-speculation** — no draft
+model is needed, so the vocabulary obstacle described below never applied to
+b10216. Enabled and measured at **1.41× on structured JSON**, at a cost of
++1795 MiB of recurrent state buffer. The rest of this section is retained as
+the record of the blocked state.
 
 **The GPU driver is in a mismatched state and any restart of `llama-gen` will
 bring the model back CPU-only.**

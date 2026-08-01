@@ -1,5 +1,31 @@
 # Progress
 
+## Speculative decoding lands, and the earlier "impossible" was a stale build (2026-08-01)
+
+The host reboot cleared the driver mismatch, and llama.cpp was rebuilt b9307 →
+b10216, which added MTP support for `LLM_ARCH_QWEN35` — our exact architecture.
+That overturned the prior conclusion rather than merely unblocking it: the
+b9307 scoping had said speculative decoding needed a small same-vocabulary
+draft model downloaded, and that `n_vocab = 248320` made one hard to source. In
+b10216 MTP is self-speculation — llama.cpp builds a second context against the
+same model — so no draft model exists to source and the vocabulary question
+never arises. A related trap: `--mtp` looks like the enabling flag but is
+download-only; the runtime switch is `--spec-type draft-mtp`. Verified before
+restarting that our MTP GGUF satisfies the loader (`nextn_predict_layers = 1`,
+`blk.64` present, the two absent nextn tensors optional with live fallbacks),
+and that the model swap stages independently of the feature because the MTP
+tensors are `TENSOR_SKIP` without the flag. Measured A/B on the identical
+binary: structured JSON decode 36.8 → 51.9 tok/s (1.41×), free prose 39.4 →
+47.4 (1.20×), draft acceptance 0.42 with mean accepted length 2.44 — the
+control's 36.8 sitting within noise of the pre-reboot 35.8 confirms the gain is
+MTP's and not the new build's. The cost was not where it was predicted: the MTP
+context is only 308 MiB, but speculation moves `n_rs_seq` 0 → 3 to allow draft
+rollback and the recurrent state buffer grows 598.50 → 2394.00 MiB, cutting
+free VRAM from ~4670 to ~2900 MiB on a GPU `unsloth studio` also uses. That is
+now a monitoring row in `RISKS.md`, and it forecloses raising `--ctx-size`
+further. Records: `build_history/phase5/verification/
+MTP_SPECULATIVE_DECODING_2026-08-01.md`, DECISIONS.md 2026-08-01.
+
 ## Latency: the clock leaves the cached prefix, and reads stop asking (2026-08-01)
 
 Attributing a 456s task's event stream showed tool execution nowhere near the

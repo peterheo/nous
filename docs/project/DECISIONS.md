@@ -1,5 +1,37 @@
 # Decisions
 
+## MTP speculative decoding enabled, buying 1.41× decode for 2.1 GiB of VRAM (2026-08-01)
+
+The generation server now runs `--spec-type draft-mtp` against
+`~/models/qwen36-27b-mtp/`. This is a deployment change in `/root/run-llm.sh`,
+outside this repository; no harness code changed and no spec text is touched —
+llama-server flags are not spec-governed. It is recorded here because the
+tradeoff is worth being able to revisit. Full measurements:
+`build_history/phase5/verification/MTP_SPECULATIVE_DECODING_2026-08-01.md`.
+
+Measured A/B on the identical binary, the only difference being the flag:
+structured JSON decode **36.8 → 51.9 tok/s (1.41×)**, free prose 39.4 → 47.4
+(1.20×). Server-reported draft acceptance 0.42, mean accepted length 2.44.
+Structured output gains more, which is the shape the agent loop actually emits.
+
+**The cost is VRAM, and more than the obvious part.** The MTP context is only
+308 MiB. But enabling speculation moves `n_rs_seq` 0 → 3 so rejected drafts can
+be rolled back, and on this hybrid architecture the recurrent state buffer goes
+**598.50 → 2394.00 MiB**. Free VRAM fell from ~4670 MiB to ~2900 MiB, and
+llama.cpp logged that it could not meet its own 1332 MiB safety target,
+proceeding only because `--ctx-size` was set by hand. `unsloth studio` shares
+this GPU.
+
+What that forecloses: raising `--ctx-size` above 32768 is now off the table
+without giving something back, and `[context].total_budget` should stay at
+24000. If VRAM pressure appears, the revert is dropping `--spec-type` — the
+model path can stay, since the MTP tensors are `TENSOR_SKIP` without the flag.
+
+One honest caveat: output is no longer bit-identical to the pre-change server.
+Batched draft verification changes floating-point reduction order, so near-ties
+at temperature 0 can flip. This is inherent to speculative decoding rather than
+a fault, but it means reproducing an old trace exactly is no longer possible.
+
 ## Read-only MCP tools no longer require per-call confirmation (2026-08-01)
 
 Phase 5 §6.2 makes `confirmation_policy = "always"` the deny-biased default for
