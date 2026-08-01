@@ -22,10 +22,27 @@ llama.cpp logged that it could not meet its own 1332 MiB safety target,
 proceeding only because `--ctx-size` was set by hand. `unsloth studio` shares
 this GPU.
 
-What that forecloses: raising `--ctx-size` above 32768 is now off the table
-without giving something back, and `[context].total_budget` should stay at
-24000. If VRAM pressure appears, the revert is dropping `--spec-type` — the
-model path can stay, since the MTP tensors are `TENSOR_SKIP` without the flag.
+**Amended the same day: the cost was paid down with slots, not context.** The
+recurrent buffer scales with slot count, not context length, so `--parallel 2`
+halves it to 1197.00 MiB and returns free VRAM to ~4073 MiB — twice what
+halving `--ctx-size` would have saved, at no measurable throughput cost (51.6
+vs 51.9 tok/s), and without touching `--ctx-size 32768` or
+`[context].total_budget = 24000`. Lowering `--ctx-size` was considered and
+rejected: it frees only ~578 MiB and would force `total_budget` back to 12000,
+which is the HTTP 400 that killed `job_b5c3ae6b`. Nous is single-user with a
+sequential agent loop, so two slots leave a full slot of margin.
+
+`--kv-unified` is now mandatory in that command and is load-bearing: it
+defaults on only when the slot count is auto, so naming `--parallel` silently
+flips it off and splits the window into `n_ctx/n_parallel`, dropping
+`n_ctx_slot` to 16384 with no startup error. Confirm `n_slots = 2,
+n_ctx_slot = 32768, kv_unified = 'true'` on every llama-gen config change.
+
+What this still forecloses: raising `--ctx-size` above 32768 or
+`[context].total_budget` above 24000 without giving something back. If VRAM
+pressure returns, the fallbacks in order are `--parallel 1`, then dropping
+`--spec-type` — the model path can stay, since the MTP tensors are
+`TENSOR_SKIP` without the flag.
 
 One honest caveat: output is no longer bit-identical to the pre-change server.
 Batched draft verification changes floating-point reduction order, so near-ties

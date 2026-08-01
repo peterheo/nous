@@ -78,6 +78,52 @@ occupancy afterwards was 21649 / 24576 MiB.
 `unsloth studio` shares this GPU. Raising `--ctx-size` further is now off the
 table without reducing something else.
 
+## Follow-up the same day: the VRAM cost was paid down with slots, not context
+
+The operator asked to kill `unsloth studio` and lower `--ctx-size` to recover
+headroom. Neither was the right lever.
+
+`unsloth studio` was already gone — it was a hand-started process, not a
+systemd unit, so it did not survive the reboot. Nothing was holding port 8889.
+
+Lowering `--ctx-size` would have been close to useless. Of the 21759 MiB in
+use, only the KV cache (1088 MiB) and the draft KV (68 MiB) scale with context:
+halving to 16384 frees ~578 MiB, and forces `[context].total_budget` back to
+12000 — the exact HTTP 400 that killed `job_b5c3ae6b`. A real production
+failure mode for a fifth of a gigabyte.
+
+The recurrent buffer scales with **slot count**, not context. `--parallel 2`:
+
+| | 4 slots | 2 slots |
+| --- | ---: | ---: |
+| recurrent state | 2394.00 MiB | **1197.00 MiB** |
+| KV cache | 1088.00 | 1088.00 (unchanged) |
+| free VRAM | ~2817 MiB | **~4073 MiB** |
+| llama.cpp fit check | `cannot meet free memory target of 1332 MiB` | `will leave 2790 >= 1332 MiB, no changes needed` |
+| structured JSON decode | 51.9 tok/s | 51.6 tok/s |
+
+Twice the saving of halving the context, at no measurable throughput cost, with
+`--ctx-size 32768`, `total_budget = 24000`, and MTP all retained. Nous is
+single-user with a sequential agent loop, so two slots leave a full slot spare.
+
+### A silent trap that nearly shipped
+
+The first `--parallel 2` restart quietly disabled unified KV. `--kv-unified`
+defaults on **only when the slot count is auto**; naming `--parallel` makes it
+explicit and flips the default off. The window then splits into
+`n_ctx / n_parallel`, and `n_ctx_seq` dropped to 16384 while `--ctx-size 32768`
+still appeared in the command line and nothing errored at startup.
+
+That would have reintroduced the `job_b5c3ae6b` failure exactly: a long prompt
+returning HTTP 400, appearing days later and looking unrelated to this change.
+Caught by reading the `kv_unified = false` line rather than trusting the flag,
+and fixed by passing `--kv-unified` explicitly.
+
+Verified afterwards: `n_slots = 2, n_ctx_slot = 32768, kv_unified = 'true'`,
+and a **23,122-token prompt** answered correctly in 7.9s — above both the 16384
+ceiling and the 24000 budget's working range. That check is now the standing
+regression test for any llama-gen config change.
+
 ## Operational notes
 
 - Startup is fail-closed: if the MTP context cannot be built, the server exits

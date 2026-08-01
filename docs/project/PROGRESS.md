@@ -21,10 +21,20 @@ control's 36.8 sitting within noise of the pre-reboot 35.8 confirms the gain is
 MTP's and not the new build's. The cost was not where it was predicted: the MTP
 context is only 308 MiB, but speculation moves `n_rs_seq` 0 → 3 to allow draft
 rollback and the recurrent state buffer grows 598.50 → 2394.00 MiB, cutting
-free VRAM from ~4670 to ~2900 MiB on a GPU `unsloth studio` also uses. That is
-now a monitoring row in `RISKS.md`, and it forecloses raising `--ctx-size`
-further. Records: `build_history/phase5/verification/
-MTP_SPECULATIVE_DECODING_2026-08-01.md`, DECISIONS.md 2026-08-01.
+free VRAM from ~4670 to ~2900 MiB. The follow-up request — kill `unsloth
+studio` and lower `--ctx-size` — turned out to need neither: unsloth was
+already gone (a hand-started process that did not survive the reboot), and
+`--ctx-size` is nearly the wrong knob, freeing only ~578 MiB when halved while
+forcing `total_budget` back to the 12000 that produced the `job_b5c3ae6b` HTTP
+400. The recurrent buffer scales with slot count instead, so `--parallel 2`
+halved it to 1197 MiB and restored ~4073 MiB free at no throughput cost, with
+context and budget untouched. That change nearly shipped a silent regression:
+`--kv-unified` defaults on only when slot count is auto, so naming `--parallel`
+flipped it off and split `n_ctx_slot` to 16384 with no startup error — the
+`job_b5c3ae6b` failure re-created, caught by reading the `kv_unified = false`
+line rather than trusting the flag. A 23,122-token prompt is now the standing
+check. Records: `build_history/phase5/verification/
+MTP_SPECULATIVE_DECODING_2026-08-01.md`, DECISIONS.md 2026-08-01, RISKS.md.
 
 ## Latency: the clock leaves the cached prefix, and reads stop asking (2026-08-01)
 
