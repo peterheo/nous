@@ -305,3 +305,82 @@ def test_an_appended_observation_is_fenced_as_untrusted_before_the_request():
 
     with pytest.raises(ValueError, match="must contain a current request"):
         append_tool_observation([], tool_id="web_fetch", observation="x")
+
+
+# --------------------------------------------------------------------------
+# The agent prompt obeys the same stable-prefix rule (invariant 4)
+# --------------------------------------------------------------------------
+
+
+def _agent_task():
+    from harness.store.tasks import Task
+
+    return Task(
+        task_id="task_1",
+        goal="find remote roles",
+        status="running",
+        session_id="sess_1",
+        plan_id="plan_1",
+        pending_action_id=None,
+        checkpoint_id=None,
+        budgets={"max_steps": 20, "max_tool_calls": 30, "max_plan_revisions": 3},
+        spent={"steps": 3, "tool_calls": 2, "revisions": 0},
+        result=None,
+        deadline_at="2026-07-31T23:00:00Z",
+        created_at="2026-07-31T22:00:00Z",
+        updated_at="2026-07-31T22:00:00Z",
+        version=1,
+        origin="api",
+    )
+
+
+def _agent_step():
+    from harness.store.tasks import PlanStep
+
+    return PlanStep(
+        step_id="step_1",
+        plan_id="plan_1",
+        seq=1,
+        description="search",
+        tools=["web_search"],
+        status="active",
+        completion_criteria=[],
+    )
+
+
+def test_the_agent_system_message_is_byte_identical_across_calls():
+    """Invariant 4 applies to the agent loop, not only to chat.
+
+    `grounding_block()` rendered `iso8601` to the microsecond *inside* the
+    system message, about 236 tokens in, so two calls a second apart produced
+    different prefixes and llama.cpp re-prefilled the entire context — the
+    capability catalog, every tool schema, core memory — on every decision.
+    Measured against the deployed server on 2026-07-31: 0.58s with the cache
+    warm against 5.7s without, on a 6.4k-token context, at one or more calls
+    per step. The clock still has to reach the model; it must ride a later
+    message like every other per-turn value.
+    """
+    from harness.agent.context import assemble_agent_context
+
+    def render():
+        return assemble_agent_context(
+            settings=ContextSettings(),
+            task=_agent_task(),
+            steps=[_agent_step()],
+            tool_schemas=TOOL_SCHEMAS,
+            capability_catalog=[{"name": "web_search"}],
+            core_memory="The operator is Peter.",
+            retrieved_memories=None,
+            observations=[],
+            instruction="Decide the next action.",
+        )
+
+    first = render()
+    second = render()
+
+    assert first[0]["role"] == "system"
+    assert first[0]["content"] == second[0]["content"], (
+        "per-turn content must never ride in the system message"
+    )
+    # The clock must still be present, and still authoritative.
+    assert "[CURRENT TIME" in "\n\n".join(message["content"] for message in first)

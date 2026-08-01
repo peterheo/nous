@@ -9,7 +9,7 @@ from harness.config import ContextSettings, estimate_tokens
 from harness.context.assemble import ContextItem
 from harness.llm.client import Message
 from harness.store.tasks import PlanStep, Task, canonical_json
-from harness.temporal import grounding_block
+from harness.temporal import current_instant_block, grounding_block
 
 
 def assemble_agent_context(
@@ -150,5 +150,9 @@ def assemble_agent_context(
         *([prior_action_message] if prior_action_message else []),
         *admitted_retrieval,
         *admitted_observations,
+        # Last before the instruction: the instant changes on every call, so it
+        # must sit after everything worth caching (invariant 4). Being adjacent
+        # to the instruction also puts it where relative-date words are read.
+        {"role": "user", "content": current_instant_block()},
         {"role": "user", "content": instruction},
     ]

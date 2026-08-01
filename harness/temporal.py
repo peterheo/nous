@@ -60,20 +60,26 @@ def clock_snapshot(
 
 
 def grounding_block(*, now: datetime | None = None) -> str:
-    """Render trusted clock data plus rules that prevent model-invented dates.
+    """Render the operator's calendar day plus the rules that fix its meaning.
 
     Deliberately operator-local only. The snapshot's `utc_iso8601` is withheld
     here because for the hours between the operator's evening and UTC midnight
     it names a different calendar day, and the block's whole purpose is to fix
     what "today" and "tomorrow" mean. task_9271cd17 read that field at 21:31
-    local, added a day, and landed two days out (2026-07-29). `iso8601` carries
-    the offset, so the instant stays unambiguous and convertible; a caller that
+    local, added a day, and landed two days out (2026-07-29). A caller that
     genuinely wants UTC asks `get_current_time` for it.
+
+    The sub-second instant lives in `current_instant_block` instead, because
+    this text rides the cached system prefix. Rendering a microsecond here made
+    that prefix differ on every call, so llama.cpp re-prefilled the whole
+    context each time — 0.58s against 5.7s on a 6.4k-token context, measured on
+    the deployment 2026-07-31. What must stay together is the *meaning* of
+    today, and `date`, `weekday`, `timezone`, and `utc_offset` carry all of it.
     """
     snapshot = {
         key: value
         for key, value in clock_snapshot(now=now, zone="local").items()
-        if key != "utc_iso8601"
+        if key not in {"utc_iso8601", "iso8601"}
     }
     encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return (
@@ -82,12 +88,35 @@ def grounding_block(*, now: datetime | None = None) -> str:
         "Use this clock as the sole meaning of now, today, tomorrow, relative weekdays, and the "
         "current year. Never infer the current date or year from training data. Preserve explicit "
         "user dates exactly. Derive calendar timestamps from this block or a deterministic time-tool "
-        "receipt; never guess a year. Relative-date arithmetic starts from `iso8601` above, never "
-        "from a UTC instant: a UTC timestamp can already name tomorrow's date and would shift the "
-        "answer by a day. Resolve every relative date word to an explicit date before it reaches a "
-        'tool argument or a search query, because a provider resolves "tomorrow" against its own '
-        "clock rather than this one. For a follow-up about a prior calendar action, reuse its stable "
+        "receipt; never guess a year. Relative-date arithmetic starts from the operator-local "
+        "`date` above and the `iso8601` instant in the CURRENT INSTANT block, never from a UTC "
+        "instant: a UTC timestamp can already name tomorrow's date and would shift the answer by a "
+        "day. Resolve every relative date word to an explicit date before it reaches a tool "
+        'argument or a search query, because a provider resolves "tomorrow" against its own clock '
+        "rather than this one. For a follow-up about a prior calendar action, reuse its stable "
         "event ID and exact timestamps from prior action context when available."
+    )
+
+
+def current_instant_block(*, now: datetime | None = None) -> str:
+    """Render the precise operator-local instant, carrying its UTC offset.
+
+    Separate from `grounding_block` only so that per-turn content stays out of
+    the cached system prefix (tests/unit invariant 4). It is the same clock and
+    the same authority; a local instant without its offset would be worse than
+    the UTC field this replaced, because the model could not convert it and
+    tools requiring an aware timestamp would reject it.
+    """
+    snapshot = clock_snapshot(now=now, zone="local")
+    encoded = json.dumps(
+        {"iso8601": snapshot["iso8601"]}, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    )
+    return (
+        "[CURRENT INSTANT trust=runtime_clock authoritative=true]\n"
+        f"{encoded}\n"
+        "The same authoritative clock as CURRENT TIME, to sub-second precision and carrying its "
+        "UTC offset. Use it for durations and exact timestamps; the calendar day it belongs to is "
+        "the `date` in CURRENT TIME."
     )
 
 

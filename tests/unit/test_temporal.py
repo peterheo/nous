@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from harness.temporal import clock_snapshot, grounding_block
+from harness.temporal import clock_snapshot, current_instant_block, grounding_block
 
 # 21:31 in New York on Tuesday 2026-07-28 is already Wednesday 2026-07-29 in
 # UTC. The four hours before local midnight are the equivalence class where a
@@ -29,6 +29,16 @@ def new_york(monkeypatch):
     monkeypatch.setenv("TZ", "America/New_York")
 
 
+def clock_context(now):
+    """Everything the clock puts in front of the model, in prompt order.
+
+    `grounding_block` rides the cached system prefix and `current_instant_block`
+    rides a per-turn message, so neither alone is what the model reads. The
+    invariants below are about the pair and are asserted against the pair.
+    """
+    return f"{grounding_block(now=now)}\n\n{current_instant_block(now=now)}"
+
+
 def test_the_clock_block_never_shows_a_date_other_than_the_operator_s_today():
     """Every date the block renders must be the operator's current date.
 
@@ -41,7 +51,7 @@ def test_the_clock_block_never_shows_a_date_other_than_the_operator_s_today():
     The block may render the offset, which is what makes the local instant
     unambiguous. It must not render a second instant on a different day.
     """
-    block = grounding_block(now=_EVENING_BEFORE_UTC_ROLLOVER)
+    block = clock_context(_EVENING_BEFORE_UTC_ROLLOVER)
 
     assert set(_DATE.findall(block)) == {"2026-07-28"}, (
         "the authoritative clock must speak in exactly one calendar day — the operator's"
@@ -62,14 +72,19 @@ def test_the_clock_block_carries_the_offset_that_makes_its_instant_unambiguous()
 
     A local instant without its offset is worse than the trap it replaced: the
     model cannot convert it, and tools that require an aware timestamp reject
-    it.
+    it. Splitting the block in two for prompt-cache reasons must not lose the
+    offset or separate it from the day it belongs to.
     """
-    block = grounding_block(now=_EVENING_BEFORE_UTC_ROLLOVER)
-    payload = json.loads(block.splitlines()[1])
+    day = json.loads(grounding_block(now=_EVENING_BEFORE_UTC_ROLLOVER).splitlines()[1])
+    instant = json.loads(current_instant_block(now=_EVENING_BEFORE_UTC_ROLLOVER).splitlines()[1])
 
-    assert payload["iso8601"] == "2026-07-28T21:31:50-04:00"
-    assert payload["utc_offset"] == "-0400"
-    assert payload["timezone"] == "America/New_York"
+    assert instant["iso8601"] == "2026-07-28T21:31:50-04:00"
+    assert day["utc_offset"] == "-0400"
+    assert day["timezone"] == "America/New_York"
+    assert day["date"] == "2026-07-28"
+    assert instant["iso8601"].startswith(day["date"]), (
+        "the instant and the calendar day it is read against must never disagree"
+    )
 
 
 def test_an_explicit_utc_clock_observation_still_reports_utc():

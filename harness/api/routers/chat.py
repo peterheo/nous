@@ -21,7 +21,7 @@ from harness.memory.sensitivity import contains_sensitive_topic
 from harness.router.rules import RouteDecision, decide
 from harness.store import core, events, sessions, summaries
 from harness.store.db import Database, transaction
-from harness.temporal import grounding_block
+from harness.temporal import current_instant_block, grounding_block
 from harness.tools.gateway import ToolGateway
 
 # BUILD_SPEC §6.2, verbatim. Block 1 of every assembled context, followed by
@@ -264,6 +264,7 @@ def _assemble_messages(
         ),
         recent_turns=[{"role": turn.role, "content": turn.content} for turn in turns],
         retrieved_memories=retrieved,
+        current_instant=current_instant_block(),
         current_request=message,
     )
 

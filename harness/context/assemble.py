@@ -86,6 +86,7 @@ def assemble(
     recent_turns: list[Message] | None = None,
     retrieved_memories: list[ContextItem] | None = None,
     tool_observations: list[ContextItem] | None = None,
+    current_instant: str | None = None,
 ) -> list[Message]:
     """Return ordered messages, dropping the lowest-priority optional blocks first.
 
@@ -162,6 +163,10 @@ def assemble(
     messages.extend(admitted["turns"])
     if context_parts:
         messages.append({"role": "user", "content": "\n\n".join(context_parts)})
+    if current_instant:
+        # Never truncated and never in the system message: it changes on every
+        # call, so it rides here where it costs no cached prefix (invariant 4).
+        messages.append({"role": "user", "content": current_instant})
     messages.append(request_message)
     return messages
 
