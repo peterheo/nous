@@ -1,5 +1,34 @@
 # Decisions
 
+## Read-only MCP tools no longer require per-call confirmation (2026-08-01)
+
+Phase 5 §6.2 makes `confirmation_policy = "always"` the deny-biased default for
+every discovered MCP tool, "relaxable only per-tool by the operator". This is
+that operator act, for reads only.
+
+Relaxed to `not_required`: `cloudflare.search`, `exa.search`,
+`exa.get_contents`, `firecrawl.search`, `firecrawl.scrape`, `gcal.list_events`,
+`gcal.get_event`, and the four `nous-status` reads. Each returns data and
+changes nothing; each still carries full disclosure (`provider`, `hosts`,
+`data_categories`), still records `external_call_recorded`, and still runs
+under the `[egress].enabled` opt-in — which is exactly how the builtin
+`web_search` has always reached the same Cloudflare worker, at
+`opt_in_source: "config:egress.enabled"`. Nothing about what leaves the machine
+changed; only whether a human is asked first.
+
+Unchanged and deliberately so: `gcal.create_event`, `gcal.update_event`, and
+`gcal.delete_event` keep the default `always`, as does the builtin
+`create_reminder`. The Phase 9–12 §0.2 stop line — external mutations keep
+`confirmation_policy: "always"` until each phase's machinery is built and
+operator-ratified — is binding, and this does not touch it. No standing grant
+was created; `standing_grants` is still empty and M36 is still gated.
+
+The motivation was latency: confirmations were 24% of one measured task's wall
+clock, at 8–25s each, all of it human response time. That is a reason to ask
+the question, not an argument that the answer is safe — the argument is that a
+read with full disclosure under an existing egress opt-in is what §6.2
+contemplates relaxing.
+
 ## A URL is judged by its parts, whatever follows the path (2026-07-31)
 
 The secret detector's high-entropy backstop is a hard rule, so this records why

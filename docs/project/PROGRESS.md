@@ -1,5 +1,38 @@
 # Progress
 
+## Latency: the clock leaves the cached prefix, and reads stop asking (2026-08-01)
+
+Attributing a 456s task's event stream showed tool execution nowhere near the
+top: 36% went to the decision LLM call, 16% to the gap before it, 9% to waiting
+for a human confirmation. Against the live endpoints, generation decodes at
+35.8 tok/s and prefills at 1241 tok/s, embeddings answer in 60ms, and — the
+finding that mattered — a warm prompt cache returns in 0.58s where a cold one
+takes 5.7s on the same 6.4k context. Nous was never warm: `grounding_block()`
+rendered `iso8601` to the microsecond inside the system message, so every call
+had a different prefix and re-prefilled everything after token ~236. Unit
+invariant 4 already forbids per-turn content in the system message; the agent
+path had no test for it and the chat path violated it despite having one. The
+clock is now split — `grounding_block` keeps the calendar day and all the rules
+that fix what "today" means, `current_instant_block` carries the sub-second
+instant as the last user message before the instruction on both paths — and the
+2026-07-29 incident test was consolidated onto the pair rather than dropped,
+gaining an assertion that the instant and its calendar day never disagree.
+Measured honestly, the system message is ~3,918 tokens against a 10,654-token
+real prompt, so ~37% is now cacheable, worth ~3.2s per call rather than the
+full 5.1s gap. Separately `[context].total_budget` was capped 24000 → 12000:
+llama-server runs `--ctx-size 16384` and the completion shares it, and this was
+live rather than theoretical — `job_b5c3ae6b` died on an HTTP 400 from
+`/v1/chat/completions` 66 seconds before the container carrying the fix
+started. Eleven read-only MCP tools moved to `confirmation_policy:
+not_required`, every mutation keeping `always` per the Phase 9–12 stop line.
+Speculative decoding was **not** done and must not be attempted yet: the NVIDIA
+kernel module (580.159.03) and userspace libraries (580.173.02) disagree, so no
+new CUDA process can see the GPU and any restart of `llama-gen` would bring the
+model back CPU-only — a standing hazard worth fixing ahead of any of this. 512
+offline tests pass, Ruff clean, deployed and health checked. Governance in
+`docs/project/DECISIONS.md`; record under `build_history/phase5/verification/
+LATENCY_INVESTIGATION_2026-08-01.md`.
+
 ## Ordinary web pages stop reading as credential dumps (2026-07-31)
 
 Asked why exa and firecrawl felt unreliable, the receipts said something else:
