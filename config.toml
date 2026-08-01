@@ -28,14 +28,15 @@ document_prefix = ""
 
 [context]
 # Must stay inside the generation server's window, which is what actually
-# rejects an oversized prompt: llama-server runs --ctx-size 16384, and the
-# completion shares it, so the ceiling is 16384 - max_output_tokens_chat
-# (2048) = 14336. `estimate_tokens` is len//4 and undercounts JSON-heavy
-# blocks like tool schemas, hence the margin. At the old 24000 a full context
-# was simply an HTTP 400 from the server — reproduced 2026-07-31 while
-# measuring; the largest real prompt observed in the journal was 10,654
-# tokens, which is why it had not bitten yet.
-total_budget = 12000
+# rejects an oversized prompt: the completion shares that window, so the
+# ceiling is --ctx-size minus max_output_tokens_chat (2048). At --ctx-size
+# 16384 the old 24000 could build a prompt the server answered with HTTP 400 —
+# `job_b5c3ae6b` died that way on 2026-08-01 — so this was cut to 12000.
+# --ctx-size is now 32768 (see /root/run-llm.sh), ceiling 30720, and 24000 is
+# restored. Note this is a ceiling, not a target: the largest real prompt
+# observed in the journal was 10,654 tokens, and prefill runs ~1241 tok/s, so
+# a prompt that actually reached 24000 would spend ~19s in prefill alone.
+total_budget = 24000
 core_memory = 1500
 session_summary = 1200
 recent_turns = 8000
