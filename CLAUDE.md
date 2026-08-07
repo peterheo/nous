@@ -134,7 +134,7 @@ Startup reconciliation for non-terminal tasks lives in `agent/recover.py`.
 | 8 lifecycle | built, `[lifecycle].enabled = false` | spec §9 |
 | 9 grants | live; gate waived 2026-08-05 | spec §9 |
 | 10 | unbuilt — amendments inoperative | do not build |
-| 11 initiative | built, dormant; gate waived 2026-08-06 | spec §9 |
+| 11 initiative | live 2026-08-07, one class ratified | spec §9 |
 | 12 | unbuilt — amendments inoperative | do not build |
 | Mobile MB1–MB3 | built 2026-08-07, no device build verified | `BUILD_SPEC_MOBILE.md` §5.1 |
 
@@ -218,13 +218,10 @@ Pick once per session — switching mid-session invalidates the prompt cache.
 
 - Run: `uvicorn harness.api.app:app --port 8321`; chat REPL
   `python -m harness.cli.chat` (operator surface only).
-- Logs: stderr only, level from `NOUS_LOG_LEVEL` (default WARNING). The `events`
-  table is the durable audit record.
-- Image deps: the Dockerfile installs `requirements.lock` (hash-pinned) then
-  `pip install --no-deps -e .`. Regenerate with
-  `uv export --no-dev --no-emit-project -o requirements.lock` whenever
-  `uv.lock` changes, and commit both together.
-- Model servers are external processes on peter-sys (generation :11235,
-  embedding :8888) — llama-server flags are deployment, not spec-governed. The
-  harness must start and pass all offline tests without them. Live deployment,
-  operator CLIs, and health checks: the `operate-nous` skill.
+- Logs are stderr only; the `events` table is the durable audit record.
+- The model servers are external processes, and their llama-server flags are
+  deployment, not spec-governed. **The harness must start and pass every
+  offline test without them.**
+
+Deployment, ports, container, logs, health, backups, the operator CLIs, and
+dependency-lock regeneration: the `operate-nous` skill.

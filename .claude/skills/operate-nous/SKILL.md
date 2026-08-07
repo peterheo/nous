@@ -132,17 +132,22 @@ leave the agent no legal next move, not model failure. Work in this order:
 ## Feature switches
 
 `config.toml` switch state is governed, not a preference. Live now:
-`[ingest]`, `[artifact_memory]` (calendar projection), `[schedules]`.
-Dormant and **not** to be enabled without their recorded preconditions:
-`[lifecycle]` (entry was by operator waiver — re-measure first), `[grants]`
-(zero grant rows; M36 is gated), and Stage D answer distillation
-(`answer_distillation_enabled` false, shadow true — enabling is two steps,
-switch on with shadow left true, review `answer_claim_shadow` events, only then
-set shadow false).
+`[ingest]`, `[artifact_memory]` (calendar projection), `[schedules]`,
+`[grants]` (enabled 2026-08-05; the ledger reports zero eligible pairs across
+76, so `POST /grants` currently refuses every request that can be made — turning
+it off restores Phase 6 behavior exactly), and `[initiative]` (enabled
+2026-08-07 with exactly one ratified class, `parked_action_reminder`).
 
-Widening an MCP tool allowlist is likewise an operator-recorded act. See
-`CLAUDE.md` → *Current status* and `docs/project/DECISIONS.md` before changing
-any of them, and record the change in DECISIONS.md.
+Dormant and **not** to be enabled without their recorded preconditions:
+`[lifecycle]` (entry was by operator waiver — re-measure first) and Stage D
+answer distillation (`answer_distillation_enabled` false, shadow true —
+enabling is two steps: switch on with shadow left true, review
+`answer_claim_shadow` events, only then set shadow false).
+
+Ratifying another initiative message class and widening an MCP tool allowlist
+are each separate operator-recorded acts. The `phase-posture` skill carries the
+current posture; read it and `docs/project/DECISIONS.md` before changing any
+switch, and record the change in DECISIONS.md.
 
 ## Backups
 

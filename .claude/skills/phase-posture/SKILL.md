@@ -15,7 +15,7 @@ unamended.
 | 8 lifecycle | built, `[lifecycle].enabled = false` | `BUILD_SPEC_PHASE8.md` §9 |
 | 9 grants | complete and live; gate waived 2026-08-05 | `BUILD_SPEC_PHASE9.md` §9 |
 | 10 | unbuilt — do not build | `BUILD_SPEC_PHASE10.md` §9 |
-| 11 initiative | built, dormant; gate waived 2026-08-06 | `BUILD_SPEC_PHASE11.md` §9 |
+| 11 initiative | live 2026-08-07, one class ratified; gate waived 2026-08-06 | `BUILD_SPEC_PHASE11.md` §9 |
 | 12 | unbuilt — do not build | `BUILD_SPEC_PHASE12.md` §9 |
 | Mobile MB1–MB3 | built 2026-08-07; MB4–MB5 not started | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 
@@ -47,8 +47,24 @@ provisional placeholders until the M34 re-ratification.
 
 ## Phase 11 — initiative
 
-Entry gate waived 2026-08-06; implementation authorized before Phase 10; dormant
-landing. `[initiative].enabled = false` and zero ratified message classes.
+Entry gate waived 2026-08-06; landed dormant, then **enabled 2026-08-07** by
+operator direction (`[initiative].enabled = true`) so a scheduled mailbox
+watcher can reach the operator unasked. That waiver left two acts open and both
+are now taken, but only narrowly: **exactly one class is ratified** —
+`parked_action_reminder`, priority `timely`, daily budget 3 against a global 6.
+The other four classes in `harness/initiative/classes.py` stay unratified, so
+nothing else can compose. Ratifying another is a separate operator act.
+
+The class is `parked_action_reminder` rather than `schedule_digest` because
+`mcp.gmail.list_messages` carries `confirmation_policy: "always"` and no grant
+covers it, so every fire parks at `waiting_for_user` with a pending action. When
+that shape becomes grant-eligible the fires will complete instead of parking and
+the template should be rebound to `schedule_digest` — templates are created, not
+edited, so that is a new template and a new schedule.
+
+Still pull-only in practice: `reserve_delivery` sets `delivered_at` and the
+message appears in `initiative inbox`. No push transport, no new provider, no
+new egress host.
 
 Initiative is single-recipient (the operator), uses no new provider or egress
 host, and never touches third-party communication. Quiet hours are inviolable
@@ -67,9 +83,12 @@ Phases 10 and 12 §0.2 amendments are inoperative text until each phase's
 machinery is built and operator-ratified: tasks originate only from explicit
 requests or ratified schedules.
 
-Phase 11's amendment is implemented but its class set is empty: push notices
-still carry template name and status only unless an operator individually
-ratifies a content-bearing class.
+Phase 11's amendment is operative for exactly one class. Message content stays
+bounded by `CompositionSource` — class title, goal, task status, tool id, action
+status, source refs, and for narrative classes one model field summarizing only
+those durable facts. No observation, tool result, or external content reaches a
+message: the watcher can report that mail is waiting on a confirmation and never
+what the mail said.
 
 Phase 9's two amendments are operative: an external mutation covered by a live
 grant executes without interactive confirmation and may do so unattended from a
