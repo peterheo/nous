@@ -69,11 +69,30 @@ def build_services(
     bearer token — refusing to start is the only safe answer, and it must
     happen before anything is initialized.
     """
-    if settings.server.host != "127.0.0.1" and not settings.server.bearer_token:
+    server = settings.server
+    always = server.require_bearer == "always"
+    if server.host != "127.0.0.1" and not server.bearer_token:
         raise ValueError(
-            f"server.host is {settings.server.host!r} but no bearer token is set; "
-            f"export {settings.server.bearer_token_env} before binding beyond localhost"
+            f"server.host is {server.host!r} but no bearer token is set; "
+            f"export {server.bearer_token_env} before binding beyond localhost"
         )
+    if always and not server.bearer_token:
+        raise ValueError(
+            "server.require_bearer is 'always' but no bearer token is set; "
+            f"export {server.bearer_token_env}"
+        )
+    if server.companion_token_env:
+        if not always:
+            raise ValueError(
+                f"server.companion_token_env is {server.companion_token_env!r} but "
+                f"server.require_bearer is {server.require_bearer!r}; a companion "
+                "credential requires require_bearer = 'always'"
+            )
+        if not server.companion_token:
+            raise ValueError(
+                f"server.companion_token_env names {server.companion_token_env} but "
+                "that variable is empty; export it or clear companion_token_env"
+            )
 
     initialize_vector(database, settings.embeddings.dimension)
 

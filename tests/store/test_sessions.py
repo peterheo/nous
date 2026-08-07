@@ -13,7 +13,7 @@ import sqlite3
 import pytest
 
 from harness.ids import new_id
-from harness.store import events, sessions
+from harness.store import events, sessions, summaries
 from tests.support.crash import Crash, crash_now
 
 
@@ -180,3 +180,48 @@ def test_an_unknown_partition_is_refused_and_the_default_is_conservative(databas
     assert sessions.get(database, session.session_id).partition == "personal"
     assert sessions.partition_of(database, None) == "personal"
     assert sessions.partition_of(database, "sess_missing") == "personal"
+
+
+def test_recent_lists_activity_first_with_a_derived_title(database, trace_id):
+    """Session discovery for multi-device resume (BUILD_SPEC_MOBILE §5.2).
+
+    One call has to answer all of it: newest-first by activity, a title from
+    the summary when one exists and the opening user turn when it does not,
+    and never a session from another partition — §6.4 makes crossing one an
+    operator act, and this listing is reachable with a companion credential.
+    """
+    empty = sessions.create(database)
+    from_turn = sessions.create(database)
+    commit(database, from_turn, "where should I eat in Barcelona", "here are three")
+    summarized = sessions.create(database)
+    commit(database, summarized, "plan the week", "planned")
+    summaries.insert(
+        database,
+        session_id=summarized.session_id,
+        turns=sessions.list_turns(database, summarized.session_id),
+        content="Weekly planning",
+        trace_id=trace_id,
+    )
+    work = sessions.create(database, partition="work")
+    commit(database, work, "quarterly numbers", "attached")
+
+    listed = sessions.recent(database)
+
+    # Activity order, and the work session is absent rather than last.
+    assert [entry.session_id for entry in listed] == [
+        summarized.session_id,
+        from_turn.session_id,
+        empty.session_id,
+    ]
+    titles = {entry.session_id: entry.title for entry in listed}
+    assert titles[summarized.session_id] == "Weekly planning"
+    assert titles[from_turn.session_id] == "where should I eat in Barcelona"
+    assert titles[empty.session_id] == ""
+    assert [entry.session_id for entry in sessions.recent(database, partition="work")] == [
+        work.session_id
+    ]
+
+    # A long opening turn is truncated, and the limit is honoured.
+    long_open = sessions.create(database)
+    commit(database, long_open, "x" * 200, "noted")
+    assert sessions.recent(database, limit=1)[0].title == "x" * 80

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -18,6 +19,13 @@ class ServerSettings(_Config):
     port: int = Field(default=8321, ge=1, le=65535)
     bearer_token_env: str = "HARNESS_TOKEN"
     bearer_token: str = Field(default="", exclude=True, repr=False)
+    # "auto" keys enforcement to the bind address (the M2 rule, and the
+    # shipped default). "always" enforces on every route regardless, which is
+    # what a tailscale-served deploy needs: the proxy reaches the localhost
+    # bind, so the bind address stops describing who can reach it.
+    require_bearer: Literal["auto", "always"] = "auto"
+    companion_token_env: str = ""
+    companion_token: str = Field(default="", exclude=True, repr=False)
 
 
 class LLMSettings(_Config):
@@ -254,6 +262,8 @@ def load(path: str | Path = "config.toml") -> Settings:
     server = dict(raw.get("server", {}))
     token_env = str(server.get("bearer_token_env", "HARNESS_TOKEN"))
     server["bearer_token"] = os.environ.get(token_env, "")
+    companion_env = str(server.get("companion_token_env", ""))
+    server["companion_token"] = os.environ.get(companion_env, "") if companion_env else ""
     raw["server"] = server
     return Settings.model_validate(raw)
 

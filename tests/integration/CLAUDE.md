@@ -41,6 +41,16 @@ pass with the gateway stubbed out, it belongs in `unit/`.
    receipt at all, and receipts written before 2026-07-28 still project into
    memory.
 
+10. **Bearer enforcement follows configuration, not the bind address, and
+    `"auto"` changes nothing.** `require_bearer = "always"` requires a token
+    on every route from every caller, including loopback — the bind address
+    stopped describing reachability once a proxy could reach it. The shipped
+    default leaves a localhost deploy byte-identical to what it was.
+11. **Session discovery is read-only and losing a write race is clean.**
+    `GET /sessions` returns the listing shape within one partition and caps
+    its page; two clients writing one session produce one committed
+    transcript and one 409, never a partial turn.
+
 ## What to test
 
 **Request flow** — one happy path proving a task, its event, and its queued

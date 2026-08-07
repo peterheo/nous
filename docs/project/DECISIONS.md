@@ -1,5 +1,98 @@
 # Decisions
 
+## MB3 authorized; pairing is a pasted payload, not a QR (2026-08-07)
+
+Peter directed that mobile implementation continue past MB1–MB2. That is the
+separate operator act the ratification entry below reserved for creating the
+app repository, and MB3's own gate — MB1–MB2 green — is met, so `nous-mobile`
+now exists at `/root/nous-mobile` with its own `DECISIONS.md`, lockfile, and
+tests colocated with source.
+
+**§6.3's QR flow is not built; the payload is printed and entered once.** The
+deviation is recorded because it is visible, not because it is large — the
+payload is the same `{origin, companion_token}` object either way, verified
+against `GET /health` before storage, and a scanner would only be a second
+way to fill the same field. What it costs is the point:
+
+- Rendering a QR needs an encoder. The harness allowlist has no package for
+  one, and hand-writing it is Reed–Solomon coding and mask selection —
+  several hundred lines owned permanently for a one-time convenience.
+- Scanning one needs a camera package, and the mobile spec's own §2 app
+  allowlist is exhaustive: `expo-router`, `expo-secure-store`,
+  `expo-local-authentication`, `expo-av`. No camera, no barcode scanner.
+
+So QR as specified is two dependency amendments to save one paste, on a
+screen that would also hold a camera permission forever. Adding it later is
+additive and needs no rework.
+
+`nous-provision` (`harness/cli/provision.py`, console script
+`nous-provision`) is the harness half: `mint` prints a fresh token to export,
+`show` prints the payload. It writes nothing — no file, no event, no config —
+because the token is meant to exist in the server's environment and the
+device enclave and nowhere else. `show` refuses on the three configurations
+that cannot safely pair, matching the startup validation rather than
+duplicating its judgment.
+
+One further app-side limit worth recording here because its fix would be a
+harness change: a **resumed session shows no earlier turns**. §1 lists
+exactly two harness deltas, and `GET /sessions` returns titles, not
+transcripts. Resuming still works — what the operator says next joins that
+session with its full server-side history — but the app says plainly that the
+earlier turns are on the server. A transcript endpoint would be a third
+delta and needs a spec amendment, not an app-side workaround.
+
+## Mobile spec ratified; MB1–MB2 authorized, MB3–MB5 not started (2026-08-07)
+
+Peter directed that implementation of the mobile interface begin. Executed as
+the M17 pattern: `docs/specs/drafts/BUILD_SPEC_MOBILE.md` moves to
+`docs/specs/BUILD_SPEC_MOBILE.md` and becomes normative for mobile-interface
+scope, `CLAUDE.md` carries the authority-order and hard-rule amendments, and
+this entry is the ratification the spec's §0 entry gate names — so MB1 may
+begin. It amends zero stop lines (§0.2), which is why the promotion needs no
+waiver of anything: nothing that was forbidden yesterday is permitted today.
+
+Authorized now: **MB1** (auth hardening and scope classing) and **MB2**
+(`GET /sessions`), both harness-side, both additive, both offline-testable.
+Not authorized by this entry: the `nous-mobile` repository (MB3–MB5). MB3's
+own gate — MB1–MB2 green — is unmet until the work below lands, and creating
+the app repo is a separate operator act.
+
+Four deviations from the spec text, all recorded here rather than silently
+taken:
+
+1. **Test placement.** §3 sketches `tests/mb1/` and `tests/mb2/`. The suite
+   doctrine of 2026-07-21 postdates the 2026-07-19 draft and organizes tests
+   by invariant area with per-directory charters and budgets, not by
+   milestone. The MB1 scope matrix therefore lands in `tests/security/`
+   (whose charter is exactly authorization and escalation), the startup
+   validation and `/sessions` route contract in `tests/integration/`, and
+   session-listing semantics in `tests/store/`. §3 states this with no
+   requirement keyword; the milestone acceptance criteria in §8, which are
+   binding, name no directory.
+2. **§5.3 corrected before ratification.** The draft said the confirm call
+   carries `tool_id` + `arguments_hash`. As built it carries `action_id`
+   alone and the server re-derives both hashes inside the confirm
+   transaction. The spec now describes the as-built contract and forbids the
+   app from sending binding fields or running a client-side binding check —
+   a second binding path beside the deciding one.
+3. **A third startup check.** §4 names two invalid combinations. A third is
+   enforced: a non-empty `companion_token_env` whose environment variable is
+   unset or empty also fails startup. Without it the expected credential is
+   `"Bearer "`, which a request can present literally — an empty token that
+   authenticates. This is the same fail-closed shape as the existing
+   operator-token check, not a new mechanism.
+4. **`GET /sessions` is partition-scoped.** The draft predates Phase 8, whose
+   §6.4 keeps partitions apart and makes cross-partition reads an operator
+   act. The route lists the configured default partition only
+   (`[memory].partition_default`), matching `sessions.most_recent`. No
+   partition parameter is offered; adding one would be a surface widening the
+   mobile spec does not authorize.
+
+The two open operator questions the design note left (§8 Q3 companion-token
+storage, Q5 biometric on task creation) are unblocked for now: Q3 is answered
+by spec §4's config-plus-restart shape, which MB1 implements, and Q5 is
+app-side and does not arise until MB4.
+
 ## MTP speculative decoding enabled, buying 1.41× decode for 2.1 GiB of VRAM (2026-08-01)
 
 The generation server now runs `--spec-type draft-mtp` against

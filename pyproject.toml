@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 nous = "harness.cli.task:main"
+nous-provision = "harness.cli.provision:main"
 
 [project.optional-dependencies]
 dev = [

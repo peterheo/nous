@@ -22,7 +22,7 @@ from harness.config import (
     ServerSettings,
     Settings,
 )
-from harness.store import events, grants, tasks
+from harness.store import events, grants, sessions, tasks
 
 HARNESS = Path(__file__).resolve().parents[2] / "harness"
 
@@ -97,6 +97,115 @@ def test_lan_exposure_without_a_valid_bearer_token_is_denied(database, fake_llm)
         "/task", json={"goal": "Inspect"}, headers={"authorization": "Bearer right-token"}
     )
     assert accepted.status_code == 200
+
+
+def test_always_mode_enforces_the_token_on_a_localhost_bind(database, fake_llm):
+    """`require_bearer = "always"` is what closes the tailscale-serve bypass:
+    the M2 rule keyed enforcement to the bind address, and `tailscale serve`
+    proxies tailnet traffic *to* the localhost bind (BUILD_SPEC_MOBILE §6.1)."""
+    client = client_for(
+        database,
+        fake_llm,
+        server=ServerSettings(
+            host="127.0.0.1", require_bearer="always", bearer_token="right-token"
+        ),
+    )
+
+    for headers in (
+        {},
+        {"authorization": "Bearer wrong-token"},
+        {"authorization": "Bearer right-toke"},  # a prefix must not pass
+        {"authorization": "right-token"},
+    ):
+        assert client.get("/health", headers=headers).status_code == 401
+        assert client.post("/task", json={"goal": "Inspect"}, headers=headers).status_code == 401
+
+    assert tasks.list_all(database) == []
+    assert events.list_events(database) == []
+
+    accepted = client.post(
+        "/task", json={"goal": "Inspect"}, headers={"authorization": "Bearer right-token"}
+    )
+    assert accepted.status_code == 200
+
+
+def test_auto_mode_leaves_a_localhost_deploy_exactly_as_it_was(database, fake_llm):
+    """The golden: the shipped default changes nothing for today's deploys.
+
+    No companion token can exist under `"auto"` — startup validation refuses
+    the combination — so classing has nothing to decide and every route
+    answers an unauthenticated loopback caller as it did before MB1.
+    """
+    client = client_for(database, fake_llm, server=ServerSettings(host="127.0.0.1"))
+
+    assert client.get("/health").status_code == 200
+    assert client.post("/task", json={"goal": "Inspect"}).status_code == 200
+    assert client.get("/tasks").status_code == 200
+    assert client.get("/memory").status_code == 200
+    # A management surface answers from its own feature gate, not from auth.
+    assert client.get("/mcp/servers").status_code == 409
+
+
+def test_sessions_lists_what_can_be_resumed_and_caps_the_limit(database, fake_llm):
+    """`GET /sessions` (BUILD_SPEC_MOBILE §5.2): the wire shape and the cap.
+
+    Ordering and title derivation are pinned in `tests/store/`; what this
+    layer owns is that the route is wired to that listing and that a client
+    cannot ask for an unbounded page.
+    """
+    client = client_for(database, fake_llm)
+    first = sessions.create(database)
+    second = sessions.create(database)
+
+    listed = client.get("/sessions").json()
+
+    assert [entry["session_id"] for entry in listed] == [second.session_id, first.session_id]
+    assert set(listed[0]) == {"session_id", "created_at", "updated_at", "title"}
+    assert len(client.get("/sessions", params={"limit": 1}).json()) == 1
+    assert client.get("/sessions", params={"limit": 101}).status_code == 422
+    assert client.get("/sessions", params={"limit": 0}).status_code == 422
+
+
+def test_a_second_client_writing_one_session_loses_cleanly(database, fake_llm):
+    """Multi-device resume makes concurrent writes to one session reachable.
+
+    No new behavior: the §5.1 optimistic lock already refuses a commit built
+    on a transcript version the generation did not observe. This pins that
+    the refusal stays a clean 409 with nothing half-written, because MB2 is
+    what makes two clients ordinary rather than hypothetical.
+    """
+
+    class WritesDuringGeneration(type(fake_llm)):
+        """A second device committing a turn while the first one generates."""
+
+        def __init__(self, database, session_id):
+            super().__init__(dimension=8)
+            self._database = database
+            self._session_id = session_id
+            self.add_chat("", "an answer")
+
+        async def chat(self, messages):
+            current = sessions.get(self._database, self._session_id)
+            sessions.commit_turn(
+                self._database,
+                session_id=self._session_id,
+                expected_version=current.version,
+                user_content="from the other device",
+                assistant_content="answered there",
+                trace_id="trace_other",
+            )
+            return await super().chat(messages)
+
+    session = sessions.create(database)
+    racing = WritesDuringGeneration(database, session.session_id)
+    client = client_for(database, racing)
+
+    response = client.post("/chat", json={"message": "hello", "session_id": session.session_id})
+
+    assert response.status_code == 409
+    # The loser wrote nothing: the transcript holds the other device's pair only.
+    turns = sessions.list_turns(database, session.session_id)
+    assert [turn.content for turn in turns] == ["from the other device", "answered there"]
 
 
 def test_a_task_can_be_read_listed_and_cancelled(database, fake_llm):

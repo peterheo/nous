@@ -42,6 +42,17 @@ class Session:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionListing:
+    """One row of session discovery. ``updated_at`` is the session's
+    ``last_active_at`` under the field name MOBILE §5.2 gives the client."""
+
+    session_id: str
+    created_at: str
+    updated_at: str
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
 class Turn:
     turn_id: str
     session_id: str
@@ -82,6 +93,9 @@ def _turn_from_row(row: sqlite3.Row) -> Turn:
 
 
 PARTITIONS = ("personal", "work")
+
+# §5.2: a derived title is a list label, not a transcript.
+TITLE_MAX_CHARS = 80
 
 
 def create(
@@ -151,6 +165,41 @@ def get(database: Database, session_id: str) -> Session:
     if row is None:
         raise SessionNotFound(session_id)
     return _session_from_row(row)
+
+
+def recent(
+    database: Database, *, limit: int = 20, partition: str = "personal"
+) -> list[SessionListing]:
+    """Sessions to choose between, newest activity first (MOBILE §5.2).
+
+    Scoped to one partition, because a title is conversation content and
+    Phase 8 §6.4 makes crossing a partition an operator act. The title is
+    derived, never stored — the latest summary if the session has one,
+    otherwise its opening user turn, otherwise nothing at all for a session
+    that was opened and never spoken in.
+    """
+    if partition not in PARTITIONS:
+        raise ValueError(f"unknown partition: {partition}")
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT s.session_id, s.created_at, s.last_active_at, "
+            "  (SELECT content FROM summaries WHERE session_id = s.session_id "
+            "    ORDER BY covers_seq_end DESC, created_at DESC LIMIT 1) AS summary, "
+            "  (SELECT content FROM turns WHERE session_id = s.session_id "
+            "    AND role = 'user' ORDER BY seq LIMIT 1) AS opening "
+            "FROM sessions s WHERE s.partition = ? "
+            "ORDER BY s.last_active_at DESC, s.session_id DESC LIMIT ?",
+            (partition, limit),
+        ).fetchall()
+    return [
+        SessionListing(
+            session_id=row["session_id"],
+            created_at=row["created_at"],
+            updated_at=row["last_active_at"],
+            title=row["summary"] or (row["opening"] or "")[:TITLE_MAX_CHARS],
+        )
+        for row in rows
+    ]
 
 
 def list_turns(database: Database, session_id: str) -> list[Turn]:

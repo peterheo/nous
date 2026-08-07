@@ -22,6 +22,7 @@ from harness.api.routers import mcp as mcp_router
 from harness.api.routers import memory as memory_router
 from harness.api.routers import operator as operator_router
 from harness.api.routers import schedules as schedules_router
+from harness.api.routers import sessions as sessions_router
 from harness.api.routers import tasks as tasks_router
 
 # Re-exported: these are the chat and health contracts callers already import
@@ -72,6 +73,7 @@ _ROUTER_MODULES = (
     memory_router,
     operator_router,
     chat_router,
+    sessions_router,
 )
 
 
@@ -150,6 +152,12 @@ def create_app(
         title="harness",
         dependencies=[Depends(bearer_dependency(settings))],
         lifespan=_build_lifespan(services),
+        # FastAPI mounts /openapi.json, /docs, and /redoc as plain Starlette
+        # routes, outside the dependency chain above — they answered every
+        # caller unauthenticated. A schema listing every management route is
+        # exactly what companion classing withholds, and nothing here consumes
+        # it, so the surface is removed rather than guarded.
+        openapi_url=None,
     )
     app.state.services = services
     app.state.activity = services.activity

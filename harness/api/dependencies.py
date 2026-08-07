@@ -19,15 +19,69 @@ from harness.memory import secrets
 from harness.store import events
 from harness.store.db import Database, transaction
 
+# The companion scope, `BUILD_SPEC_MOBILE.md` §5.1. This table is the whole of
+# what a credential on a device can reach; classing is deny-by-default, so a
+# route added later is operator-only until someone puts it here, and putting it
+# here needs a spec amendment. Keyed by (method, route path template) — the
+# template, not the request path, so a task id cannot smuggle a match.
+COMPANION_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/health"),
+        ("POST", "/chat"),
+        ("GET", "/sessions"),
+        ("POST", "/task"),
+        ("POST", "/task-session"),
+        ("GET", "/task/{task_id}"),
+        ("GET", "/tasks"),
+        ("POST", "/task/{task_id}/confirm"),
+        ("POST", "/task/{task_id}/reply"),
+        ("POST", "/task/{task_id}/cancel"),
+    }
+)
+
+
+def _presents(header: str, token: str) -> bool:
+    """Constant-time credential check, and the only one in the codebase.
+
+    An empty ``token`` never matches: the expected value would be ``"Bearer "``,
+    which a request can present literally. Startup validation already refuses
+    every configuration that could get here with one, so this is the second
+    lock on the same door rather than a live branch.
+    """
+    if not token:
+        return False
+    expected = f"Bearer {token}"
+    return hmac.compare_digest(header.encode(), expected.encode())
+
+
+def _route_key(request: Request) -> tuple[str, str] | None:
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    return None if path is None else (request.method, path)
+
 
 def bearer_dependency(settings: Settings) -> Callable[[Request], object]:
+    """Authenticate, then class the route against the presented credential.
+
+    The app mounts this once, so operator-only is the structural default and a
+    companion-classed route is an entry in the table above rather than an
+    omission anywhere. An out-of-scope refusal is Starlette's own 404, byte for
+    byte: a credential that cannot reach the management surface should not be
+    able to learn it exists either.
+    """
+
     async def require_bearer(request: Request) -> None:
-        if settings.server.host == "127.0.0.1":
+        enforced = settings.server.require_bearer == "always" or settings.server.host != "127.0.0.1"
+        if not enforced:
             return
-        provided = request.headers.get("authorization", "")
-        expected = f"Bearer {settings.server.bearer_token}"
-        if not hmac.compare_digest(provided.encode(), expected.encode()):
-            raise HTTPException(status_code=401, detail="invalid bearer token")
+        header = request.headers.get("authorization", "")
+        if _presents(header, settings.server.bearer_token):
+            return
+        if _presents(header, settings.server.companion_token):
+            if _route_key(request) in COMPANION_ROUTES:
+                return
+            raise HTTPException(status_code=404, detail="Not Found")
+        raise HTTPException(status_code=401, detail="invalid bearer token")
 
     return require_bearer
 

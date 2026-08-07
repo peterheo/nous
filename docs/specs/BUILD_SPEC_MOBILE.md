@@ -197,10 +197,22 @@ SQL in `harness/store/`.
 ### 5.3 Confirmation (existing, restated as the app's contract)
 
 The app renders a parked action exclusively from `GET /task/{id}`
-durable fields: tool id, server/host (or `local-process`), data
-categories, and the disclosure text — never from model output. The
-confirm call carries `tool_id` + `arguments_hash` exactly as the CLI
-does; the server re-verifies the binding and re-gates on any change.
+durable fields — the pending action plus its `external_calls` row
+(`tool_id`, `provider`, `host` or `local-process`, `data_categories`,
+`opt_in_source`) — never from model output. There is no stored
+disclosure prose: the app composes the disclosure from those fields,
+as the CLI does.
+
+The confirm call carries `action_id` alone, exactly as the CLI does
+(`POST /task/{id}/confirm`, body `{"action_id": …}`). The binding is
+never client-supplied: the server re-derives `arguments_hash` from
+the stored arguments and re-composes the disclosure hash from the
+`external_calls` row inside the confirm transaction, and refuses the
+confirm if either no longer matches what was parked. The app MUST
+NOT send binding fields of its own or gate the confirm on a
+client-side binding check — that would be a second binding path
+beside the server's, and the server's is the only one that decides.
+
 The app MUST NOT cache-and-replay confirmations: a confirm is
 composed from a fresh task fetch and sent immediately or not at all
 (no offline queue — §9).

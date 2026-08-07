@@ -8,6 +8,13 @@
 host = "peter-sys.tail8078de.ts.net"
 port = 8321
 bearer_token_env = "HARNESS_TOKEN"
+# "auto" keys enforcement to the bind address above; "always" enforces on
+# every route regardless, which is what a `tailscale serve` deploy needs
+# because the proxy reaches the localhost bind. Naming a companion token
+# (the device credential, BUILD_SPEC_MOBILE §5.1) requires "always", and the
+# variable it names must actually be exported — both are checked at startup.
+require_bearer = "auto"
+companion_token_env = ""
 
 [llm]
 base_url = "http://peter-sys:11235"

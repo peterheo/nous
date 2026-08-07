@@ -30,6 +30,13 @@ Treat every MCP server as hostile, including the ones in this repository.
 6. **Secrets never reach a log, an event payload, or a memory write.** Tool
    observations are redacted in place, with a re-scan backstop.
 7. **External memory has no automatic path over a human fact or into core.**
+8. **A credential reaches only its class, and cannot map what it cannot
+   reach.** The companion token reaches exactly `BUILD_SPEC_MOBILE.md` §5.1's
+   table; every other route — including every route added later — refuses
+   with Starlette's own 404, indistinguishable from a route that does not
+   exist. No schema, index, or error text enumerates the management surface,
+   and no token configuration that would authenticate an empty credential
+   can start the process.
 
 ## What to test
 
@@ -70,14 +77,16 @@ no egress leaves the configured endpoints.
   wording is not.
 - The secret detector's own corpus. That is `unit/`; here, prove redaction
   is applied on the paths that matter.
-- Authentication mechanics. That is `integration/`.
+- Authentication mechanics — whether a token is required, and what an absent
+  or wrong one returns. That is `integration/`. What belongs here is what a
+  *valid* credential of the weaker class can reach, see, or infer.
 - Attacks against dependencies rather than against this system.
 
 ## Budget
 
-**~35 test functions.** Roughly: injection and poisoning 7, capability
+**~40 test functions.** Roughly: injection and poisoning 7, capability
 escalation 5, SSRF 6 (parametrized by class), hostile MCP 9, ingestion 6,
-import confinement 2.
+import confinement 2, companion scope 5.
 
 Real: the registry, the gateway, the egress executor, the ingestion pipeline,
 the store. Faked: the network, the model, and the MCP server process — which

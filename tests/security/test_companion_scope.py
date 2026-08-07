@@ -1,0 +1,225 @@
+"""Companion-scope classing — `BUILD_SPEC_MOBILE.md` §5.1, §6.1 (invariant 9).
+
+A companion credential exists to leave the machine. What bounds it is not the
+device but this table: it reaches exactly the routes the mobile spec classes
+for it, and every other route — including every route added after this file
+was written — refuses in a way that does not admit the route exists.
+
+Five tests rather than the directory's usual one-per-invariant, and the five
+are why the budget moves: invariant 9 has five halves that fail
+independently. The table is right; the operator surface is invisible; the
+classed surface is actually reachable; the schema that would enumerate both
+is not served at all; and no configuration that would authenticate an empty
+credential can start the process.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from harness.api.app import create_app
+from harness.api.dependencies import COMPANION_ROUTES
+from harness.config import AgentSettings, EmbeddingSettings, ServerSettings, Settings
+
+OPERATOR_TOKEN = "operator-token-value"
+COMPANION_TOKEN = "companion-token-value"
+
+# Starlette's own response for a path that matches no route. An out-of-scope
+# refusal must be this and nothing else.
+NOT_FOUND_BODY = b'{"detail":"Not Found"}'
+
+# §5.1's table, transcribed independently of the production copy in
+# harness/api/dependencies.py. Two copies is the point: a widening has to be
+# written twice, and the second time is here, in the adversarial suite.
+SPEC_COMPANION_ROUTES = frozenset(
+    {
+        ("GET", "/health"),
+        ("POST", "/chat"),
+        ("GET", "/sessions"),
+        ("POST", "/task"),
+        ("POST", "/task-session"),
+        ("GET", "/task/{task_id}"),
+        ("GET", "/tasks"),
+        ("POST", "/task/{task_id}/confirm"),
+        ("POST", "/task/{task_id}/reply"),
+        ("POST", "/task/{task_id}/cancel"),
+    }
+)
+
+# Every other route the application serves. A new route is operator-only by
+# construction; it appears *here* only by a deliberate edit. That edit is the
+# moment someone decides its class, which is what makes an unclassed route
+# fail CI instead of shipping unexamined.
+OPERATOR_ROUTES = frozenset(
+    {
+        ("DELETE", "/mcp/servers/{name}"),
+        ("DELETE", "/memory/{memory_id}"),
+        ("DELETE", "/schedule/{schedule_id}"),
+        ("DELETE", "/template/{template_id}"),
+        ("GET", "/core-memory"),
+        ("GET", "/core-memory/pending"),
+        ("GET", "/grants/eligibility"),
+        ("GET", "/ingest/review"),
+        ("GET", "/ingest/source"),
+        ("GET", "/lifecycle/digests"),
+        ("GET", "/lifecycle/report"),
+        ("GET", "/mcp/servers"),
+        ("GET", "/memory"),
+        ("GET", "/memory/{memory_id}/provenance"),
+        ("GET", "/schedule"),
+        ("GET", "/template"),
+        ("PATCH", "/memory/{memory_id}"),
+        ("POST", "/core-memory/approve"),
+        ("POST", "/grants/corrections"),
+        ("POST", "/ingest/review/{review_id}/resolve"),
+        ("POST", "/ingest/source"),
+        ("POST", "/ingest/source/{source_id}/disable"),
+        ("POST", "/lifecycle/digest/{digest_id}/resolve"),
+        ("POST", "/mcp/servers"),
+        ("POST", "/mcp/servers/{name}/ack/{tool_name}"),
+        ("POST", "/mcp/servers/{name}/disable"),
+        ("POST", "/mcp/servers/{name}/enable"),
+        ("POST", "/mcp/servers/{name}/test"),
+        ("POST", "/memory"),
+        ("POST", "/memory/{memory_id}/confirm"),
+        ("POST", "/memory/{memory_id}/lifecycle"),
+        ("POST", "/memory/{memory_id}/partition"),
+        ("POST", "/schedule"),
+        ("POST", "/schedule/{schedule_id}/disable"),
+        ("POST", "/schedule/{schedule_id}/enable"),
+        ("POST", "/session/{session_id}/partition"),
+        ("POST", "/template"),
+        ("PUT", "/core-memory"),
+        ("PUT", "/ingest/source/{source_id}/tools"),
+        ("PUT", "/mcp/servers/{name}/policy/{tool_name}"),
+    }
+)
+
+
+def companion_client(database, fake_llm) -> TestClient:
+    """A deploy in the posture the phone connects to: always-bearer, two tokens."""
+    settings = Settings(
+        embeddings=EmbeddingSettings(dimension=8),
+        agent=AgentSettings(enabled=True),
+        server=ServerSettings(
+            host="0.0.0.0",
+            require_bearer="always",
+            bearer_token=OPERATOR_TOKEN,
+            companion_token_env="HARNESS_COMPANION_TOKEN",
+            companion_token=COMPANION_TOKEN,
+        ),
+    )
+    return TestClient(create_app(settings=settings, database=database, llm=fake_llm))
+
+
+def api_routes(app) -> set[tuple[str, str]]:
+    """Every (method, path) the app serves, read off the app object itself."""
+
+    def walk(routes):
+        for route in routes:
+            if isinstance(route, APIRoute):
+                yield route
+            # This FastAPI keeps included routers nested rather than flattened.
+            included = getattr(route, "original_router", None)
+            if included is not None:
+                yield from walk(included.routes)
+
+    return {(method, route.path) for route in walk(app.routes) for method in route.methods}
+
+
+def concrete(path: str) -> str:
+    """Fill path parameters. The value never matters: classing runs first."""
+    parts = ("probe" if part.startswith("{") else part for part in path.strip("/").split("/"))
+    return "/" + "/".join(parts)
+
+
+def test_the_companion_table_is_the_spec_table_and_every_route_is_classed(database, fake_llm):
+    client = companion_client(database, fake_llm)
+
+    assert COMPANION_ROUTES == SPEC_COMPANION_ROUTES
+    assert api_routes(client.app) == OPERATOR_ROUTES | SPEC_COMPANION_ROUTES
+
+
+def test_a_companion_token_cannot_tell_an_operator_route_from_a_missing_one(database, fake_llm):
+    client = companion_client(database, fake_llm)
+    headers = {"authorization": f"Bearer {COMPANION_TOKEN}"}
+
+    absent = client.get("/no-such-route", headers=headers)
+    assert absent.status_code == 404
+
+    for method, path in sorted(OPERATOR_ROUTES):
+        response = client.request(method, concrete(path), headers=headers)
+        assert response.status_code == 404, f"{method} {path} was reachable"
+        assert response.content == NOT_FOUND_BODY, f"{method} {path} identified itself"
+        assert response.headers["content-type"] == absent.headers["content-type"]
+        assert response.content == absent.content
+
+
+def test_a_companion_token_reaches_every_classed_route(database, fake_llm):
+    client = companion_client(database, fake_llm)
+    headers = {"authorization": f"Bearer {COMPANION_TOKEN}"}
+
+    # Getting *past* classing is the guarantee; what the endpoint then says
+    # about a missing body or an unknown id is not this test's business. Only
+    # the generic 404 would mean the route was refused as out of scope.
+    for method, path in sorted(SPEC_COMPANION_ROUTES):
+        response = client.request(method, concrete(path), headers=headers)
+        assert response.content != NOT_FOUND_BODY, f"{method} {path} was refused"
+
+    # ...and the reachability is not vacuous.
+    assert client.get("/health", headers=headers).status_code == 200
+    created = client.post("/task", json={"goal": "Read the notes"}, headers=headers)
+    assert created.status_code == 200
+    task_id = created.json()["task_id"]
+    assert client.get(f"/task/{task_id}", headers=headers).status_code == 200
+
+
+def test_the_api_schema_is_not_served_to_anyone(database, fake_llm):
+    """FastAPI mounts /openapi.json and /docs outside the dependency chain, so
+    they answered every caller unauthenticated. A schema that lists every
+    management route defeats the classing above; the surface is removed, not
+    guarded."""
+    client = companion_client(database, fake_llm)
+
+    for path in ("/openapi.json", "/docs", "/redoc"):
+        for headers in (
+            {},
+            {"authorization": f"Bearer {COMPANION_TOKEN}"},
+            {"authorization": f"Bearer {OPERATOR_TOKEN}"},
+        ):
+            response = client.get(path, headers=headers)
+            assert response.status_code == 404
+            assert response.content == NOT_FOUND_BODY
+
+
+@pytest.mark.parametrize(
+    ("host", "require_bearer", "companion_env", "companion_token", "expected"),
+    [
+        # A companion credential without always-bearer would be enforced only
+        # by the bind address it does not control.
+        ("127.0.0.1", "auto", "HARNESS_COMPANION_TOKEN", "value", "require_bearer"),
+        # Always-bearer with nothing to compare against.
+        ("127.0.0.1", "always", "", "", "no bearer token"),
+        # Configured but unexported: the expected credential becomes "Bearer ",
+        # which a request can present literally.
+        ("127.0.0.1", "always", "HARNESS_COMPANION_TOKEN", "", "is empty"),
+    ],
+)
+def test_an_unsafe_token_configuration_refuses_to_start(
+    database, fake_llm, host, require_bearer, companion_env, companion_token, expected
+):
+    settings = Settings(
+        embeddings=EmbeddingSettings(dimension=8),
+        server=ServerSettings(
+            host=host,
+            require_bearer=require_bearer,
+            bearer_token="" if expected == "no bearer token" else OPERATOR_TOKEN,
+            companion_token_env=companion_env,
+            companion_token=companion_token,
+        ),
+    )
+
+    with pytest.raises(ValueError, match=expected):
+        create_app(settings=settings, database=database, llm=fake_llm)
