@@ -687,6 +687,15 @@ def test_the_planner_is_told_which_validators_exist():
         assert name in instruction
 
 
+def test_http_observation_guidance_keeps_status_outside_the_body():
+    instruction = plan.build_plan_instruction(["web_search"])
+
+    assert "latest.output.status_code" in instruction
+    assert "latest.output.body.<field>" in instruction
+    assert "latest.output.body.results" in instruction
+    assert "latest.output.body.status_code" not in instruction
+
+
 @pytest.mark.parametrize(
     ("rule", "steps"),
     [
@@ -947,3 +956,136 @@ def test_a_claimed_condition_upstream_lets_the_side_effect_through(runtime):
 
     mutation = tasks.active_step(database, task.task_id)
     assert write_preconditions(database, tasks.get(database, task.task_id), mutation)
+
+
+# --------------------------------------------------------------------------
+# A criterion-only revision must not orphan the work already done
+# (task_075b3f2d, 2026-08-01)
+# --------------------------------------------------------------------------
+
+
+def test_a_step_that_permits_no_tool_may_not_be_checked_against_a_receipt(runtime):
+    """An observational criterion on a tool-less step can never hold.
+
+    `_missing_observation_detail` already says exactly this at evaluation time
+    — "the step permits none, so an observational criterion can never hold
+    here". By then the step is committed and the only remedy left is a plan
+    revision, which mints fresh step ids and orphans the receipts, so the
+    replacement is unobservable for the same reason and the next revision is
+    identical. task_075b3f2d (2026-08-01) committed that step three times and
+    died on max_plan_revisions after writing five real calendar events.
+
+    Commit is the last point where the repair prompt still exists, so the
+    unsatisfiable shape is rejected there instead.
+    """
+    database, registry, _ = runtime
+    task = new_task(database)
+    steps = [
+        {
+            "description": "Report that the events were created",
+            "tools": [],
+            "completion_criteria": [
+                {
+                    "text": "Barcelona event created",
+                    "verification": "observational",
+                    "evidence": "latest.output.mcp_result.event.event_id",
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(plan.PlanRejected) as rejected:
+        plan.validate_plan(steps, task=task, registry=registry)
+
+    assert rejected.value.rule_id == "P2_EVIDENCE_NEEDS_A_TOOL"
+    assert rejected.value.detail["repair"], "a bare rule id leaves the retry nothing to act on"
+
+
+def test_a_revision_is_told_what_preserves_the_receipts_it_already_earned():
+    """ "Preserve verified progress" does not say how, and how is not guessable.
+
+    Lineage is keyed on description and tools, so a criterion-only repair keeps
+    its receipts only if both are copied verbatim. The refusal that sends the
+    model here says so; the planner instruction it then receives did not, and
+    task_075b3f2d wrote its explanation of the fix into the description field —
+    the one field it had to leave alone — losing all five receipts.
+    """
+    instruction = plan.build_plan_instruction(["read_file"], revision=True)
+
+    assert "description" in instruction and "tools" in instruction
+    assert "verbatim" in instruction
+
+
+async def test_a_criterion_only_revision_leaves_the_step_ready_to_complete(runtime):
+    """The repair the harness prescribes has to actually work.
+
+    `load_observations` scoped observations to the current plan's step ids, and
+    a revision mints fresh ids for every step, so *any* revision emptied
+    `observed`: `active_step_ready` went false and the model was told nothing
+    had been observed even when `equivalent_step_ids` resolved the receipt
+    perfectly. Told its work had vanished, task_075b3f2d revised again rather
+    than completing, three times, to the budget.
+    """
+    database, _, _ = runtime
+    step = {"description": "Read the note", "tools": ["read_file"]}
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(
+        PLAN_SCHEMA_NAME,
+        [
+            # The dead evidence path that starts the whole sequence.
+            {
+                "steps": [
+                    {
+                        **step,
+                        "completion_criteria": [
+                            {
+                                "text": "Read succeeded",
+                                "verification": "observational",
+                                "evidence": "latest.output.absent",
+                            }
+                        ],
+                    }
+                ]
+            },
+            # The prescribed repair: the criterion changes, the work does not.
+            {
+                "steps": [
+                    {
+                        **step,
+                        "completion_criteria": [
+                            {
+                                "text": "Read succeeded",
+                                "verification": "observational",
+                                "evidence": "latest.ok",
+                            }
+                        ],
+                    }
+                ]
+            },
+        ],
+    )
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": "note.txt"}},
+            {"decision": "complete_step"},
+            {"decision": "complete_step"},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "The note says hello."},
+        ],
+    )
+    task = new_task(database)
+
+    final = await drive(runtime, fake, task.task_id, iterations=8)
+
+    assert final.status == "completed"
+    assert len(tasks.list_actions(database, task.task_id)) == 1, "the tool must not be re-called"
+    plan_calls = [i for i, c in enumerate(fake.structured_calls) if c[0] == PLAN_SCHEMA_NAME]
+    assert len(plan_calls) == 2, "the dead evidence path must provoke exactly one revision"
+    after_revision = next(
+        call
+        for call in fake.structured_calls[plan_calls[1] + 1 :]
+        if call[0] == DECISION_SCHEMA_NAME
+    )
+    prompt = "\n".join(message["content"] for message in after_revision[1])
+    assert "mechanically satisfied by durable evidence" in prompt

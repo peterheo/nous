@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from harness.config import load
+from harness.initiative.classes import CONTRACTS
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -22,6 +23,9 @@ def _parser() -> argparse.ArgumentParser:
     template_add.add_argument("--goal", required=True)
     template_add.add_argument("--purpose", required=True)
     template_add.add_argument("--budget", action="append", default=[])
+    # Binding a template to a ratified class is what lets a scheduled task
+    # surface a message at all; `pending_message_action` joins on this column.
+    template_add.add_argument("--message-class", choices=tuple(CONTRACTS))
     template_remove = commands.add_parser("template-remove")
     template_remove.add_argument("template")
     commands.add_parser("schedule-list")
@@ -60,6 +64,7 @@ def execute(argv: list[str], *, client: Any) -> Any:
                 "goal_template": args.goal,
                 "purpose": args.purpose,
                 "budget_overrides": _budgets(args.budget),
+                "message_class_id": args.message_class,
             },
         )
     elif args.command == "template-remove":

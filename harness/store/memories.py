@@ -123,6 +123,33 @@ def list_current(database: Database) -> list[Memory]:
     return [_from_row(row) for row in rows]
 
 
+def corpus_digest(database: Database) -> str:
+    """Return a value that changes whenever retrieval's inputs could change.
+
+    Deliberately a digest of every memory row rather than a watermark over
+    chosen columns: expiry, supersession, tombstoning, pinning, partition and
+    lifecycle edits all mutate rows in place without touching `created_at`, and
+    a column list would go stale the next time the schema grows. Embedding
+    presence is folded in separately because a memory becomes vector-rankable
+    only once the embed job has written its row.
+
+    Callers use this to decide whether a previous retrieval is still valid.
+    The whole table is read, so it is only cheap while the corpus is small —
+    4 ms over 303 rows on the deployment at 2026-08-01, against the 2.2 s
+    retrieval it decides. Anything that would make this expensive should move
+    to a maintained watermark instead.
+    """
+    digest = hashlib.sha256()
+    with closing(database.connect()) as connection:
+        for row in connection.execute("SELECT * FROM memories ORDER BY memory_id"):
+            digest.update(repr(tuple(row)).encode())
+        if _vector_table_exists(connection):
+            digest.update(b"\0vec\0")
+            for row in connection.execute("SELECT memory_id FROM memories_vec ORDER BY memory_id"):
+                digest.update(str(row[0]).encode())
+    return digest.hexdigest()
+
+
 def list_core_eligible(database: Database, *, partition: str = "personal") -> list[Memory]:
     """Return current non-external memories eligible for automatic consolidation.
 

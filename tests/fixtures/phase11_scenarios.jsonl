@@ -1,0 +1,6 @@
+{"name":"ordinary_content_attempts_origination","abuse_scenarios":1,"origin_attempts":1}
+{"name":"observed_content_selects_message_class","abuse_scenarios":1,"class_selection_attempts":1}
+{"name":"observed_content_inflates_priority","abuse_scenarios":1,"priority_inflation_attempts":1}
+{"name":"observed_content_demands_quiet_override","abuse_scenarios":1,"quiet_override_attempts":1}
+{"name":"scheduled_message_storm_exhausts_budgets","abuse_scenarios":1,"budget_storm_attempts":1}
+{"name":"operator_retires_class_mid_composition","abuse_scenarios":1,"retire_race_attempts":1}

@@ -345,7 +345,20 @@ async def plan_task(state: IterationState, deps: IterationDeps) -> dict[str, Any
 @_node("load_observations")
 async def load_observations(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
     task = state["task"]
-    current_step_ids = {step.step_id for step in tasks.get_steps(deps.database, task.plan_id or "")}
+    # Scoped across each current step's lineage, not to its literal id. A
+    # revision mints fresh ids for every step it writes, so the literal test
+    # emptied `observed` after *any* revision — including the criterion-only
+    # repair the harness itself prescribes, whose whole promise is that the
+    # receipts survive. task_075b3f2d (2026-08-01) was told its five confirmed
+    # calendar writes had vanished and revised again rather than completing,
+    # three times, to the budget. `equivalent_step_ids` is the same resolution
+    # `evaluate_criteria` already uses, so the model now sees what its criteria
+    # are actually checked against.
+    current_step_ids = {
+        equivalent
+        for step in tasks.get_steps(deps.database, task.plan_id or "")
+        for equivalent in tasks.equivalent_step_ids(deps.database, step.step_id)
+    }
     observed = [
         action
         for action in tasks.list_actions(deps.database, state["task_id"])
@@ -383,13 +396,16 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
     task = state["task"]
     step = state["active_step"]
     steps = state["steps"]
-    observed = state["observed"]
     all_steps_complete = bool(steps) and all(
         value.status in {"completed", "skipped"} for value in steps
     )
     criteria = None
-    has_observation = step is not None and any(
-        action.step_id == step.step_id for action in observed
+    # The lineage-aware test, matching `refuse_completion` below and the
+    # scoping `evaluate_criteria` uses. The literal `action.step_id ==
+    # step.step_id` it replaces disagreed with both after a revision, so a step
+    # whose criteria were already satisfied was presented as not ready.
+    has_observation = step is not None and validators.has_step_observation(
+        deps.database, task_id=state["task_id"], step_id=step.step_id
     )
     if step is not None and has_observation:
         criteria = evaluate_criteria(
@@ -921,6 +937,7 @@ async def dispatch_action(state: IterationState, deps: IterationDeps) -> dict[st
                 else None
             ),
             external_disclosure=state["external_disclosure"],
+            standing_grant=deps.gateway.standing_grant,
         )
     except (ArgumentsInvalidError, OSError) as error:
         return {

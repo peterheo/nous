@@ -41,12 +41,22 @@ pass with the gateway stubbed out, it belongs in `unit/`.
    receipt at all, and receipts written before 2026-07-28 still project into
    memory.
 
-10. **Bearer enforcement follows configuration, not the bind address, and
+10. **Retrieved memory is recomputed whenever it could have changed, and not
+    otherwise.** A task's goal is immutable, so its retrieval is reused across
+    iterations; any change to the memory rows — a write, supersession,
+    tombstone, expiry, pin, or partition edit — forces a fresh one, and a
+    degraded retrieval is never reused. Reuse is invisible in what reaches
+    context and visible in the audit.
+11. **Initiative management is operator-only and dormant means inert.** A
+    tool-execution context cannot inspect or mutate classes, mute state, or
+    inbox rows; class ratification grants no delivery while the feature switch
+    is off.
+12. **Bearer enforcement follows configuration, not the bind address, and
     `"auto"` changes nothing.** `require_bearer = "always"` requires a token
     on every route from every caller, including loopback — the bind address
     stopped describing reachability once a proxy could reach it. The shipped
     default leaves a localhost deploy byte-identical to what it was.
-11. **Session discovery is read-only and losing a write race is clean.**
+13. **Session discovery is read-only and losing a write race is clean.**
     `GET /sessions` returns the listing shape within one partition and caps
     its page; two clients writing one session produce one committed
     transcript and one 409, never a partial turn.
@@ -90,8 +100,10 @@ declared-order receipts, pre-dispatch denial of an unsafe member.
 
 ## Budget
 
-**~43 test functions.** Roughly: request flow 8, agent loop 14, memory flow 7,
-tool flow 6, reconciliation flow 8. The last was added on 2026-07-28 with the
+**~45 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
+tool flow 6, reconciliation flow 8. Memory flow grew by two on 2026-08-01 for
+invariant 10, which had no coverage because retrieval reuse did not exist. The
+reconciliation set was added on 2026-07-28 with the
 receipt-envelope change: `tests/CLAUDE.md` counts receipt reconciliation among
 the paths that justify near-exhaustive coverage, and it had none, because no
 offline test executed an external tool at all.

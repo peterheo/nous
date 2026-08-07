@@ -13,7 +13,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 from harness.ids import new_id, utc_now
 from harness.serialization import canonical_json
@@ -22,6 +22,40 @@ from harness.store.db import Database, transaction
 
 Json = dict[str, Any]
 InjectionHook = Callable[[sqlite3.Connection], None]
+
+
+class StandingGrantPath(Protocol):
+    """The Phase 9 standing path, as `dispatch_action` needs to see it.
+
+    Stated structurally rather than imported so the task store keeps no
+    dependency on grant machinery: a dispatch works identically with the hooks
+    absent, which is what `[grants].enabled = false` passes.
+    """
+
+    def resolve(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        tool_id: str,
+        arguments: Any,
+        task_id: str | None = ...,
+        session_id: str | None = ...,
+        trace_id: str,
+    ) -> str | None: ...
+
+    def record(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        grant_id: str,
+        action_id: str,
+        tool_id: str,
+        task_id: str | None = ...,
+        session_id: str | None = ...,
+        trace_id: str,
+    ) -> None: ...
+
+
 # Runs after the transition event exists, so a hook can cite its id while
 # staying inside the transition's own transaction.
 TransitionEventHook = Callable[[sqlite3.Connection, events.Event], None]
@@ -281,6 +315,14 @@ def create(
             ).fetchone()
             if exists is None:
                 raise ValueError("unknown session")
+            # Task sessions commit no turns, so this is their only activity
+            # signal and the one that orders `sessions.most_recent`. Deliberately
+            # not a version bump: `version` is the turn-commit optimistic lock
+            # (§5.1) and moving it here would fail an unrelated in-flight chat.
+            connection.execute(
+                "UPDATE sessions SET last_active_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
         connection.execute(
             "INSERT INTO tasks(task_id, goal, status, session_id, budgets, spent, "
             "deadline_at, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
@@ -1187,6 +1229,27 @@ def _record_confirmation_posture(
     )
 
 
+def _bind_disclosure(
+    disclosure: Json | None, *, action_id: str, grant_id: str | None
+) -> tuple[Json | None, str | None]:
+    """Bind a pre-network disclosure to the authority that admitted the call.
+
+    An external disclosure that says only "confirmation" names no particular
+    confirmation. Binding it to the action id — or, on the Phase 9 standing
+    path, to the grant that stood in for the human — is what makes the row
+    auditable after the fact: reading it tells you *which* authority ran this
+    call, not merely that some authority did.
+    """
+    if disclosure is None:
+        return None, None
+    bound = dict(disclosure)
+    if bound.get("opt_in_source") == "confirmation":
+        bound["opt_in_source"] = (
+            f"standing_grant:{grant_id}" if grant_id is not None else f"confirmation:{action_id}"
+        )
+    return bound, content_hash(canonical_json(bound))
+
+
 def dispatch_action(
     database: Database,
     *,
@@ -1201,19 +1264,11 @@ def dispatch_action(
     requires_confirmation: bool = False,
     prior_state_loader: Callable[[], tuple[Json, bool]] | None = None,
     external_disclosure: Json | None = None,
+    standing_grant: StandingGrantPath | None = None,
 ) -> Action:
     now = utc_now()
     arg_hash = arguments_hash(arguments)
     action_id = new_id("action")
-    if external_disclosure is not None:
-        external_disclosure = dict(external_disclosure)
-        if external_disclosure.get("opt_in_source") == "confirmation":
-            external_disclosure["opt_in_source"] = f"confirmation:{action_id}"
-    disclosure_hash = (
-        content_hash(canonical_json(external_disclosure))
-        if external_disclosure is not None
-        else None
-    )
     with transaction(database) as connection:
         replay = connection.execute(
             "SELECT * FROM actions WHERE idempotency_key = ?", (idempotency_key,)
@@ -1232,6 +1287,22 @@ def dispatch_action(
             # open, so the action row, confirmation decision, prior content,
             # and pending-action pointer commit or roll back together.
             prior_state, requires_confirmation = prior_state_loader()
+        grant_id = (
+            standing_grant.resolve(
+                connection,
+                tool_id=tool_id,
+                arguments=arguments,
+                task_id=task_id,
+                session_id=task_row["session_id"],
+                trace_id=trace_id,
+            )
+            if requires_confirmation and standing_grant is not None
+            else None
+        )
+        requires_confirmation = requires_confirmation and grant_id is None
+        external_disclosure, disclosure_hash = _bind_disclosure(
+            external_disclosure, action_id=action_id, grant_id=grant_id
+        )
         inherited_from = (
             _inheritable_confirmation(
                 connection,
@@ -1269,6 +1340,17 @@ def dispatch_action(
                 now,
             ),
         )
+        if grant_id is not None:
+            assert standing_grant is not None
+            standing_grant.record(
+                connection,
+                grant_id=grant_id,
+                action_id=action_id,
+                tool_id=tool_id,
+                task_id=task_id,
+                session_id=task_row["session_id"],
+                trace_id=trace_id,
+            )
         if external_disclosure is not None:
             if external_disclosure.get("tool_id") != tool_id:
                 raise ValueError("external disclosure tool mismatch")
@@ -2172,14 +2254,32 @@ def recent_observations(database: Database, task_id: str, *, limit: int = 12) ->
             "WHERE task_id = ? AND receipt IS NOT NULL ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             (task_id, limit),
         ).fetchall()
-        # A successful plan publication resolves every earlier plan rejection.
-        # Keeping its imperative repair payload in execution context made the
-        # model revise the corrected plan repeatedly (task_9f3fba1f).
+        # A successful plan publication resolves the feedback that was measured
+        # against the plan it replaces, and such feedback has no model-context
+        # life past that boundary — its imperative payload only argues for
+        # undoing the repair. Two event shapes are plan-scoped:
+        #
+        # `plan_rejected` names a plan that no longer exists; keeping it made
+        # the model revise the corrected plan repeatedly (task_9f3fba1f).
+        # `action_denied` with `tool_not_allowed` is the same defect one event
+        # type over: its `allowed_tools` is the *step's* tool list at denial
+        # time (graph.py), so a revision replaces the very steps it was
+        # measured against. task_1a86314f (2026-08-06) carried a denial of
+        # `mcp.gmail.get_message` across two revisions until the active step's
+        # only tool was `get_message` and its own context said that tool was
+        # not allowed. It revised `get_message` back out, leaving only the
+        # completed listing step, and died on P5_REVISION_PROGRESS.
+        #
+        # Every other denial — `host_not_allowed` above all — is a registry or
+        # egress fact no revision can repair, so it keeps replaying. Dropping
+        # those would make the model relearn them by spending the strike again.
         event_rows = connection.execute(
             "SELECT type, payload, created_at FROM events WHERE task_id = ? AND type IN "
             "('invalid_decision_output','action_denied','loop_detected','decision_refused',"
             "'user_replied','plan_rejected') "
-            "AND (type != 'plan_rejected' OR event_seq > COALESCE(("
+            "AND (NOT (type = 'plan_rejected' OR (type = 'action_denied' "
+            "AND json_extract(payload, '$.reason') = 'tool_not_allowed')) "
+            "OR event_seq > COALESCE(("
             "SELECT MAX(boundary.event_seq) FROM events AS boundary "
             "WHERE boundary.task_id = ? "
             "AND boundary.type IN ('plan_committed','plan_revised')), 0)) "

@@ -1,10 +1,17 @@
 # Plan: why a four-step task sometimes takes seven
 
-Status: **investigation, not yet started.** Opened 2026-08-01 after the latency
-work landed and the remaining time turned out not to be in the model. This is a
-plan, not a spec: no MUST/MUST NOT authority, no stop-line amendments
-(`CLAUDE.md` → *Repository layout*). Nothing here authorizes a code change;
-the deliverable is a measurement and a recommendation.
+Status: **offline investigation complete, 2026-08-01; recommendation:
+`evaluate`.** The delivery contract is
+`AGENT_STEP_EFFICIENCY_WORK_SPEC.md`; the reproducible live-corpus result is
+`build_history/phase5/analysis/AGENT_STEP_EFFICIENCY_2026-08-01.md`. The
+confirmed HTTP-guidance defect was corrected independently, deployed 2026-08-01
+17:07Z, and checked by the five-run ceremony in
+`build_history/phase5/verification/E1_WEATHER_CEREMONY_2026-08-01.md`: the
+defect does not recur, and the one stalled run failed instead on
+`observation_field_true` against a resolvable non-boolean path. No
+resolved-falsy-detail behavior change is authorized or claimed. This remains a
+plan, not a normative spec: no MUST/MUST NOT authority and no stop-line
+amendments (`CLAUDE.md` → *Repository layout*).
 
 Prerequisite reading: `build_history/phase5/verification/
 LATENCY_INVESTIGATION_2026-08-01.md` and its MTP companion in the same

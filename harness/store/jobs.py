@@ -339,21 +339,37 @@ def fail(
     trace_id: str,
     session_id: str | None,
     error: Mapping[str, str] | None = None,
+    retry_backoff_s: float = 0.0,
 ) -> None:
     """Record a failed attempt; ``error`` carries already-redacted detail.
 
     Callers build ``error`` with ``diagnostics.describe_error`` so the recorded
     message is bounded and secret-free before it reaches the event payload.
+
+    ``retry_backoff_s`` spaces the retry: the requeued job is deferred by
+    ``retry_backoff_s * 2 ** (attempts - 1)``. Without it every attempt landed
+    on the next 250 ms poll, so all of them fell inside whatever outage caused
+    the first — `task_a86c2e43` (2026-08-06) reached a llama.cpp server 20 s
+    into a 32 s cold start and was dead 1.5 s later, both attempts spent on the
+    503s the load window was always going to return. A dead job is never
+    deferred: nothing will claim it again, so a `run_after` would only mislead
+    an operator reading the queue.
     """
     status = "dead" if job.attempts >= max_attempts else "queued"
     now = utc_now()
+    run_after = None
+    if status == "queued" and retry_backoff_s > 0:
+        delay = retry_backoff_s * 2 ** max(job.attempts - 1, 0)
+        run_after = (
+            (datetime.now(UTC) + timedelta(seconds=delay)).isoformat().replace("+00:00", "Z")
+        )
     payload: dict[str, Any] = {"job_id": job.job_id, "kind": job.kind}
     if error:
         payload.update(error)
     with transaction(database) as connection:
         connection.execute(
-            "UPDATE jobs SET status = ?, updated_at = ? WHERE job_id = ?",
-            (status, now, job.job_id),
+            "UPDATE jobs SET status = ?, run_after = ?, updated_at = ? WHERE job_id = ?",
+            (status, run_after, now, job.job_id),
         )
         events.append(
             connection,

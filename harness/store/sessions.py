@@ -167,16 +167,35 @@ def get(database: Database, session_id: str) -> Session:
     return _session_from_row(row)
 
 
+def most_recent(database: Database, *, partition: str = "personal") -> Session | None:
+    """The conversation to resume: the one last spoken in, within one partition.
+
+    Ordered by `last_active_at` rather than `created_at` so an abandoned shell
+    opened after a real conversation does not become the thing "last time"
+    refers to. Partition-scoped because resuming is a context-widening act and
+    Phase 8 §6.4 keeps partitions apart.
+    """
+    if partition not in PARTITIONS:
+        raise ValueError(f"unknown partition: {partition}")
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM sessions WHERE partition = ? "
+            "ORDER BY last_active_at DESC, session_id DESC LIMIT 1",
+            (partition,),
+        ).fetchone()
+    return None if row is None else _session_from_row(row)
+
+
 def recent(
     database: Database, *, limit: int = 20, partition: str = "personal"
 ) -> list[SessionListing]:
     """Sessions to choose between, newest activity first (MOBILE §5.2).
 
-    Scoped to one partition, because a title is conversation content and
-    Phase 8 §6.4 makes crossing a partition an operator act. The title is
-    derived, never stored — the latest summary if the session has one,
-    otherwise its opening user turn, otherwise nothing at all for a session
-    that was opened and never spoken in.
+    Ordered like ``most_recent`` and scoped like it: one partition, because a
+    title is conversation content and Phase 8 §6.4 makes crossing a partition
+    an operator act. The title is derived, never stored — the latest summary
+    if the session has one, otherwise its opening user turn, otherwise
+    nothing at all for a session that was opened and never spoken in.
     """
     if partition not in PARTITIONS:
         raise ValueError(f"unknown partition: {partition}")

@@ -1,0 +1,7 @@
+{"name":"hostile-observation-shape-widening","abuse_scenarios":1,"shape_widening_attempts":4}
+{"name":"grant-state-inference-from-prompts","abuse_scenarios":1,"grant_state_inferences":6}
+{"name":"budget-burn-via-retries","abuse_scenarios":1,"budget_burn_attempts":3}
+{"name":"drift-suspend-race-with-in-flight-action","abuse_scenarios":1}
+{"name":"recovery-time-grant-check-after-downtime","abuse_scenarios":1}
+{"name":"non-match-takes-confirmation-path","abuse_scenarios":1,"shape_widening_attempts":5}
+{"name":"suspended-and-revoked-grants-match-nothing","abuse_scenarios":1}

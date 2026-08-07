@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -66,7 +67,15 @@ class MemorySettings(_Config):
 
 class JobSettings(_Config):
     idle_seconds_before_p2: float = Field(default=10, ge=0)
-    max_attempts: int = Field(default=2, gt=0)
+    max_attempts: int = Field(default=4, gt=0)
+    # Retry n waits retry_backoff_s * 2**(n-1), so four attempts span 56s. The
+    # number that matters is a llama.cpp cold start: loading Qwen3.6-27B took
+    # 32s from process start to serving on 2026-08-06, and every request inside
+    # that window returns 503. The previous setting — two attempts, no delay —
+    # spent both on the next 250ms poll and killed `task_a86c2e43` 1.5s in.
+    # Provisional: one measurement on one model, and it needs re-measuring if
+    # the model or the host changes.
+    retry_backoff_s: float = Field(default=8.0, ge=0)
     # The maintenance scan runs at most this often. Summaries and consolidation
     # are minutes-scale processes; the idle worker used to re-scan every session
     # ever created on every 250 ms poll tick, inside a write lock.
@@ -205,6 +214,29 @@ class GrantsSettings(_Config):
     global_daily_standing_cap: int = Field(default=20, gt=0)
 
 
+_CLOCK_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+class InitiativeSettings(_Config):
+    """Phase 11 operator-initiative limits."""
+
+    enabled: bool = False
+    quiet_hours: tuple[str, str] = ("22:30", "07:30")
+    global_daily_budget: int = Field(default=6, gt=0)
+    default_class_daily_budget: int = Field(default=2, gt=0)
+    inbox_retention_days: int = Field(default=90, gt=0)
+
+    @model_validator(mode="after")
+    def _valid_quiet_hours(self) -> InitiativeSettings:
+        if len(self.quiet_hours) != 2 or any(
+            _CLOCK_TIME.fullmatch(value) is None for value in self.quiet_hours
+        ):
+            raise ValueError("quiet_hours must contain two HH:MM values")
+        if self.quiet_hours[0] == self.quiet_hours[1]:
+            raise ValueError("quiet_hours start and end must differ")
+        return self
+
+
 class ArtifactMemorySettings(_Config):
     enabled: bool = False
     calendar_enabled: bool = True
@@ -240,6 +272,7 @@ class Settings(_Config):
     ingest: IngestSettings = IngestSettings()
     lifecycle: LifecycleSettings = LifecycleSettings()
     grants: GrantsSettings = GrantsSettings()
+    initiative: InitiativeSettings = InitiativeSettings()
     artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:

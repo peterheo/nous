@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+from harness.agent.memory import forget_task_retrieval
 from harness.config import ContextSettings, IngestSettings, MemorySettings
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
@@ -120,6 +121,7 @@ async def run_iteration(
         # child checkpoint write.
         await asyncio.sleep(0)
         await runtime.saver.adelete_thread(task_id)
+        forget_task_retrieval(task_id)
 
 
 async def run_and_reschedule(

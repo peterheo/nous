@@ -41,6 +41,7 @@ def build_router(services: Services) -> APIRouter:
                 budget_overrides=request.budget_overrides,
                 budget_defaults=settings.scheduled_budget_snapshot(),
                 trace_id=new_id("trace"),
+                message_class_id=request.message_class_id,
             )
         except (ValueError, sqlite3.IntegrityError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error

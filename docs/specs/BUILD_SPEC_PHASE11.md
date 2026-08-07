@@ -1,6 +1,17 @@
 # BUILD_SPEC_PHASE11 — Initiative: Assistant-Originated Communication (v1)
 
-**STATUS: RATIFIED 2026-07-24, ENTRY GATE CLOSED.** Written 2026-07-19
+**STATUS: RATIFIED 2026-07-24; ENTRY GATE WAIVED 2026-08-06; M42–M45
+COMPLETE, DORMANT.** The operator directed Phase 11 to be
+implemented before Phase 10 and explicitly approved recording the §0 waiver
+on 2026-08-06. Items 1 and 2 were not satisfied: the current dirty tree had
+not re-established a green prior suite, Phase 8 lifecycle was disabled, and
+the live digest history was empty, so no 14-day latency cost existed to
+measure. The waiver does not confirm any numeric threshold, ratify any message
+class, weaken quiet hours, create an emergency class, or enable the feature.
+The phase lands dormant with `[initiative].enabled = false` and zero ratified
+message classes.
+
+Written 2026-07-19
 as forward planning at the operator's request; ratified as the
 normative spec for assistant-originated-communication scope by
 operator direction on 2026-07-24 (the M17 pattern: the `DECISIONS.md`
@@ -35,7 +46,11 @@ SHOULD deviations need a `DECISIONS.md` note.
 
 ## 0. Entry Gate, Provenance, and Ground Rules
 
-**Entry gate (MUST).** Implementation (M43) MUST NOT begin until:
+**Entry gate (MUST) — WAIVED 2026-08-06 for M43–M45.** The requirements
+below remain the record of what was skipped. Items 1 and 2 were unsatisfied;
+item 3 was performed as an explicit re-ratification against the absence of
+latency evidence, retaining quiet hours and the no-emergency-class decision.
+Implementation (M43) otherwise MUST NOT begin until:
 
 1. Entire prior suite and posture reports green; `RISKS.md` reviewed.
 2. Pull-side demand is measured: Phase 8 digests and/or Phase 10

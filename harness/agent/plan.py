@@ -57,9 +57,10 @@ _OBSERVATION_GUIDANCE = (
     "- Built-in local tools return their fields directly: latest.output.<field>, for example "
     "latest.output.iso8601 or latest.output.result.\n"
     "- Tools that call an HTTP endpoint (web_search, web_fetch, create_reminder, verify_reminder) "
-    "return only status_code and body, so the payload is one level deeper under body: "
-    "latest.output.body.<field>, for example latest.output.body.results. Never write "
-    "latest.output.results for these.\n"
+    "return transport status and parsed payload as siblings: use latest.output.status_code for "
+    "the status, and latest.output.body.<field> for a body field, for example "
+    "latest.output.body.results. Status is not a body field, and latest.output.results is not "
+    "the HTTP payload path.\n"
     "- Any tool whose ID begins with mcp. returns its payload under mcp_result: "
     "latest.output.mcp_result.<field>, for example latest.output.mcp_result.results.\n"
     "A confirmed external mutation also carries what the verification lookup observed, under "
@@ -283,7 +284,20 @@ def build_plan_instruction(
     """Return the exact planner instruction independently of model execution."""
     instruction = (
         (
-            "Produce a revised plan for the task. Preserve verified progress."
+            # "Preserve verified progress" does not say how, and how is not
+            # guessable: a step keeps the receipts it earned only when its
+            # description and tools are byte-identical, because that pair is
+            # the lineage identity `equivalent_step_ids` resolves on. Told only
+            # to preserve progress, task_075b3f2d (2026-08-01) repaired a dead
+            # evidence path correctly but wrote its explanation of the repair
+            # into the description field — the one field it had to leave alone
+            # — orphaning five confirmed calendar writes and dying on the
+            # revision budget while reporting it had done nothing.
+            "Produce a revised plan for the task. Preserve verified progress. A step keeps the "
+            "observations it has already recorded only if its description and its tools array "
+            "are both copied verbatim from the previous plan: that pair identifies the work, and "
+            "editing either starts the step over with no receipts. To repair a completion "
+            "criterion, copy the step unchanged and change only the criterion."
             if revision
             else "Produce a bounded, verifiable plan for the task."
         )
@@ -416,6 +430,36 @@ def validate_plan(
                             "and correct its evidence rather than removing evidence; use "
                             "asserted verification only where no receipt can show the result."
                         )
+                    },
+                )
+            if verification == "observational" and not step["tools"]:
+                # A step that permits no tool produces no receipt, so this
+                # criterion is unsatisfiable the moment it commits.
+                # `_missing_observation_detail` says exactly that at evaluation
+                # time, but by then the only remedy is a revision, which mints
+                # fresh step ids and orphans the receipts the task already
+                # earned — so the replacement is unobservable for the same
+                # reason and the next revision is identical. task_075b3f2d
+                # (2026-08-01) committed this shape three times and died on
+                # max_plan_revisions after writing five real calendar events.
+                # Commit is the last point where a repair prompt still exists.
+                raise PlanRejected(
+                    "P2_EVIDENCE_NEEDS_A_TOOL",
+                    {
+                        "invalid_evidence": criterion["evidence"],
+                        "requirement": (
+                            "An observational criterion is checked against a receipt, and a step "
+                            "with an empty tools array never produces one, so this criterion can "
+                            "never hold."
+                        ),
+                        "repair": (
+                            "If this step reports on work an earlier step already did, its "
+                            "criterion is a claim about your own output: use asserted "
+                            "verification and drop the evidence field. If it is meant to observe "
+                            "a tool result, declare the tool that produces it in this step's "
+                            "tools array. Do not keep observational verification on a step that "
+                            "calls nothing."
+                        ),
                     },
                 )
             if verification == "observational":

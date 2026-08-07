@@ -36,6 +36,19 @@ with the test.
     are append-only and commit with their audit event; the ledger counts only
     completed, confirmed, confirmation-gated actions for the exact pair, and
     a correction resets only that pair's evidence window.
+11. **A standing grant only ever removes a confirmation, and only for its
+    exact pair.** The match, the budget it spends, and the action it
+    authorizes commit in one transaction or none of them do; a non-match, a
+    suspended grant, and an exhausted budget all produce the action the
+    system would have produced without Phase 9. Budget is counted from
+    `grant_usage` rows, never decremented, so a rolled-back dispatch spends
+    nothing.
+12. **Initiative authority is closed and delivery is counted, never
+    decremented.** A class lifecycle mutation commits with its audit event; a
+    message is linked to the exact scheduled-task action that composed it;
+    every source reference resolves; and delivery reservation, daily-budget
+    use, and its event commit together before provider I/O. Quiet, muted,
+    digest-window, and exhausted messages remain in the inbox.
 
 ## What to test
 

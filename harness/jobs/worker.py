@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Mapping
 
 from harness.config import (
     ArtifactMemorySettings,
     ContextSettings,
     IngestSettings,
+    InitiativeSettings,
     LifecycleSettings,
     MemorySettings,
     ScheduleSettings,
@@ -17,7 +19,7 @@ from harness.diagnostics import describe_error, get_logger
 from harness.ids import new_id
 from harness.jobs import handlers
 from harness.llm.client import LLMProvider
-from harness.store import events, jobs
+from harness.store import events, jobs, tasks
 from harness.store.db import Database, transaction
 from harness.tools.gateway import ToolGateway
 from harness.tools.registry import ToolRegistry
@@ -80,7 +82,9 @@ class Worker:
         scheduled_budget_defaults: dict[str, int] | None = None,
         schedule_clock=None,
         lifecycle_settings: LifecycleSettings | None = None,
+        initiative_settings: InitiativeSettings | None = None,
         maintenance_interval_s: float = 0.0,
+        retry_backoff_s: float = 0.0,
     ) -> None:
         self.database = database
         self.llm = llm
@@ -105,7 +109,9 @@ class Worker:
         self.scheduled_budget_defaults = scheduled_budget_defaults
         self.schedule_clock = schedule_clock
         self.lifecycle_settings = lifecycle_settings
+        self.initiative_settings = initiative_settings
         self.maintenance_interval_s = maintenance_interval_s
+        self.retry_backoff_s = retry_backoff_s
         self._last_maintenance_at: float | None = None
         # Liveness surface for /health: the loop's last completed iteration and
         # how many times it has had to recover from an unexpected failure.
@@ -132,6 +138,50 @@ class Worker:
             large_diff_fraction=self.large_diff_fraction,
         )
 
+    def _end_task_without_a_driver(
+        self, agent_job: jobs.Job, *, trace_id: str, error: Mapping[str, str] | None
+    ) -> None:
+        """End a task whose `agent_step` job has died.
+
+        A dead job is never claimed again, so `run_and_reschedule` will not be
+        called and nothing else advances the task. `reconcile` does not cover
+        this: it acts on a live task only when the deadline has passed, and a
+        job dies within seconds of a failure while the deadline is half an hour
+        out. `task_a86c2e43` (2026-08-06) therefore sat in `planning` for
+        2h29m — visible nowhere but the jobs CLI — until an unrelated deploy
+        restarted the container and startup reconciliation expired it.
+
+        The partial result is what makes this safe to do promptly: it reports
+        every confirmed effect the task already landed, so ending early still
+        owes the operator a full account of what happened.
+        """
+        if jobs.get(self.database, agent_job.job_id).status != "dead":
+            return
+        task_id = agent_job.payload.get("task_id")
+        if task_id is None:
+            return
+        from harness.agent.execution import expire_with_partial_result
+        from harness.store import graph_checkpoints
+
+        task = tasks.get(self.database, str(task_id))
+        if task.status in tasks.TERMINAL_STATUSES:
+            return
+        detail = (error or {}).get("error_type") or "job died"
+        expire_with_partial_result(
+            self.database,
+            task,
+            trace_id=trace_id,
+            summary=f"agent step job died and will not be retried ({detail})",
+        )
+        graph_checkpoints.delete_thread(self.database, task.task_id)
+        tasks.record_event(
+            self.database,
+            task.task_id,
+            trace_id=trace_id,
+            event_type="task_reconciled",
+            payload={"decision": "expired", "cause": "agent_step_job_dead"},
+        )
+
     def _maintenance_is_due(self) -> bool:
         """Rate-limit the maintenance scan; it is the only unbounded hot path.
 
@@ -150,6 +200,25 @@ class Worker:
 
     async def run_once(self) -> bool:
         """Run at most one supported job; return whether a job was claimed."""
+        if (
+            self.activity.can_run_p1()
+            and self.initiative_settings is not None
+            and self.initiative_settings.enabled
+        ):
+            from datetime import datetime
+
+            now = datetime.now().astimezone()
+            # The end of quiet hours is the v1 daily delivery window. Timely
+            # holds and digest batches share it; no class can invent another.
+            if now.strftime("%H:%M") == self.initiative_settings.quiet_hours[1]:
+                from harness.store.initiative import release_held
+
+                release_held(
+                    self.database,
+                    settings=self.initiative_settings,
+                    now=now,
+                    trace_id=new_id("trace"),
+                )
         if (
             self.activity.can_run_p1()
             and self.schedule_settings is not None
@@ -204,6 +273,10 @@ class Worker:
                         trace_id=trace_id,
                         session_id=None,
                         error=describe_error(error),
+                        retry_backoff_s=self.retry_backoff_s,
+                    )
+                    self._end_task_without_a_driver(
+                        agent_job, trace_id=trace_id, error=describe_error(error)
                     )
                 else:
                     from harness.store import schedules as schedule_store
@@ -213,6 +286,19 @@ class Worker:
                         str(agent_job.payload["task_id"]),
                         trace_id=trace_id,
                     )
+                    if self.initiative_settings is not None and self.initiative_settings.enabled:
+                        from datetime import datetime
+
+                        from harness.initiative.compose import surface_task_message
+
+                        await surface_task_message(
+                            self.database,
+                            task_id=str(agent_job.payload["task_id"]),
+                            settings=self.initiative_settings,
+                            llm=self.llm,
+                            trace_id=trace_id,
+                            now=datetime.now().astimezone(),
+                        )
                     jobs.complete(self.database, agent_job.job_id)
                 return True
 

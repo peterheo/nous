@@ -9,9 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.config import CredentialSettings, EgressSettings
+from harness.config import CredentialSettings, EgressSettings, GrantsSettings
 from harness.mcp.client import MCPProtocolError, McpRequest
 from harness.store import events, tasks
+from harness.store import grants as grant_store
 from harness.store import mcp as mcp_store
 from harness.store.db import Database, transaction
 from harness.tools import observation
@@ -145,6 +146,7 @@ class ToolGateway:
         credential_settings: CredentialSettings | None = None,
         mcp_manager: Any = None,
         max_observation_redactions: int = 10,
+        grants_settings: GrantsSettings | None = None,
     ) -> None:
         self.database = database
         self.registry = registry
@@ -165,6 +167,15 @@ class ToolGateway:
         )
         self.mcp_manager = mcp_manager
         self.max_observation_redactions = max_observation_redactions
+        # Phase 9 §6.4: one standing path per gateway, or none at all. With
+        # `[grants].enabled = false` this is `None` and every dispatch takes
+        # the Phase 6 path byte for byte — there is no second code path to
+        # keep correct, only an absent hook.
+        self.standing_grant = (
+            grant_store.standing_path(global_cap=grants_settings.global_daily_standing_cap)
+            if grants_settings is not None and grants_settings.enabled
+            else None
+        )
 
     def prepare(
         self,
@@ -253,6 +264,7 @@ class ToolGateway:
                     or (
                         spec.confirmation_policy == "always"
                         and (not action.requires_confirmation or action.confirmed_at is None)
+                        and not self._grant_backed(action_id)
                     )
                 ):
                     raise ValueError
@@ -260,6 +272,19 @@ class ToolGateway:
                 raise _AdmissionDeniedError("external_action_not_authorized") from error
 
         return spec, validated
+
+    def _grant_backed(self, action_id: str) -> bool:
+        """Whether a standing grant authorized this action at dispatch time.
+
+        The standing path's admission check (§0.2, §3). It reads the durable
+        `grant_usage` row rather than re-deciding: authority was resolved and
+        budgeted inside the dispatch transaction, and re-evaluating it here
+        could admit a call the transaction refused. A revoked or suspended
+        grant cannot retroactively un-authorize an action already disclosed —
+        §5.1 says in-flight matched actions are unaffected — so the row's
+        existence is the whole question.
+        """
+        return grant_store.usage_for_action(self.database, action_id) is not None
 
     async def _run_local(self, spec: ToolSpec, validated: dict[str, Any]) -> Any:
         cancellation = threading.Event()
@@ -572,8 +597,10 @@ class ToolGateway:
         disclosure = tasks.get_external_call(self.database, action.action_id)
         if disclosure is None or disclosure.tool_id != action.tool_id:
             raise ValueError("external action has no durable disclosure")
-        if spec.confirmation_policy == "always" and (
-            not action.requires_confirmation or action.confirmed_at is None
+        if (
+            spec.confirmation_policy == "always"
+            and (not action.requires_confirmation or action.confirmed_at is None)
+            and not self._grant_backed(action.action_id)
         ):
             raise ValueError("external action is not confirmed")
         self._event(

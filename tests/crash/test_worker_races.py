@@ -10,8 +10,9 @@ dead job, priority order respected.
 
 from __future__ import annotations
 
-from harness.config import AgentSettings
+from harness.config import AgentSettings, ContextSettings
 from harness.store import events, jobs, tasks
+from harness.tools.gateway import ToolGateway
 
 BUDGETS = AgentSettings().budget_snapshot()
 TRACE = "trace_race"
@@ -119,3 +120,74 @@ def test_an_interrupted_job_is_released_without_a_strike(database):
     released = jobs.get(database, job_id)
     assert released.status == "queued"
     assert released.attempts == claimed.attempts - 1
+
+
+async def test_a_task_whose_driving_job_dies_does_not_stay_alive_forever(
+    database, tmp_path, fake_llm, monkeypatch
+):
+    """A dead `agent_step` leaves nobody to advance or end its task.
+
+    `reconcile` already covers the two other ways a task is orphaned — process
+    restart, and an in-process retry after a worker died mid-dispatch, whose
+    comment in `loop.py` says it exists so a task is not "stranded until the
+    next process restart". The third way had no trigger: when the job itself
+    dies, `run_and_reschedule` is never called again, so nothing reconciles.
+    `task_a86c2e43` (2026-08-06) sat in `planning` for 2h29m after its job
+    died at 17:32, until an unrelated deploy restarted the container.
+    """
+    from harness.jobs.worker import ActivityTracker, Worker
+    from harness.tools.builtin import build_registry
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    registry = build_registry(write_file_max_bytes=262144)
+    task = tasks.create(database, goal="Hi Nous", budgets=BUDGETS, trace_id=TRACE)
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+
+    async def unreachable(*args, **kwargs):
+        raise RuntimeError("503 Service Unavailable")
+
+    monkeypatch.setattr("harness.agent.loop.run_and_reschedule", unreachable)
+
+    worker = Worker(
+        database,
+        fake_llm,
+        activity=ActivityTracker(),
+        idle_seconds=0,
+        max_attempts=1,
+        agent_registry=registry,
+        agent_gateway=ToolGateway(database, registry, workspace),
+        context_settings=ContextSettings(),
+        workspace=workspace,
+    )
+    await worker.run_once()
+
+    agent_job = next(j for j in jobs.list_all(database) if j.kind == "agent_step")
+    assert agent_job.status == "dead", "the test must actually kill the job"
+    assert tasks.get(database, task.task_id).status in tasks.TERMINAL_STATUSES, (
+        "the task outlived the only thing that could advance it"
+    )
+
+
+def test_the_configured_retry_backoff_reaches_the_queue(database, settings, fake_llm):
+    """The spacing is worthless if the worker never passes it on.
+
+    `jobs.fail` defaults `retry_backoff_s` to 0 so the store's own tests can
+    assert the cap-then-die contract without waiting on a clock. That default
+    is exactly how this repair could sit correct in the store and absent in
+    production, so the wiring is asserted rather than assumed — along with the
+    shipped value actually covering the outage that motivated it.
+    """
+    from harness.api.services import build_services
+    from harness.config import JobSettings
+
+    services = build_services(settings=settings, database=database, llm=fake_llm)
+
+    assert services.worker.retry_backoff_s == settings.jobs.retry_backoff_s
+
+    shipped = JobSettings()
+    span = sum(shipped.retry_backoff_s * 2**n for n in range(shipped.max_attempts - 1))
+    assert span >= 32, (
+        "attempts must span a llama.cpp cold start, measured at 32s on 2026-08-06; "
+        f"this configuration spans {span}s"
+    )

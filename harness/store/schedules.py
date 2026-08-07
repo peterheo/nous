@@ -41,6 +41,7 @@ class TaskTemplate:
     goal_template: str
     purpose: str
     budget_overrides: dict[str, int] | None
+    message_class_id: str | None
     created_at: str
     disabled_at: str | None
 
@@ -77,6 +78,7 @@ def _template(row: sqlite3.Row) -> TaskTemplate:
             if row["budget_overrides_json"] is not None
             else None
         ),
+        message_class_id=row["message_class_id"],
         created_at=row["created_at"],
         disabled_at=row["disabled_at"],
     )
@@ -123,6 +125,7 @@ def create_template(
     budget_overrides: dict[str, int] | None,
     budget_defaults: dict[str, int],
     trace_id: str,
+    message_class_id: str | None = None,
     after_change: InjectionHook | None = None,
 ) -> TaskTemplate:
     if not _NAME.fullmatch(name.strip()):
@@ -133,15 +136,23 @@ def create_template(
     template_id = new_id("template")
     now = utc_now()
     with transaction(database) as connection:
+        if message_class_id is not None:
+            message_class = connection.execute(
+                "SELECT status FROM message_classes WHERE class_id = ?",
+                (message_class_id,),
+            ).fetchone()
+            if message_class is None or message_class["status"] != "active":
+                raise ValueError("message class is not active")
         connection.execute(
             "INSERT INTO task_templates(template_id, name, goal_template, purpose, "
-            "budget_overrides_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "budget_overrides_json, message_class_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 template_id,
                 name.strip(),
                 goal_template.strip(),
                 purpose.strip(),
                 _canonical(validated) if validated is not None else None,
+                message_class_id,
                 now,
             ),
         )
@@ -151,7 +162,11 @@ def create_template(
             connection,
             trace_id=trace_id,
             event_type="task_template_created",
-            payload={"template_id": template_id, "name": name.strip()},
+            payload={
+                "template_id": template_id,
+                "name": name.strip(),
+                "message_class_id": message_class_id,
+            },
         )
         row = connection.execute(
             "SELECT * FROM task_templates WHERE template_id = ?", (template_id,)

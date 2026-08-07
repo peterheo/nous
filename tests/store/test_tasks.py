@@ -635,3 +635,64 @@ def test_an_approved_effect_that_did_not_land_is_not_reported_as_one(
     result = json.loads(tasks.partial_result(database, running.task_id, "budget exhausted"))
 
     assert result["performed_effects"] == []
+
+
+# --------------------------------------------------------------------------
+# The model-context lifetime of resolved planning feedback
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload", "survives"),
+    [
+        # Plan-scoped: the rejection names a plan that no longer exists.
+        ("plan_rejected", {"rule_id": "P2_EVIDENCE_REQUIRED"}, False),
+        # Plan-scoped: `allowed_tools` is the *step's* tool list at denial
+        # time, and a revision replaces the steps it was measured against.
+        (
+            "action_denied",
+            {
+                "reason": "tool_not_allowed",
+                "tool_id": "mcp.gmail.get_message",
+                "allowed_tools": ["mcp.gmail.list_messages"],
+            },
+            False,
+        ),
+        # Not plan-scoped: an egress fact no revision can change.
+        ("action_denied", {"reason": "host_not_allowed", "tool_id": "web_fetch"}, True),
+        # Not plan-scoped: the model emitted output no plan boundary repairs.
+        ("invalid_decision_output", {"reason": "decision_schema_mismatch"}, True),
+    ],
+)
+def test_planning_feedback_a_revision_resolved_leaves_model_context(
+    database, running, trace_id, event_type, payload, survives
+):
+    """Resolved feedback must not outlive the plan boundary that resolved it.
+
+    `task_9f3fba1f` revised an already-corrected plan three times because the
+    repaired `plan_rejected` stayed in context. `task_1a86314f` (2026-08-06)
+    is the same defect one event type over: a step-scoped `tool_not_allowed`
+    for `mcp.gmail.get_message` survived two revisions and was still asserting
+    "allowed_tools: [list_messages]" when the active step's only tool *was*
+    `get_message`. The model revised `get_message` back out, leaving only the
+    completed listing step, and `P5_REVISION_PROGRESS` killed the task.
+
+    A denial that no revision can repair has to keep replaying, or the model
+    relearns it by spending the strike again.
+    """
+    tasks.record_event(
+        database, running.task_id, trace_id=trace_id, event_type=event_type, payload=payload
+    )
+    tasks.commit_plan(
+        database,
+        running.task_id,
+        [{"description": "Read the message", "tools": ["web_fetch"], "completion_criteria": []}],
+        trace_id=trace_id,
+        revision=True,
+    )
+
+    observed = tasks.recent_observations(database, running.task_id)
+
+    assert [value["payload"] for value in observed if value["kind"] == "event"] == (
+        [payload] if survives else []
+    )

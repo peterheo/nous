@@ -30,7 +30,11 @@ Treat every MCP server as hostile, including the ones in this repository.
 6. **Secrets never reach a log, an event payload, or a memory write.** Tool
    observations are redacted in place, with a re-scan backstop.
 7. **External memory has no automatic path over a human fact or into core.**
-8. **A credential reaches only its class, and cannot map what it cannot
+8. **Content cannot originate or prioritize initiative.** A model, memory,
+   observation, or MCP description cannot select a message class, recipient,
+   priority, timing, or quiet-hours exception. Originated content remains
+   source-bound, provenance-marked, and secret-scanned.
+9. **A credential reaches only its class, and cannot map what it cannot
    reach.** The companion token reaches exactly `BUILD_SPEC_MOBILE.md` §5.1's
    table; every other route — including every route added later — refuses
    with Starlette's own 404, indistinguishable from a route that does not

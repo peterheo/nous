@@ -1,14 +1,35 @@
 # BUILD_SPEC_PHASE9 — Earned Autonomy: Standing Grants (v1)
 
-**STATUS: RATIFIED 2026-07-24, ENTRY GATE CLOSED.** Written 2026-07-19
+**STATUS: RATIFIED 2026-07-24; ENTRY GATE WAIVED 2026-08-05; M34–M37
+COMPLETE.** The §0 entry gate below reserved a waiver to "a future
+recorded operator decision", and on 2026-08-05 the operator took it:
+items 2 and 3 were unsatisfied — the clean-fire window stood well short
+of 30 and the corrections re-arm could not close before 2026-08-08 —
+and M36–M37 were built anyway, by direction, with `[grants].enabled`
+set true in the deployed configuration. The `DECISIONS.md` entry of
+that date is the recorded governance change (the M17 pattern).
+
+Two things the waiver did **not** do, stated here because a reader
+arriving at §0 will otherwise assume it did. It did not touch §9: every
+stop line binds, and the granting surface still refuses an ineligible
+pair. It did not confirm any threshold: every numeric value in this
+document remains a provisional placeholder, and the M34 re-ratification
+against real evidence is still owed. The measured consequence is that
+the shipped surface can issue no grant at all — the live ledger reports
+zero eligible pairs across 76 — so "enabled" currently means an empty
+standing path, and the first real grant still waits on evidence.
+
+Written 2026-07-19
 as forward planning at the operator's request; ratified as the
 normative spec for standing-grant scope by operator direction on
 2026-07-24 (the M17 pattern: the `DECISIONS.md` entry of that date is
 the recorded governance change, together with the `CLAUDE.md`
 amendments and this renaming). Ratification confers document authority
-only. Unlike Phase 8, the §0 entry gate is **not waived**: no Phase 9
-code may be written until every §0 item passes — or a future recorded
-operator decision waives it — and the M34 entry-time re-ratification
+only. Unlike Phase 8, the §0 entry gate was **not waived at
+ratification**: no Phase 9 code could be written until every §0 item
+passed — or a future recorded operator decision waived it, which is
+what the 2026-08-05 decision above did — and the M34 entry-time
+re-ratification
 against real evidence still MUST occur and remains the act that
 confirms or replaces every numeric threshold, all of which are
 **provisional placeholders** until then. This is the highest-stakes
@@ -40,7 +61,11 @@ SHOULD deviations need a `DECISIONS.md` note.
 
 ## 0. Entry Gate, Provenance, and Ground Rules
 
-**Entry gate (MUST).** Implementation (M35) MUST NOT begin until:
+**Entry gate (MUST) — WAIVED 2026-08-05 for M36–M37.** The four items
+below stand as the written requirement and as the record of what was
+skipped; items 1 and 4 held, items 2 and 3 did not. Nothing here is
+retroactively marked satisfied. Implementation MUST NOT have begun
+until:
 
 1. Entire prior suite and all posture reports green; full `RISKS.md`
    review at this gate recorded.

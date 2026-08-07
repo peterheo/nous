@@ -93,6 +93,339 @@ storage, Q5 biometric on task creation) are unblocked for now: Q3 is answered
 by spec §4's config-plus-restart shape, which MB1 implements, and Q5 is
 app-side and does not arise until MB4.
 
+## Initiative is enabled with one ratified class (2026-08-07)
+
+`[initiative].enabled` moves false → true by operator direction, to give a
+scheduled mailbox watcher a way to reach the operator without being asked
+first. Under the 2026-08-06 entry-gate waiver this is the second of the two
+acts that waiver left open; ratifying each class remains the other, and exactly
+one is ratified: `parked_action_reminder`, priority `timely`, daily budget 3.
+The four remaining classes stay unratified, so nothing else can compose.
+
+`parked_action_reminder` rather than `schedule_digest` because of what the
+watcher actually does today. `mcp.gmail.list_messages` carries
+`confirmation_policy: "always"` and no grant covers it, so every fire parks at
+`waiting_for_user` with a pending action; the class whose contract names an
+action and its status is the one that describes that state truthfully. When the
+listing shape becomes grant-eligible the fires will complete instead of
+parking, and the template should be rebound to `schedule_digest` then — a
+template is created, not edited, so that is a new template and a new schedule.
+
+Every threshold in `[initiative]` remains a provisional placeholder. The M42
+re-ratification against real evidence is owed and unaffected by this; enabling
+the switch is not a substitute for it, and the budgets here (3 per class
+against a global 6) were picked to match a three-fire daily cadence, not
+measured.
+
+**What this does not grant.** Initiative is single-recipient and pull-only in
+practice: `reserve_delivery` sets `delivered_at` and the message appears in
+`initiative inbox`. There is no push transport, no new provider, and no new
+egress host. Message content stays bounded by `CompositionSource` — class
+title, goal, task status, tool id, action status, source refs, and for
+narrative classes one model field summarizing only those durable facts. No
+observation, tool result, or external content reaches a message, so the watcher
+can report that mail is waiting on a confirmation and never what the mail said.
+
+**CLI repair.** `harness/cli/schedule.py template-add` gained
+`--message-class`. The store validated the field, the API model carried it, and
+the router passed it through from the day Phase 11 landed; only the CLI dropped
+it, so every template held a null class and `pending_message_action` — which
+joins on that column — could never return an action. The whole initiative path
+was unreachable from the operator's only surface, and failed by silently
+composing nothing rather than by erroring. Repair, not augment: no new
+mechanism, one existing field carried the rest of the way.
+
+## Job retries are spaced, and a driverless task is ended (2026-08-06)
+
+Two repairs from one operator question about three dead jobs. Mechanism in
+`build_history/phase5/analysis/COLD_START_JOB_DEATH_2026-08-06.md`.
+
+**Retry spacing.** `[jobs].max_attempts` moves 2 → 4 and gains
+`retry_backoff_s = 8.0`, deferring retry n by `retry_backoff_s * 2 ** (n - 1)`.
+The threshold is measured, not chosen: `llama-gen` took 32s from process start
+to serving on 2026-08-06, and every request inside that window is a 503. Four
+attempts span 56s. The prior setting spent both of its attempts on the next
+250ms poll, so the covered window was ~1.5s and a cold start was always fatal.
+This is provisional on one measurement of one model on one host, and wants
+re-measuring if any of the three changes — it is a tuning number, not a
+governed switch, and no stop line speaks to it.
+
+**Ending a task whose driver died.** A dead `agent_step` job is never claimed
+again, so nothing advances or ends its task; `task_a86c2e43` sat in `planning`
+for 2h29m until an unrelated restart. `reconcile` was the obvious candidate and
+is the wrong one — on a live task it acts only past the deadline, which is 30
+minutes out when the job dies seconds in. The worker now ends the task through
+the same checkpoint-then-`force_expire` path reconciliation already used, and
+`expire_past_deadline` is renamed `expire_with_partial_result` because its
+trigger is no longer only a deadline.
+
+Two things this deliberately does not do. It does not add a second recovery
+mechanism beside `reconcile`: both now call one function, and the worker's
+trigger is the narrow "this specific job just died", not a periodic sweep — a
+periodic reconcile would be unsafe, because reconciliation assumes nothing is
+executing, which is true at startup and false mid-flight. And it does not
+change what a stopped task owes the operator: `partial_result` still reports
+every confirmed effect, which is what makes ending promptly safer than
+stranding.
+
+## Plan-scoped denials expire at the plan boundary (2026-08-06)
+
+`task_1a86314f` died on `P5_REVISION_PROGRESS` because a `tool_not_allowed`
+denial of `mcp.gmail.get_message` stayed in `recent_observations` across two
+plan revisions, until the model was holding an active step whose only tool was
+`get_message` beside its own context saying that tool was not allowed. The full
+mechanism is in
+`build_history/phase5/analysis/STALE_DENIAL_IN_CONTEXT_2026-08-06.md`.
+
+The remedy is the one already applied to `plan_rejected` after `task_9f3fba1f`,
+extended to the second event shape that carries the same scoping. It is a
+repair of an existing filter's boundary predicate, not a new path: no flag, no
+fallback, no branch in the agent loop.
+
+The line drawn, since this decides what the model stops being told: an
+`action_denied` expires at a plan boundary **only** when its reason is
+`tool_not_allowed`, because that reason's `allowed_tools` payload is
+`sorted(step.tools)` for the step active at denial time (`graph.py`), and a
+revision replaces the steps it was measured against. The event is then not
+merely stale but false, and it argues against the repair the harness itself
+prescribed. Every other reason is retained unchanged — `host_not_allowed` is an
+egress fact, `path_denied` a workspace fact, and neither is repaired by
+replanning; dropping them would make the model relearn each by spending the
+strike again. The audit row is untouched in both cases, exactly as the
+`plan_rejected` change left it: this governs model-context lifetime only, never
+what the `events` table records.
+
+Not a widening of authority. Nothing here admits a tool, relaxes a policy, or
+changes what the step allowlist permits — the denial that fired was correct and
+still fires identically. What changes is only how long its imperative payload
+is replayed to the model.
+
+Alongside it, both Gmail tool descriptions now name the envelope key they
+return (`results`, `message`) and the one or two paths a completion criterion
+needs. Contract invariant 1 says downstream reads one envelope and never a
+provider-specific one; the descriptions named per-message fields but no
+envelope, which left Google's own `messages` as the only naming a planner could
+see, and it took it. This changes each tool's MCP snapshot and therefore
+required re-acking both on deploy — drift detection working as designed, not a
+side effect to suppress. Both drifted and were re-acked on 2026-08-06; neither
+carries a policy override, so nothing was reverted, and no grant existed to
+forfeit. Verification:
+`build_history/phase5/verification/GMAIL_DENIAL_REPAIR_2026-08-06.md`.
+
+## Gmail read bridge implemented, not attached (2026-08-06)
+
+The operator directed read access to Gmail, specified that its OAuth follow the
+calendar's arrangement, and asked for the bridge and its MCP tools alone. This
+entry is the product-goal authority record for the v1 choices, made before the
+code as the calendar's was.
+
+**Read-only, and structurally so.** The catalog is exactly `list_messages` and
+`get_message` under the `gmail.readonly` scope. No send, modify, trash, or
+label tool exists, and no write path exists in the file to be enabled later. A
+mail *send* capability remains separately barred: `POST /grants` refuses an
+outbound-communication data category outright, and Phase 3 §9's
+email/messaging stop line is unamended.
+
+**One OAuth client, two refresh tokens.** The credential is the same
+three-field shape from the same Google OAuth client as the calendar's, but a
+separate refresh token consented to `gmail.readonly` alone, under its own
+credential ref. Google binds granted scopes to the refresh token, so
+re-consenting the existing token to cover both scopes would give the calendar
+bridge mailbox authority and the mail bridge calendar authority. Two tokens
+keep each bridge holding only what it needs; the operator's instruction is
+read as naming the client, not the token.
+
+**Metadata only, enforced in the projection.** `BUILD_SPEC_PHASE7.md` §9 bars
+extracting mail bodies, attachments, or binary content in v1. `format=metadata`
+is the request-side half; the projection is the half that binds, naming every
+emitted field so a provider answering with more than was asked for changes
+nothing. Six fields leave a listing — `message_id`, `thread_id`, `from`,
+`subject`, `received_at`, `label_ids`; `get_message` adds `to`, `cc`, and
+Gmail's `snippet`.
+
+The snippet is the one judgment call in that set. It is a provider-generated
+preview of roughly 200 characters, not a body, so it is read as inside the stop
+line — and it is confined to the single-message detail read, never the listing,
+for the same reason calendar prose was removed from listings after
+`task_e1b96871`: a detector hit anywhere inside a `results[]` item costs the
+caller that whole item. If the operator reads §9 more strictly, deleting the
+field is a one-line change with no other consequence.
+
+**Not attached, and not ingesting.** No credential, `mcp_servers` row, tool
+policy, snapshot ack, ingest source, or memory path was created. Attachment is
+a separate operator ceremony, as it was for the calendar. Mail metadata cannot
+reach durable memory at all yet: no adapter projects this shape and no
+`source_type` in `0006_ingest.sql` fits, both of which need their own decision.
+
+No dependency, spec, stop line, confirmation policy, or egress allowlist entry
+changed. Like the calendar bridge, this one dials Google from its own process
+under an argv-pinned origin rather than through `harness/tools/egress`, so the
+existing host allowlist is not involved. The OAuth refresh logic is duplicated
+from `gcal_bridge.py` deliberately — `http_bridge.py` names authentication as
+what stays in the provider adapter — and extracting a shared module would mean
+editing the live calendar bridge; that is left as a follow-up.
+
+## Phase 11 entry gate waived; implement dormant initiative before Phase 10 (2026-08-06)
+
+The operator directed Phase 11 to be implemented first and explicitly approved
+recording the waiver required by `BUILD_SPEC_PHASE11.md` §0. The direction is
+an ordering and governance decision, not a claim that the gate passed.
+
+Items 1 and 2 were unsatisfied. Phase 9's completion work is still dirty in
+this checkout and a current `/grants` integration check hung; Phase 8 lifecycle
+is disabled, its live digest history is empty, Phase 10 does not exist, and
+there is consequently no 14-day pull-side latency record or concrete late-read
+cost. The entry evidence memo records those facts without marking them green.
+
+The operator re-ratified the quiet-hours and no-emergency-class decisions
+against that absence of evidence. The implementation lands dormant:
+`[initiative].enabled = false`, zero ratified message classes, and no proactive
+content in production. Enabling the feature and ratifying each class remain
+separate operator acts. The waiver adds no recipient, provider, egress host, or
+third-party communication and confirms none of the provisional budgets.
+
+The declined alternative remains pull-only forever. Current evidence favors
+it, but the operator knowingly chose to build the closed, dormant capability
+now.
+
+## Phase 9 entry gate waived; M36–M37 built and grants enabled live (2026-08-05)
+
+The operator directed that Phase 9 be implemented and the §0 entry gate
+bypassed, and — asked how far the bypass ran — chose to enable `[grants]` in the
+deployed configuration as well. `BUILD_SPEC_PHASE9.md` §0 reserves exactly this
+move to "a future recorded operator decision"; this entry is that record, and
+the spec's status block carries the same text. Governance changes are the
+operator's call, and this one was made with the evidence in front of it.
+
+**What was waived, precisely.** Items 1 and 4 held: the prior suite and posture
+reports were green and M34's governance record is complete. Item 2 did not — the
+consecutive clean-fire window stood at 6 of 30 as of 2026-07-28 and no later
+measurement closed it. Item 3 did not — the corrections re-arm cannot close
+before 2026-08-08. Neither is marked satisfied anywhere; the spec's §0 now reads
+as the record of what was skipped rather than as an unmet precondition.
+
+**What was not waived.** The §9 stop lines, all of them. The granting surface
+still refuses a pair that has not earned eligibility, still refuses outbound
+third-party communication by data category, still refuses an un-acked MCP
+snapshot, and still refuses any shape that is not exhaustively bound. Automatic
+graduation, trust transfer, wildcard shapes, and edit-in-place are absent by
+construction, not by configuration. Every numeric threshold remains a
+provisional placeholder; the M34 re-ratification against real evidence is still
+owed before any of them can be called confirmed.
+
+**The stated consequence.** The concern raised before starting, and reaffirmed
+by the direction to proceed: with the live ledger reporting zero eligible pairs
+across 76, `POST /grants` refuses every request that can currently be made.
+Enabling the switch therefore turns on an *empty* standing path — the §0.2
+amendments become operative machinery with nothing to operate on. That is a
+real state, not a broken one: the machinery has to exist before evidence can
+ever be spent on it, and the abuse suite exercises it against fixture grants.
+The first genuine grant still waits on the same evidence the gate measures.
+
+**Design choices worth recording.** The budget is *counted*, not decremented: a
+`grant_usage` row per standing execution, written inside the dispatch
+transaction, with `action_id` as its primary key. Exactly-once is then a
+property of the schema rather than of bookkeeping, and a crash before COMMIT
+consumes nothing. The standing path can only ever clear `requires_confirmation`
+on an action that already required it, so a non-match, a suspended grant, and an
+exhausted budget are all the same code path as before — there is no second
+implementation to keep correct, and `[grants].enabled = false` restores Phase 6
+behavior by leaving the hook absent. The operator names a pair by its ledger
+`shape_sha256` and never writes a shape, which removes the grant-shape drafting
+error from `RISKS.md` rather than mitigating it. Forfeiture on three consecutive
+tool failures is evaluated at resolve time inside the dispatch transaction,
+which is what makes the M37 "forfeiture latency ≤ one dispatch" criterion exact.
+
+**Nothing was removed.** No mechanism was deleted by this work; the M35 surfaces
+were extended, and `standing_grants` gained the writer it shipped without.
+
+## Session resume is opt-in, partition-scoped, and the shell opts in (2026-08-02)
+
+`task_c17aea00` could not answer "What did we discuss last time?" because the
+agent shell created a new session per launch, and `prior_session_context` — the
+mechanism that already carries earlier goals, results, and tool calls into a
+task — is scoped to one session. This records the behavior change, because what
+reaches a task's context is governed, not a preference.
+
+**Resume is opt-in at the API and default at the shell.** `POST /task-session`
+still creates a fresh session when called with no body, so no existing caller
+starts inheriting context; the `resume` flag is what asks for continuity, and
+the response reports `resumed` so the surface can say which happened. Making
+resume the API default would have silently widened context for every caller,
+including future ones. The shell passes `resume=true` on its first request
+because relaunching a terminal is not a new conversation — and `/new`, which
+predates this change, is the opt-out that already existed.
+
+**Resume is partition-scoped.** `sessions.most_recent` takes a partition and
+defaults to `personal`, so resuming can never carry a work conversation into a
+personal one. Phase 8 §6.4 keeps partitions apart and §9 forbids partition
+context from model output or retrieved content; this is an operator act through
+the same closed surface, and it narrows rather than widens by defaulting to the
+conservative partition when nothing is specified.
+
+**Ordering is by activity, so `tasks.create` now touches `last_active_at`.**
+Task sessions commit no turns, so without this the resume order is really
+creation order and a briefly opened shell outranks a session worked in all day.
+The write sits inside the transaction that already validates the session, and it
+deliberately does **not** bump `version`: `version` is the turn-commit
+optimistic lock in BUILD_SPEC §5.1, and moving it from the task path would fail
+an unrelated in-flight chat generation that had observed the transcript
+correctly. None of the three §5.1 contracts is touched or split.
+
+**No new tool and no new context block.** The alternative considered was a
+recall tool reading `turns`/`summaries`. It was rejected: `turns` holds 18 rows
+from chat sessions only, `summaries` is empty and correctly so (the summarize
+job fires on a token budget these sessions never reach), and adding a second
+read path beside `prior_session_context` would have left the starved mechanism
+in place — the repo rule against a new path keeping a broken one alive. This is
+a repair of an existing mechanism, not an augment.
+
+## The lineage promise is now enforced at all three of its call sites (2026-08-01)
+
+`task_075b3f2d` wrote five confirmed calendar events and then died on
+`max_plan_revisions` reporting `completed_steps: []`. Third amendment in this
+line, after 62e2553 and the `task_fab3ee26` amendment above, and the same
+underlying fault each time: `equivalent_step_ids` is the only definition of
+what a step has observed, and code that does not consult it silently disagrees
+with the criteria evaluator.
+
+**New rule `P2_EVIDENCE_NEEDS_A_TOOL`.** An observational criterion on a step
+with an empty tools array is now rejected at commit. `_missing_observation_detail`
+already called this shape unsatisfiable at evaluation time — "the step permits
+none, so an observational criterion can never hold here" — but by then the only
+remedy is a revision, which mints fresh step ids and orphans the receipts, so
+the replacement is unobservable for the same reason and the next revision is
+identical. Commit is the last point where a repair prompt still exists, which
+is the same argument that put `P5_REVISION_PROGRESS` there. The repair names
+both legal alternatives: make the criterion asserted, or declare the tool that
+produces the receipt. A step that genuinely reports on earlier work is
+unaffected — asserted criteria were always the right class for it, and
+`P3_SIDE_EFFECT_VERIFIABILITY`'s repair already said so.
+
+**The revision instruction now states the lineage rule.** "Preserve verified
+progress" does not say how, and how is not guessable from the schema. The
+refusal that provokes the revision says lineage follows description and tools;
+the planner instruction it then receives did not, so `task_075b3f2d` repaired
+its evidence path correctly and wrote the explanation of that repair into the
+description field — the one field it had to leave alone. The instruction now
+says description and tools must both be copied verbatim, and that a criterion
+repair copies the step unchanged.
+
+**`load_observations` and `prepare_decision` now resolve lineage.** Both used a
+literal `step_id` match while `evaluate_criteria` and `refuse_completion` used
+`equivalent_step_ids`. Because a revision replaces every step id, the literal
+test emptied `observed` after **any** revision — including the criterion-only
+repair whose entire promise is that the receipts survive. `active_step_ready`
+went false, criteria were not evaluated, and the model was told nothing had
+been observed. This is why the failing trace shows three consecutive revisions
+with no `complete_step` attempted between them; the prescribed repair had no
+observable effect, so the model kept prescribing it to itself. Standing rule
+from here: **any code deciding what a step has observed goes through
+`equivalent_step_ids`.** There are now four such call sites and no exceptions.
+
+Analysis and event trace:
+`build_history/phase5/analysis/PLAN_REVISION_LINEAGE_2026-08-01.md`.
+
 ## MTP speculative decoding enabled, buying 1.41× decode for 2.1 GiB of VRAM (2026-08-01)
 
 The generation server now runs `--spec-type draft-mtp` against

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import pytest
 
-from harness.config import MemorySettings
+from harness.agent.memory import retrieve_for_task
+from harness.config import AgentSettings, ContextSettings, MemorySettings
 from harness.memory import retrieval
 from harness.memory.retrieval import provenance_label
-from harness.store import memories
+from harness.store import events, memories, tasks
 
 TRACE = "trace_memory"
 
@@ -164,3 +165,83 @@ async def test_provenance_and_trust_tier_survive_retrieval(
 
     (scored,) = await search(database, fake_llm, "Project Alpha Postgres")
     assert retrieval.trust_tier(scored.memory) == tier
+
+
+# --------------------------------------------------------------------------
+# Retrieval reuse inside one task (invariant 10)
+# --------------------------------------------------------------------------
+
+
+def agent_task(database, goal="What database does Project Alpha use?"):
+    return tasks.create(
+        database,
+        goal=goal,
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id=TRACE,
+    )
+
+
+async def retrieve(database, fake_llm, task):
+    return await retrieve_for_task(
+        database,
+        fake_llm,
+        task,
+        memory_settings=MemorySettings(),
+        context_settings=ContextSettings(),
+        query_prefix="",
+        trace_id=TRACE,
+    )
+
+
+def retrieval_events(database):
+    return [
+        event
+        for event in events.list_events(database)
+        if event.type == "memory_retrieval_completed"
+    ]
+
+
+async def test_task_retrieval_is_reused_while_the_memory_corpus_is_unchanged(database, fake_llm):
+    """An agent task retrieves the same memories every iteration because its
+    goal does not change. Recomputing them costs an embedding round trip and,
+    in the deployment, a relevance-judge call — measured at 2.2s and ~20% of
+    an interactive task's wall clock on 2026-08-01. Reuse must be invisible in
+    what reaches context, and still audited."""
+    write(database, "Project Alpha runs on GCP")
+    await embed_all(database, fake_llm)
+    task = agent_task(database)
+
+    first = await retrieve(database, fake_llm, task)
+    embed_calls = len(fake_llm.embed_calls)
+    second = await retrieve(database, fake_llm, task)
+
+    assert first
+    assert [item.source_id for item in second] == [item.source_id for item in first]
+    assert [item.content for item in second] == [item.content for item in first]
+    assert len(fake_llm.embed_calls) == embed_calls
+    recorded = retrieval_events(database)
+    assert len(recorded) == 2
+    assert "cached" not in recorded[0].payload
+    assert recorded[1].payload["cached"] is True
+    assert recorded[1].payload["admitted_memory_ids"] == recorded[0].payload["admitted_memory_ids"]
+
+
+async def test_a_memory_written_mid_task_invalidates_the_reused_retrieval(database, fake_llm):
+    """Reuse must never outlive the corpus it was computed from. A fact
+    written, superseded, or deleted while the task runs has to reach the next
+    iteration, so any change to the memory rows forces a fresh retrieval."""
+    write(database, "Project Alpha runs on GCP")
+    await embed_all(database, fake_llm)
+    task = agent_task(database)
+    first = await retrieve(database, fake_llm, task)
+
+    write(database, "Project Alpha stores data in Postgres", subject="project.alpha.storage")
+    await embed_all(database, fake_llm)
+    embed_calls = len(fake_llm.embed_calls)
+    second = await retrieve(database, fake_llm, task)
+
+    assert len(fake_llm.embed_calls) > embed_calls
+    admitted = {item.source_id for item in second}
+    assert admitted > {item.source_id for item in first}
+    assert any("Postgres" in item.content for item in second)
+    assert "cached" not in retrieval_events(database)[-1].payload

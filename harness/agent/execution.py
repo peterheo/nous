@@ -35,7 +35,7 @@ __all__ = [
     "deny_decision_or_revise",
     "evaluate_criteria",
     "execute_action",
-    "expire_past_deadline",
+    "expire_with_partial_result",
     "fingerprint_count",
     "ingest_completed_action",
     "prepare_write",
@@ -105,15 +105,18 @@ def active_step_hint(step: tasks.PlanStep | None) -> dict[str, Any]:
     }
 
 
-def expire_past_deadline(
+def expire_with_partial_result(
     database: Database, task: tasks.Task, *, trace_id: str, summary: str
 ) -> None:
     """Check-point what the task has, then expire it with a partial result.
 
-    Both callers — the iteration's budget check and startup reconciliation —
-    must write the checkpoint before expiring, so the partial result is
-    assembled from durable state rather than from whatever the caller happens
-    to hold. Only the summary differs between them.
+    Every caller must write the checkpoint before expiring, so the partial
+    result is assembled from durable state rather than from whatever the caller
+    happens to hold. Only the summary differs between them: the iteration's
+    budget check, startup reconciliation, and a worker whose `agent_step` job
+    has died. `force_expire` is the instrument because it is the one transition
+    §6.1 allows from any non-terminal state, and a task can be orphaned from
+    several.
     """
     tasks.write_checkpoint(database, task.task_id, reason="read_interval", trace_id=trace_id)
     tasks.force_expire(
@@ -127,7 +130,7 @@ def expire_past_deadline(
 def budget_failure(database: Database, task: tasks.Task, *, trace_id: str) -> bool:
     reason = None
     if tasks.is_past_deadline(task):
-        expire_past_deadline(database, task, trace_id=trace_id, summary="deadline exceeded")
+        expire_with_partial_result(database, task, trace_id=trace_id, summary="deadline exceeded")
         return True
     for spent_key, budget_key in (
         ("steps", "max_steps"),

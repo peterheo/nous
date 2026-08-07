@@ -62,6 +62,15 @@ class CorrectionCreate(BaseModel):
     kind: Literal["undo", "edit", "flag", "revoke_context"]
 
 
+class GrantCreate(BaseModel):
+    # The operator names an eligible pair by its ledger digest and never writes
+    # a shape: the shape granted is the one the evidence was earned against
+    # (BUILD_SPEC_PHASE9 §6.3), so it cannot be widened by a typo.
+    tool_id: str
+    shape_sha256: str
+    daily_budget: int | None = None
+
+
 class MemoryResponse(BaseModel):
     memory_id: str
     type: str
@@ -106,6 +115,10 @@ class TaskCreate(BaseModel):
     session_id: str | None = None
 
 
+class TaskSessionCreate(BaseModel):
+    resume: bool = False
+
+
 class TaskConfirm(BaseModel):
     action_id: str
 
@@ -140,6 +153,7 @@ class TemplateCreate(BaseModel):
     goal_template: str
     purpose: str
     budget_overrides: dict[str, int] | None = None
+    message_class_id: str | None = None
 
 
 class ScheduleCreate(BaseModel):
@@ -147,6 +161,12 @@ class ScheduleCreate(BaseModel):
     cron_expr: str
     enabled: bool = False
     overlap_policy: str = "skip"
+
+
+class InitiativeClassCreate(BaseModel):
+    class_id: str
+    daily_budget: int | None = None
+    priority: str
 
 
 class IngestSourceCreate(BaseModel):

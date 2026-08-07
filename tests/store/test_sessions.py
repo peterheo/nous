@@ -12,8 +12,9 @@ import sqlite3
 
 import pytest
 
+from harness.config import AgentSettings
 from harness.ids import new_id
-from harness.store import events, sessions, summaries
+from harness.store import events, sessions, summaries, tasks
 from tests.support.crash import Crash, crash_now
 
 
@@ -182,6 +183,49 @@ def test_an_unknown_partition_is_refused_and_the_default_is_conservative(databas
     assert sessions.partition_of(database, "sess_missing") == "personal"
 
 
+def test_most_recent_returns_nothing_before_any_session_exists(database):
+    assert sessions.most_recent(database) is None
+
+
+def test_most_recent_follows_activity_not_creation_order(database):
+    """A resumed conversation is the one last spoken in, not the one last opened."""
+    first = sessions.create(database)
+    second = sessions.create(database)
+
+    assert sessions.most_recent(database).session_id == second.session_id
+
+    # Committing a turn touches last_active_at, which must move the older
+    # session back to the front — otherwise resuming picks an abandoned shell.
+    commit(database, first)
+
+    assert sessions.most_recent(database).session_id == first.session_id
+
+
+def test_creating_a_task_makes_its_session_the_one_to_resume(database, trace_id):
+    """Task sessions commit no turns, so task creation is their only activity signal.
+
+    Without this the resume order is really creation order, and a briefly
+    opened shell outranks a conversation that has been worked in all day.
+    """
+    worked_in = sessions.create(database)
+    opened_later = sessions.create(database)
+    assert sessions.most_recent(database).session_id == opened_later.session_id
+
+    tasks.create(
+        database,
+        goal="Where should I eat in Barcelona",
+        budgets=AgentSettings().budget_snapshot(),
+        session_id=worked_in.session_id,
+        trace_id=trace_id,
+        enqueue=False,
+    )
+
+    assert sessions.most_recent(database).session_id == worked_in.session_id
+    # Activity is not a transcript edit: the optimistic lock guarding turn
+    # commit (§5.1) must not move, or an in-flight chat generation loses its race.
+    assert sessions.get(database, worked_in.session_id).version == worked_in.version
+
+
 def test_recent_lists_activity_first_with_a_derived_title(database, trace_id):
     """Session discovery for multi-device resume (BUILD_SPEC_MOBILE §5.2).
 
@@ -225,3 +269,17 @@ def test_recent_lists_activity_first_with_a_derived_title(database, trace_id):
     long_open = sessions.create(database)
     commit(database, long_open, "x" * 200, "noted")
     assert sessions.recent(database, limit=1)[0].title == "x" * 80
+
+
+def test_most_recent_is_scoped_to_one_partition(database, trace_id):
+    """Resuming must never carry a work conversation into a personal one."""
+    personal = sessions.create(database, partition="personal")
+    work = sessions.create(database, partition="work")
+
+    # The default is the conservative partition, not "whatever was newest".
+    assert sessions.most_recent(database).session_id == personal.session_id
+    assert sessions.most_recent(database, partition="personal").session_id == personal.session_id
+    assert sessions.most_recent(database, partition="work").session_id == work.session_id
+
+    with pytest.raises(ValueError, match="unknown partition"):
+        sessions.most_recent(database, partition="secret")

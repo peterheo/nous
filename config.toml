@@ -62,7 +62,12 @@ relevance_judge_enabled = true
 
 [jobs]
 idle_seconds_before_p2 = 10
-max_attempts = 2
+# Retry n waits retry_backoff_s * 2**(n-1): 8s, 16s, 32s, spanning 56s. The
+# bound that matters is a llama.cpp cold start — 32s for Qwen3.6-27B on
+# 2026-08-06, every request inside it a 503. Two undelayed attempts spent both
+# on the next 250ms poll and killed task_a86c2e43 1.5s after it was created.
+max_attempts = 4
+retry_backoff_s = 8.0
 # Upper bound on how often the idle worker scans for due summarize/consolidate
 # /lifecycle work. Nothing here is latency-sensitive, and the scan takes a
 # write lock, so it is throttled well below the 250 ms poll interval.
@@ -175,16 +180,36 @@ digest_max_items = 20
 partition_default = "personal"
 
 [grants]
-# Phase 9 lands dormant. M35 (corrections capture and the trust ledger) is
-# built; M36's standing path does not exist, so `enabled` gates nothing yet
-# and flipping it changes no behavior. Every threshold below is a PROVISIONAL
-# PLACEHOLDER: the 2026-07-25 entry disposition measured 0 of 30 unattended
-# scheduled fires and could not measure a correction rate at all. M36 stays
-# gated until item 2 re-arms and 14 days of corrections data exist
-# (DECISIONS.md 2026-07-25).
-enabled = false
+# Phase 9 is complete and enabled by operator direction (DECISIONS.md
+# 2026-08-05), with the §0 entry gate waived: items 2 and 3 were unmet — the
+# clean-fire window stood at 6 of 30 and the corrections re-arm could not close
+# before 2026-08-08 — and M36–M37 were built anyway.
+#
+# What `enabled = true` currently does: nothing observable. A grant can only be
+# created for a pair the ledger reports eligible, and the live ledger reports
+# zero eligible pairs across 76, so `POST /grants` refuses every request that
+# can be made today and the standing path stays empty. Turning this off again
+# restores Phase 6 behavior exactly — the gateway simply builds no standing
+# path, so there is no second code path to disable.
+#
+# Every threshold below is still a PROVISIONAL PLACEHOLDER. The M34 entry-time
+# re-ratification against real evidence is owed and remains the act that
+# confirms or replaces each of them; the waiver did not do it.
+enabled = true
 eligibility_min_clean = 30
 eligibility_min_days = 14
 eligibility_max_corrections = 0
 default_daily_budget = 5
 global_daily_standing_cap = 20
+
+[initiative]
+# Phase 11 is implemented under the recorded 2026-08-06 entry-gate waiver.
+# Enabled 2026-08-07 by operator direction (DECISIONS.md) to give the mailbox
+# watcher a way to reach the operator; ratifying each class remains a separate
+# act, and `parked_action_reminder` is the only one ratified. These budgets are
+# still provisional placeholders pending the M42 re-ratification.
+enabled = true
+quiet_hours = ["22:30", "07:30"]
+global_daily_budget = 6
+default_class_daily_budget = 2
+inbox_retention_days = 90

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from harness.ids import new_id, utc_now
 from harness.serialization import canonical_json as _canonical
 from harness.store import events
+from harness.store import grants as grant_store
 from harness.store.db import Database, transaction
 
 _SERVER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -196,6 +197,16 @@ def set_enabled(database: Database, identifier: str, enabled: bool, *, trace_id:
             event_type="mcp_server_enabled" if enabled else "mcp_server_disabled",
             payload={"name": row["name"], "server_id": row["server_id"]},
         )
+        if not enabled:
+            # Phase 9 §6.6: the standing authority goes down with the server,
+            # in the same transaction that took the server down. Re-enabling
+            # does not bring it back — reinstatement is an operator act.
+            grant_store.suspend_for_server(
+                connection,
+                server_name=row["name"],
+                reason="server_disabled",
+                trace_id=trace_id,
+            )
         updated = connection.execute(
             "SELECT * FROM mcp_servers WHERE server_id = ?", (row["server_id"],)
         ).fetchone()
@@ -250,6 +261,9 @@ def remove_server(
         )
         connection.execute("DELETE FROM mcp_tool_policies WHERE server_id = ?", (row["server_id"],))
         connection.execute("DELETE FROM mcp_servers WHERE server_id = ?", (row["server_id"],))
+        grant_store.suspend_for_server(
+            connection, server_name=row["name"], reason="server_disabled", trace_id=trace_id
+        )
         if after_change is not None:
             after_change(connection)
         events.append(
@@ -437,6 +451,21 @@ def apply_discovery(
                         "tool_name": tool_name,
                     },
                 )
+                # Phase 9 §6.6 extends Phase 5 §6.6: drift already reverts the
+                # policy, and now also forfeits any standing grant on the tool.
+                # This fires whether or not a policy override existed — the
+                # grant was earned against a tool that no longer presents the
+                # same contract, which is exactly the trust that has lapsed.
+                server_row = connection.execute(
+                    "SELECT name FROM mcp_servers WHERE server_id = ?", (server_id,)
+                ).fetchone()
+                if server_row is not None:
+                    grant_store.suspend_for_tool(
+                        connection,
+                        tool_id=f"mcp.{server_row['name']}.{tool_name}",
+                        reason="mcp_drift",
+                        trace_id=trace_id,
+                    )
                 policy = connection.execute(
                     "SELECT * FROM mcp_tool_policies WHERE server_id = ? AND tool_name = ?",
                     (server_id, tool_name),

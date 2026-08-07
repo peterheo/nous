@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from harness.agent.execution import expire_past_deadline
+from harness.agent.execution import expire_with_partial_result
 from harness.ids import new_id
 from harness.store import graph_checkpoints, tasks
 from harness.store.db import Database
@@ -28,7 +28,7 @@ def reconcile(
             continue
         trace_id = new_id("trace")
         if tasks.is_past_deadline(task):
-            expire_past_deadline(
+            expire_with_partial_result(
                 database, task, trace_id=trace_id, summary="deadline exceeded at startup"
             )
             graph_checkpoints.delete_thread(database, task.task_id)

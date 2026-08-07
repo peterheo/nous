@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from harness.api.dependencies import require_operator_context
-from harness.api.models import TaskConfirm, TaskCreate, TaskReply
+from harness.api.models import TaskConfirm, TaskCreate, TaskReply, TaskSessionCreate
 from harness.api.services import Services
 from harness.ids import new_id
 from harness.store import sessions, tasks
@@ -44,8 +44,20 @@ def build_router(services: Services) -> APIRouter:
         return asdict(value)
 
     @router.post("/task-session")
-    async def create_task_session() -> dict[str, str]:
-        return {"session_id": sessions.create(database).session_id}
+    async def create_task_session(
+        request: TaskSessionCreate | None = None,
+    ) -> dict[str, Any]:
+        """Open a conversation, or resume the one last spoken in.
+
+        Resuming is opt-in: `prior_session_context` is scoped to a session, so
+        defaulting to resume would widen what every caller inherits. The shell
+        asks for it because relaunching a terminal is not a new conversation.
+        """
+        if request is not None and request.resume:
+            existing = sessions.most_recent(database)
+            if existing is not None:
+                return {"session_id": existing.session_id, "resumed": True}
+        return {"session_id": sessions.create(database).session_id, "resumed": False}
 
     @router.get("/task/{task_id}")
     async def get_task(task_id: str) -> dict[str, Any]:

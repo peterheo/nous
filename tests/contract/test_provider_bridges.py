@@ -15,6 +15,12 @@ a side channel broke them: a provider that reports a per-item failure beside
 a 200 must become a named failure, not a bad shape, and a fetch must prefer
 freshness rather than require it. `task_64b8ac4a` (2026-07-31) could not read
 pages Exa was holding perfectly good text for.
+
+And by the three Gmail cases. Two carry invariants 1 and 5 for a second
+Google bridge whose pagination is unlike the calendar's — ids first, then a
+metadata read per id — and the third holds a stop line rather than an
+invariant: `BUILD_SPEC_PHASE7.md` §9 forbids extracting mail bodies or
+attachments, and a projection is the only place that can be enforced.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from urllib.parse import parse_qs, urlsplit
 
 # Imported the way the bridges import each other — as top-level modules with
 # `servers/` on sys.path (see conftest.py). Going through the `servers`
@@ -31,6 +38,7 @@ from threading import Thread
 import exa_bridge
 import firecrawl_bridge
 import gcal_bridge
+import gmail_bridge
 import pytest
 import search_bridge
 from http_bridge import BridgeError, UpstreamHTTPError, base_origin, redact
@@ -39,6 +47,8 @@ CREDENTIAL = "sk-live-abcdef0123456789"
 REFRESH_TOKEN = "1//refresh-abcdef0123456789"
 ACCESS_TOKEN = "ya29.access-abcdef0123456789"
 EVENT_ID = "abc123def456"
+MESSAGE_ID = "18c2a9f5e6b7d1a2"
+THREAD_ID = "18c2a9f5e6b7d1a0"
 
 
 class FakeProvider:
@@ -215,6 +225,34 @@ def calendar_config(origin):
     import argparse
 
     return argparse.Namespace(api_base=origin, token_base=origin, calendar="primary")
+
+
+@pytest.fixture
+def gmail_credential(monkeypatch):
+    """The same OAuth JSON and cleared token cache, for the mail bridge.
+
+    The two Google bridges hold their access tokens in separate process
+    globals precisely because they hold separate refresh tokens under
+    separate scopes; the fixtures stay separate for the same reason.
+    """
+    monkeypatch.setenv(
+        "MCP_CREDENTIAL",
+        json.dumps(
+            {
+                "client_id": "client-id",
+                "client_secret": "client-secret",
+                "refresh_token": REFRESH_TOKEN,
+            }
+        ),
+    )
+    monkeypatch.setattr(gmail_bridge, "_access_token", "")
+    monkeypatch.setattr(gmail_bridge, "_access_token_expiry", 0.0)
+
+
+def gmail_config(origin):
+    import argparse
+
+    return argparse.Namespace(api_base=origin, token_base=origin, user="me")
 
 
 def config(origin, **extra):
@@ -597,6 +635,174 @@ def test_a_listed_event_carries_no_free_text_so_one_link_cannot_cost_it(calendar
 
 
 # --------------------------------------------------------------------------
+# Gmail
+# --------------------------------------------------------------------------
+
+
+def _gmail_replies(*payloads):
+    """Serve a fixed sequence of Gmail replies, then repeat the last.
+
+    A Gmail listing is two request kinds rather than one — an id page, then a
+    metadata read per id — but their order is fixed, so a sequence responder
+    covers it and the paths are asserted from `provider.requests`. As with
+    the calendar, `/token` is answered by the fake and consumes nothing.
+    """
+    remaining = list(payloads)
+
+    def respond():
+        payload = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        return 200, json.dumps(payload).encode()
+
+    return respond
+
+
+def _id_page(count, *, token=None):
+    """One page of Gmail's id-only listing shape."""
+    page = {
+        "messages": [
+            {"id": f"18c2a9f5e6b7{index:04x}", "threadId": THREAD_ID} for index in range(count)
+        ]
+    }
+    if token is not None:
+        page["nextPageToken"] = token
+    return page
+
+
+def _metadata_message(**extra):
+    """One message in `format=metadata` shape, with no body part."""
+    return {
+        "id": MESSAGE_ID,
+        "threadId": THREAD_ID,
+        "labelIds": ["INBOX", "UNREAD"],
+        "internalDate": "1786104723000",
+        "snippet": "Can we move Thursday to 7pm",
+        "payload": {
+            "headers": [
+                {"name": "From", "value": "Sarah <sarah@example.test>"},
+                {"name": "Subject", "value": "Pickleball Thursday"},
+                {"name": "To", "value": "peter@example.test"},
+                {"name": "Cc", "value": "dave@example.test"},
+            ]
+        },
+        **extra,
+    }
+
+
+def test_the_gmail_list_request_is_built_as_the_provider_expects(gmail_credential):
+    """The half a live test cannot check cheaply, on a pinned mailbox.
+
+    Two request kinds have to be right: the id page must exclude spam and
+    trash at the provider rather than after the fact, and the per-id read must
+    ask for `format=metadata`, which is what makes a body impossible to
+    receive instead of merely unread.
+    """
+    with FakeCalendar(_gmail_replies(_id_page(1), _metadata_message())) as provider:
+        gmail_bridge.tool_list_messages(
+            gmail_config(provider.origin), {"query": "is:unread", "max_results": 5}
+        )
+
+        token_request, list_request, get_request = provider.requests
+
+    assert token_request["path"] == "/token"
+    assert list_request["path"].startswith("/gmail/v1/users/me/messages?")
+    assert "(is:unread)" in _gmail_search_query(provider.requests)
+    assert "includeSpamTrash=false" in list_request["path"]
+    assert get_request["path"].startswith("/gmail/v1/users/me/messages/18c2a9f5e6b70000?")
+    assert "format=metadata" in get_request["path"]
+    assert list_request["headers"]["authorization"] == f"Bearer {ACCESS_TOKEN}"
+    assert REFRESH_TOKEN not in json.dumps(provider.requests)
+
+
+def test_a_gmail_read_carries_metadata_and_never_a_message_body(gmail_credential):
+    """`BUILD_SPEC_PHASE7.md` §9: no mail bodies, attachments, or binary
+    content in v1. `format=metadata` is the request-side half and a provider
+    can always answer with more than was asked for, so the projection is what
+    actually enforces it: every field is named, and anything else Google sends
+    — `payload.body`, `parts`, `attachmentId` — is dropped rather than passed
+    through. The listing additionally drops the snippet, for the reason the
+    calendar listing drops prose: a detector hit anywhere inside a results[]
+    item costs the caller that whole item.
+    """
+    smuggled = _metadata_message(
+        payload={
+            "body": {"attachmentId": "att-1", "data": "SSBhbSB0aGUgYm9keQ"},
+            "parts": [{"body": {"data": "QU5EIEkgQU0gVEhFIEFUVEFDSE1FTlQ"}}],
+            "headers": [{"name": "From", "value": "Sarah <sarah@example.test>"}],
+        }
+    )
+
+    with FakeCalendar(_gmail_replies(_id_page(1), smuggled)) as provider:
+        listed_text, listing = gmail_bridge.tool_list_messages(
+            gmail_config(provider.origin), {"query": "is:unread"}
+        )
+
+    (listed,) = listing["results"]
+    assert set(listed) == {
+        "from",
+        "label_ids",
+        "message_id",
+        "received_at",
+        "subject",
+        "thread_id",
+    }
+    assert listed["received_at"] == "2026-08-07T12:12:03Z", "epoch ms, not the Date header"
+
+    with FakeCalendar(_gmail_replies(smuggled)) as provider:
+        detail_text, detailed = gmail_bridge.tool_get_message(
+            gmail_config(provider.origin), {"message_id": MESSAGE_ID}
+        )
+
+    assert set(detailed["message"]) == set(listed) | {"cc", "snippet", "to"}
+    assert detailed["message"]["snippet"] == "Can we move Thursday to 7pm"
+    for rendered in (listed_text, detail_text):
+        assert "SSBhbSB0aGUgYm9keQ" not in rendered, "a body reached the harness"
+        assert "QU5EIEkgQU0gVEhFIEFUVEFDSE1FTlQ" not in rendered
+        assert "attachmentId" not in rendered
+
+
+@pytest.mark.parametrize(
+    "pages, expected_messages, expected_truncated",
+    [
+        # The query is exhausted: two id pages, the second closing the stream.
+        ([_id_page(3, token="page2"), _id_page(2)], 5, False),
+        # Ids keep coming: the bridge stops at its own bound and says so. The
+        # id past the bound is the point — it is what proves truncation rather
+        # than inferring it from a page that happened to come back full.
+        (
+            [_id_page(gmail_bridge.MAX_MESSAGES, token="more"), _id_page(1, token="more")],
+            gmail_bridge.MAX_MESSAGES,
+            True,
+        ),
+    ],
+    ids=["query_exhausted", "internal_bound"],
+)
+def test_a_gmail_listing_covers_its_query_or_says_it_could_not(
+    gmail_credential, pages, expected_messages, expected_truncated
+):
+    """Invariant 1, in the form the calendar's single-page read broke it.
+
+    `truncated: false` is an affirmative claim that nothing was left out, and
+    a mail listing is the same trap as a schedule listing: the caller cannot
+    tell "no matching mail" from "the rest was never fetched", and answering
+    the first for the second is how Friday went missing (`task_e1b96871`,
+    2026-07-31).
+    """
+    with FakeCalendar(_gmail_replies(*pages, _metadata_message())) as provider:
+        _rendered, structured = gmail_bridge.tool_list_messages(
+            gmail_config(provider.origin),
+            {"query": "is:unread", "max_results": gmail_bridge.MAX_MESSAGES},
+        )
+
+        listing_path = "/gmail/v1/users/me/messages?"
+        id_pages = [r for r in provider.requests if r["path"].startswith(listing_path)]
+
+    assert len(structured["results"]) == expected_messages
+    assert structured["truncated"] is expected_truncated
+    assert len(id_pages) > 1, "the bridge asked for one page and stopped"
+    assert "pageToken=page2" in id_pages[1]["path"] or "pageToken=more" in id_pages[1]["path"]
+
+
+# --------------------------------------------------------------------------
 # Shared bridge policy
 # --------------------------------------------------------------------------
 
@@ -707,3 +913,84 @@ def test_the_search_worker_caps_the_result_count_it_was_asked_for():
             search_bridge.tool_search(
                 config(provider.origin), {"query": "weather", "num_results": 99}
             )
+
+
+def test_the_gmail_listing_names_the_envelope_a_caller_must_read(gmail_credential):
+    """Invariant 1 from the caller's side: one envelope, and it is discoverable.
+
+    The bridge normalizes Gmail's `messages` onto our `results`, but the tool
+    description named only the per-message fields, so nothing told a planner
+    which key holds them. task_1a86314f (2026-08-06) guessed Google's own
+    `mcp_result.messages.0.message_id` for a completion criterion, and the
+    step it gated could never verify against a payload keyed `results`.
+
+    A description that omits the envelope makes the provider's naming the only
+    hint available, which is precisely the coupling invariant 1 forbids.
+    """
+    with FakeCalendar(_gmail_replies(_id_page(1), _metadata_message())) as provider:
+        _, listing = gmail_bridge.tool_list_messages(gmail_config(provider.origin), {})
+    with FakeCalendar(_gmail_replies(_metadata_message())) as provider:
+        _, detail = gmail_bridge.tool_get_message(
+            gmail_config(provider.origin), {"message_id": MESSAGE_ID}
+        )
+
+    assert set(listing) == {"results", "truncated"}
+    assert set(detail) == {"message"}
+
+    for tool_name, payload in (("list_messages", listing), ("get_message", detail)):
+        description, _, _, _ = gmail_bridge.TOOLS[tool_name]
+        for envelope_key in payload:
+            assert f"`{envelope_key}`" in description, (
+                f"{tool_name} returns {envelope_key!r} but its description never names it, "
+                "so a caller writing an evidence path has to guess"
+            )
+
+
+def _gmail_search_query(requests):
+    """The `q` the bridge actually sent on its id-page request."""
+    for request in requests:
+        if request["path"].startswith("/gmail/v1/users/me/messages?"):
+            return parse_qs(urlsplit(request["path"]).query).get("q", [""])[0]
+    raise AssertionError("no id-page request was made")
+
+
+def test_a_gmail_listing_reads_only_the_primary_category(gmail_credential):
+    """Invariant 5, one category wider: bulk mail never enters this process.
+
+    Gmail's machine-assigned categories are excluded at the provider, beside
+    the spam and trash exclusion they sit with, so a promotional or social
+    message is never fetched and never projected. Written as exclusions rather
+    than `category:primary` because a message Gmail never categorized matches
+    no `category:` term at all and would otherwise vanish from every listing.
+
+    The caller's own query is parenthesized. `-category:promotions from:a OR
+    from:b` binds the OR across the exclusion, and the listing would carry
+    promotions again.
+    """
+    with FakeCalendar(_gmail_replies(_id_page(1), _metadata_message())) as provider:
+        gmail_bridge.tool_list_messages(
+            gmail_config(provider.origin), {"query": "from:a OR from:b"}
+        )
+        with_query = _gmail_search_query(provider.requests)
+    with FakeCalendar(_gmail_replies(_id_page(1), _metadata_message())) as provider:
+        gmail_bridge.tool_list_messages(gmail_config(provider.origin), {})
+        without_query = _gmail_search_query(provider.requests)
+
+    for sent in (with_query, without_query):
+        for category in ("promotions", "social", "updates", "forums"):
+            assert f"-category:{category}" in sent
+
+    assert "(from:a OR from:b)" in with_query
+
+
+def test_the_gmail_listing_says_which_mail_it_can_never_see(gmail_credential):
+    """A narrowed read that the description does not state is a wrong answer.
+
+    Same coupling as the envelope case above, on the input side: a planner
+    that believes `list_messages` searches the whole mailbox will read an
+    empty result as "no such mail" when it means "none in primary". The
+    exclusions are part of the contract, so they belong in the description.
+    """
+    description, _, _, _ = gmail_bridge.TOOLS["list_messages"]
+    for category in ("promotions", "social", "updates", "forums"):
+        assert category in description.lower()

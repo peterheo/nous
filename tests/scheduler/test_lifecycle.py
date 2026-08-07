@@ -1,4 +1,10 @@
-"""Template and schedule lifecycle (invariants 5–7)."""
+"""Template and schedule lifecycle (invariants 5–7).
+
+One over the directory's 20-function budget, for the template-to-message-class
+binding: it is the only field whose absence silently disables a whole phase
+rather than failing, because `pending_message_action` joins on it and a null
+join yields no message instead of an error.
+"""
 
 from __future__ import annotations
 
@@ -141,3 +147,54 @@ def test_the_due_scan_needs_an_aware_timestamp_and_honours_enablement(database, 
 
     schedules.set_enabled(database, schedule.schedule_id, False, trace_id=trace_id)
     assert schedules.due_schedules(database, NOON + timedelta(days=2)) == []
+
+
+def test_the_operator_can_bind_a_template_to_a_message_class(database, trace_id):
+    """The whole path, because the store half alone was never the gap.
+
+    `create_template` validated `message_class_id` and the API model carried
+    it from the day Phase 11 landed, but `harness/cli/schedule.py` never put
+    it in the request body. Every template therefore had a null class, and
+    `pending_message_action` joins on that column — so a scheduled task could
+    never surface a message however many classes were ratified, and the whole
+    initiative path was unreachable from the only surface an operator has.
+
+    Asserted through the CLI against the real app for that reason: each layer
+    was individually correct and the seam between them was not.
+    """
+    from fastapi.testclient import TestClient
+
+    from harness.api.app import create_app
+    from harness.cli import schedule as schedule_cli
+    from harness.config import EmbeddingSettings, ScheduleSettings, Settings
+    from harness.llm.fake import FakeLLM
+    from harness.store import initiative
+
+    initiative.ratify_class(
+        database,
+        class_id="schedule_digest",
+        priority="timely",
+        daily_budget=2,
+        trace_id=trace_id,
+    )
+    settings = Settings(
+        embeddings=EmbeddingSettings(dimension=8),
+        schedules=ScheduleSettings(enabled=True),
+    )
+    client = TestClient(create_app(settings=settings, database=database, llm=FakeLLM()))
+
+    schedule_cli.execute(
+        [
+            "template-add",
+            "mail-watch",
+            "--goal",
+            "Check for new mail",
+            "--purpose",
+            "Watch the mailbox",
+            "--message-class",
+            "schedule_digest",
+        ],
+        client=client,
+    )
+
+    assert schedules.get_template(database, "mail-watch").message_class_id == "schedule_digest"

@@ -481,9 +481,11 @@ class AgentUI:
         self.console.line(self.console.palette.dim(f"task {task_id}"))
         return task_id
 
-    def create_session(self) -> str:
-        response = self._request("POST", "/task-session")
-        return str(response.json()["session_id"])
+    def create_session(self, *, resume: bool = False) -> tuple[str, bool]:
+        """Open a conversation; return its id and whether it is an existing one."""
+        response = self._request("POST", "/task-session", json={"resume": resume})
+        payload = response.json()
+        return str(payload["session_id"]), bool(payload.get("resumed", False))
 
     def _render_plan(self, detail: dict[str, Any]) -> None:
         steps = detail.get("steps") or []
@@ -925,7 +927,7 @@ def run_shell(
             continue
         if goal == "/new":
             try:
-                shell_session_id = ui.create_session()
+                shell_session_id, _ = ui.create_session()
                 console.line(console.palette.green("✓ New conversation started"))
             except RuntimeError as error:
                 console.line(console.palette.red(f"Could not start a new conversation: {error}"))
@@ -959,7 +961,17 @@ def run_shell(
             continue
         try:
             if shell_session_id is None:
-                shell_session_id = ui.create_session()
+                # Relaunching a terminal is not a new conversation. Without this
+                # the shell minted a fresh session every start, so the
+                # prior-task context was empty and questions about earlier
+                # requests had nothing to read. `/new` is how you opt out.
+                shell_session_id, resumed = ui.create_session(resume=True)
+                if resumed:
+                    console.line(
+                        console.palette.dim(
+                            "↩ continuing your last conversation · /new starts fresh"
+                        )
+                    )
             task_id = ui.create(goal, session_id=shell_session_id)
             ui.watch(task_id)
         except RuntimeError as error:

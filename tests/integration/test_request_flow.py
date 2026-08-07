@@ -11,18 +11,22 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import httpx
 import pytest
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
 from harness.api.app import create_app
+from harness.api.dependencies import require_operator_context
 from harness.config import (
     AgentSettings,
     EmbeddingSettings,
     GrantsSettings,
+    InitiativeSettings,
     ServerSettings,
     Settings,
 )
-from harness.store import events, grants, sessions, tasks
+from harness.store import events, grants, initiative, sessions, tasks
 
 HARNESS = Path(__file__).resolve().parents[2] / "harness"
 
@@ -219,6 +223,32 @@ def test_a_task_can_be_read_listed_and_cancelled(database, fake_llm):
     assert tasks.get(database, task_id).status == "cancelled"
 
 
+def test_a_task_session_resumes_the_last_conversation_only_when_asked(database, fake_llm):
+    """Continuity across shell restarts, without changing the default."""
+    client = client_for(database, fake_llm)
+
+    first = client.post("/task-session").json()
+    assert first["resumed"] is False
+
+    # The default still mints a fresh conversation, so nothing silently inherits.
+    assert client.post("/task-session").json()["session_id"] != first["session_id"]
+
+    resumed = client.post("/task-session", json={"resume": True}).json()
+    assert resumed["resumed"] is True
+
+    # Resuming twice is stable: it is a lookup, not a new conversation each time.
+    assert client.post("/task-session", json={"resume": True}).json() == resumed
+
+
+def test_resuming_with_no_prior_conversation_creates_one(database, fake_llm):
+    client = client_for(database, fake_llm)
+
+    response = client.post("/task-session", json={"resume": True}).json()
+
+    assert response["resumed"] is False
+    assert sessions.get(database, response["session_id"]).turn_count == 0
+
+
 def test_an_unknown_task_id_is_a_404_not_a_crash(database, fake_llm):
     client = client_for(database, fake_llm)
 
@@ -362,3 +392,79 @@ def test_grant_evidence_surface_is_operator_only_inert_and_value_opaque(
     )
     assert corrected.status_code == 200
     assert [row.kind for row in grants.list_corrections(database)] == ["undo"]
+
+
+async def test_initiative_management_is_operator_only_and_dormant_is_inert(database, fake_llm):
+    settings = Settings(
+        embeddings=EmbeddingSettings(dimension=8),
+        agent=AgentSettings(enabled=True),
+        initiative=InitiativeSettings(enabled=False),
+    )
+    app = create_app(settings=settings, database=database, llm=fake_llm)
+
+    guarded_paths = {
+        "/initiative",
+        "/initiative/classes",
+        "/initiative/classes/{class_id}/mute",
+        "/initiative/classes/{class_id}/unmute",
+        "/initiative/classes/{class_id}/retire",
+        "/initiative/mute",
+        "/initiative/unmute",
+        "/initiative/inbox",
+        "/initiative/inbox/{message_id}/read",
+    }
+    included_routes = [
+        route
+        for included in app.routes
+        for route in getattr(getattr(included, "original_router", None), "routes", ())
+    ]
+    routes = {route.path: route for route in included_routes if route.path in guarded_paths}
+    assert set(routes) == guarded_paths
+    assert all(
+        any(
+            dependency.call is require_operator_context
+            for dependency in route.dependant.dependencies
+        )
+        for route in routes.values()
+    )
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/initiative",
+            "headers": [(b"x-nous-tool-execution", b"1")],
+        }
+    )
+    with pytest.raises(HTTPException, match="tool execution context"):
+        require_operator_context(request)
+
+    async def allow_operator_context() -> None:
+        return None
+
+    # Exercise the route behavior without entering Starlette's sync-dependency
+    # worker-thread path; the guard itself and every route attachment are
+    # asserted directly above.
+    app.dependency_overrides[require_operator_context] = allow_operator_context
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        ratified = await client.post(
+            "/initiative/classes",
+            json={
+                "class_id": "deadline_warning",
+                "daily_budget": 2,
+                "priority": "timely",
+            },
+        )
+        assert ratified.status_code == 200
+        assert ratified.json()["contract"]["class_id"] == "deadline_warning"
+        muted = await client.post("/initiative/classes/deadline_warning/mute")
+        assert muted.json()["status"] == "muted"
+        unmuted = await client.post("/initiative/classes/deadline_warning/unmute")
+        assert unmuted.json()["status"] == "active"
+        assert (await client.post("/initiative/mute")).json() == {"global_muted": True}
+        assert (await client.get("/initiative/inbox")).json() == []
+        retired = await client.post("/initiative/classes/deadline_warning/retire")
+        assert retired.json()["status"] == "retired"
+
+    assert initiative.list_messages(database) == []

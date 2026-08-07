@@ -115,6 +115,7 @@ def build_services(
         egress_settings=settings.egress,
         credential_settings=settings.credentials,
         max_observation_redactions=settings.egress.max_observation_redactions,
+        grants_settings=settings.grants,
     )
     mcp_manager = mcp_manager or MCPManager(
         settings.mcp,
@@ -129,6 +130,7 @@ def build_services(
         activity=activity,
         idle_seconds=settings.jobs.idle_seconds_before_p2,
         max_attempts=settings.jobs.max_attempts,
+        retry_backoff_s=settings.jobs.retry_backoff_s,
         embedding_dimension=settings.embeddings.dimension,
         embedding_document_prefix=settings.embeddings.document_prefix,
         recent_turn_budget=settings.context.recent_turns,
@@ -146,6 +148,7 @@ def build_services(
         schedule_settings=settings.schedules,
         scheduled_budget_defaults=settings.scheduled_budget_snapshot(),
         lifecycle_settings=settings.lifecycle,
+        initiative_settings=settings.initiative,
         maintenance_interval_s=settings.jobs.maintenance_interval_s,
     )
     return Services(

@@ -6,6 +6,8 @@ is the single-claimant contract the queue offers.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from harness.store import events, jobs
@@ -82,3 +84,56 @@ def test_failure_retries_to_the_cap_then_dies_and_stops_consuming_the_worker(dat
     assert (requeued.status, requeued.attempts) == ("queued", 0)
     with pytest.raises(LookupError):
         jobs.requeue(database, "job_missing")
+
+
+def test_a_retry_is_deferred_so_attempts_do_not_share_one_outage(database, trace_id):
+    """Both attempts landing inside the same outage makes any blip fatal.
+
+    `task_a86c2e43` (2026-08-06) was submitted 20s into a llama.cpp cold
+    start, which takes 32s to begin serving. `fail` re-queued with no
+    `run_after`, so the retry landed on the next 250ms poll, both attempts
+    were spent on 503 inside the same load window, and the job died 1.5s
+    after the task was created. Spacing is what makes the retry a second
+    chance rather than a second copy of the first.
+    """
+    jobs.enqueue(database, kind="agent_step", payload={})
+    claimed = jobs.claim_next(database, kinds=ALL_KINDS)
+    deferrals = []
+
+    for attempt in (1, 2, 3):
+        jobs.fail(
+            database,
+            replace(claimed, attempts=attempt),
+            max_attempts=4,
+            trace_id=trace_id,
+            session_id=None,
+            retry_backoff_s=8.0,
+            error={"error_type": "HTTPStatusError", "error": "503 Service Unavailable"},
+        )
+        retried = jobs.get(database, claimed.job_id)
+        assert retried.status == "queued"
+        deferrals.append(retried.run_after)
+        assert jobs.claim_next(database, kinds=ALL_KINDS) is None, "claimable before its time"
+
+    assert deferrals == sorted(deferrals), "each attempt must wait at least as long as the last"
+    assert len(set(deferrals)) == 3, "the delay must grow, not repeat"
+
+
+def test_a_dead_job_is_not_deferred(database, trace_id):
+    """Nothing will claim it again, so a `run_after` would only mislead the
+    operator reading the queue."""
+    jobs.enqueue(database, kind="agent_step", payload={})
+    claimed = jobs.claim_next(database, kinds=ALL_KINDS)
+
+    jobs.fail(
+        database,
+        replace(claimed, attempts=2),
+        max_attempts=2,
+        trace_id=trace_id,
+        session_id=None,
+        retry_backoff_s=8.0,
+        error={"error_type": "HTTPStatusError", "error": "503 Service Unavailable"},
+    )
+
+    dead = jobs.get(database, claimed.job_id)
+    assert (dead.status, dead.run_after) == ("dead", None)
