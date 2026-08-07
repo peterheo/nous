@@ -1,138 +1,230 @@
-# CLAUDE.md — Local Assistant Harness (Nous)
+# CLAUDE.md — Nous (local assistant harness)
 
-## What this is
-A local-first personal assistant with durable memory: single user, single
-SQLite database, one llama.cpp-served model. Work proceeds in spec-governed
-phases with numbered milestones (M1, M2, …). This file records only what
-governs work now; history, dates, and rationale live in
-`docs/project/DECISIONS.md`, `docs/project/PROGRESS.md`, and `build_history/`.
+Single user, single SQLite database, one llama.cpp-served model, durable memory.
+Work proceeds in spec-governed phases with numbered milestones (M1, M2, …).
+History, dates, and rationale live in `docs/project/DECISIONS.md`,
+`docs/project/PROGRESS.md`, and `build_history/`.
 
 ## Authority order
+
 1. `docs/specs/BUILD_SPEC.md` (Phases 1–2) and `BUILD_SPEC_PHASE3.md` …
    `BUILD_SPEC_PHASE12.md`, each normative for its own phase's scope only.
-   MUST/MUST NOT are binding. Each spec's §0 entry gate governs whether its
-   code may be written, and a later spec overrides earlier text only through
-   the stop-line amendments its §0.2 names exhaustively — every bullet not
-   named there remains in force. Phases 7, 8, and 12 amend zero stop lines.
+   MUST/MUST NOT are binding. Each spec's §0 entry gate governs whether its code
+   may be written, and a later spec overrides earlier text only through the
+   stop-line amendments its §0.2 names exhaustively — every bullet not named
+   there remains in force. `BUILD_SPEC_MOBILE.md` sits at this level too but is
+   not a phase: it is normative for mobile-interface scope only, amends zero
+   stop lines, and governs two codebases — MB1–MB2 here, MB3–MB5 in
+   `nous-mobile`.
 2. `docs/design/cognitive_agent_harness_design_v7.md` — rationale only.
-3. This file — working conventions.
+3. This file and the skills beside it — working conventions.
 
-## Repository layout
-- `docs/specs/` — normative build specs (`drafts/` is unratified).
-- `docs/design/` — rationale only, never normative.
-- `docs/gates/` — generated phase-posture reports.
-- `docs/plans/` — implementation plans for non-phase work. Not specs: no
-  MUST/MUST NOT authority, no stop-line amendments.
-- `docs/operations/` — operations plans.
-- `docs/project/` — living records: `RISKS.md`, `DECISIONS.md`, `PROGRESS.md`,
-  plus `VERSIONING.md` and `SESSION_POLICY.md`.
-- `build_history/` — per-phase planning/implementation/verification records.
+Governance changes are the operator's call. State a spec conflict once, then
+execute the decision through the M17 amendment pattern.
 
-## Workflow
-- Milestones proceed strictly in order within a phase; a milestone is done only
-  when its acceptance tests pass. Write the acceptance tests before the code.
-- Before any new feature is enabled, answer four questions; precise answers
-  usually make the required development and testing scope self-evident:
-  1. What new thing can the system now do?
-  2. What must never happen because of it?
-  3. Which tests prove those boundaries?
-  4. How will the system recover when it fails halfway through?
-- After each milestone: update `PROGRESS.md` (one paragraph), record any spec
-  deviation in `DECISIONS.md`, and leave a record under
-  `build_history/phase<n>/`. Live verifications get their own file under
-  `verification/`.
-- At each phase gate, review every row in `docs/project/RISKS.md` alongside the
-  Phase 4 §7 sophistication ledger.
-- Commit per milestone with message `M<n>: <summary>`.
-- Version bumps: see `docs/project/VERSIONING.md`.
+## Where things are
+
+```
+harness/
+  api/          FastAPI app, routers (chat, tasks, memory, mcp, ingest,
+                schedules, operator, health), services.py = the runtime graph
+  agent/        bounded durable task loop — loop.py (entry) → graph.py
+                (LangGraph orchestration) → execution.py (the work per node)
+  store/        ALL SQLite. One module per table family. migrations/*.sql
+  tools/        registry (specs + schema validation) → gateway (the execution
+                boundary) → egress (deny-by-default HTTPS) / builtin / write
+  memory/       extraction, retrieval (FTS+vector RRF), secrets, sensitivity,
+                lifecycle, contradiction, answers, artifacts, consolidate
+  llm/          client.py (the only model boundary) + fake.py (every test)
+  mcp/          the only package that may import the MCP SDK
+  jobs/         idle-gated background worker; handlers.py maps kind → coroutine
+  context/      assemble.py — the cache-aware block order and budget
+  router/       pure rules, never calls a model
+  grants/       Phase 9 argument shapes, granting, trust ledger
+  initiative/   Phase 11 message classes and composition (dormant)
+  ingest/       passive ingestion pipeline + deterministic containment
+  schedule/     cron subset parser + firing decision
+  eval/         gate report generators (offline), golden set, latency replay
+  cli/          operator surfaces: chat, task, memory, mcp, schedule, ingest,
+                jobs, grants, lifecycle, initiative, reembed, provision
+```
+
+`docs/specs/drafts/` is unratified. `docs/plans/` holds implementation plans for
+non-phase work and is **not** normative — no MUST/MUST NOT authority, no
+stop-line amendments.
+
+Module docstrings are load-bearing here and generally accurate — reading the
+first paragraph of a module is usually faster than grepping it.
+
+## The two flows
+
+**Chat turn** (`api/routers/chat.py`, synchronous):
+`decide()` (pure rules) → optional retrieval (2 s deadline over
+embed+FTS+KNN+fusion only; the relevance judge runs *outside* it, fail-open) →
+`assemble_messages` in the fixed block order → one structured control call → at
+most one tool round through the gateway → one plain final call → atomic turn
+commit → extraction job enqueued.
+
+**Agent iteration** (`agent/loop.py`, background worker):
+`run_iteration` → checkpointed LangGraph (`agent/graph.py`) → per-node work in
+`agent/execution.py`: budget check, criterion evaluation, decision production
+against `DECISION_SCHEMA`, write preconditions, gateway dispatch, receipt
+envelope, ingestion of the completed action, reschedule. Task status moves only
+through `store/tasks.py:LEGAL_TRANSITIONS`; terminal statuses are
+`completed/failed/cancelled/expired`.
+
+Startup reconciliation for non-terminal tasks lives in `agent/recover.py`.
+
+## Invariants and the code that owns them
+
+| Invariant | Enforced in |
+|---|---|
+| Three transaction contracts (turn commit, supersession, deletion) — never split | `store/sessions.py`, `store/memories.py` |
+| Legal task transitions only | `store/tasks.py:LEGAL_TRANSITIONS` |
+| Tool authorization, confirmation, idempotency, receipts | `tools/gateway.py` (`_admit`, `execute`, `verify_action`) |
+| Deny-by-default egress + DNS pinning | `tools/egress.py` |
+| No secret ever logged or stored | `memory/secrets.py`, `tools/observation.py` |
+| Structured output only, never JSON out of prose | `llm/client.py:chat_structured`, `agent/schema.py` |
+| Artifact-memory allowlist (two places that MUST agree) | `tools/registry.py` `{None, "calendar_event"}` + `mcp/manager.py` tool-name tag |
+| Answer claims verify values, not citations | `memory/answers.py` |
+| External memory can't reach core or override human facts | `ingest/containment.py`, `memories` CHECK in `0006_ingest.sql` |
+| Companion tokens reach only classed routes, deny-by-default | `api/dependencies.py:COMPANION_ROUTES` |
+| Import confinement (langgraph/langchain_core → `harness/agent/` only; mcp → `harness/mcp/` only) | `tests/security/test_import_confinement.py` |
 
 ## Hard rules
-- Dependency allowlist: fastapi uvicorn httpx pydantic sqlite-vec pytest
+
+- **Dependency allowlist**: fastapi uvicorn httpx pydantic sqlite-vec pytest
   pytest-asyncio ruff, plus `hypothesis` and `pytest-cov` (dev-only, tests
   only), `mcp` (importable only under `harness/mcp/`), and `langgraph` with
   `langchain_core` (importable only under `harness/agent/`). Nothing else
   without a DECISIONS.md entry.
-- LangGraph pins `langsmith`, which imports `requests` — a second HTTP stack
-  that bypasses `harness/tools/egress` and so inherits neither the host
-  allowlist nor DNS pinning. In force: `LANGSMITH_TRACING=false` and
+- **LangGraph's langsmith tail**: it imports `requests`, a second HTTP stack
+  bypassing `harness/tools/egress` and so inheriting neither the host allowlist
+  nor DNS pinning. In force: `LANGSMITH_TRACING=false` and
   `LANGCHAIN_TRACING_V2=false` set explicitly in the container env and in
-  `conftest.py` (never left to defaults), the offline test asserting no egress
-  outside the configured llama.cpp endpoints, exact pins in `requirements.lock`,
-  and the `tests/security/test_import_confinement.py` AST scan confining
-  `langgraph`/`langchain_core` to
-  `harness/agent/`. `LLMProvider` stays the model interface: no
-  `BaseChatModel`, no langchain provider package.
-- All SQLite access goes through `harness/store/`. No raw SQL elsewhere.
-- The three transaction contracts in BUILD_SPEC §5.1 (turn commit,
-  supersession, deletion) are inviolable — never split them.
-- Never log or store secret values; the secrets detector rejects inputs and
-  memory writes and redacts tool observations in place (re-scan backstop,
+  `conftest.py` (never left to defaults), the offline no-egress test, exact pins
+  in `requirements.lock`, and the AST scan. `LLMProvider` stays the model
+  interface — no `BaseChatModel`, no langchain provider package.
+- **All SQLite access goes through `harness/store/`.** No raw SQL elsewhere, and
+  never split one of the three §5.1 transaction contracts.
+- Never log or store secret values; the detector rejects inputs and memory
+  writes and redacts tool observations in place (re-scan backstop,
   >10-redaction density cutoff); events record only the pattern name.
-- Structured LLM output only via `response_format json_schema`; never parse
-  JSON out of free text.
-- Respect every spec's §9 stop lines and never build ahead of a spec or its
-  entry gate. Ingestion occurs only inside dispatched task actions, external
-  content is inert data, and external memory has no automatic path over human
-  facts or into core.
-- Artifact-memory distillation stays deterministic and closed. Its eligible set
-  is a hardcoded allowlist in two places that MUST agree: the
-  `{None, "calendar_event"}` check in `harness/tools/registry.py` and the
-  tool-name tag in `harness/mcp/manager.py`. `[artifact_memory]` config narrows
-  that set, never widens it. New artifact types or an LLM-backed projector need
-  a DECISIONS.md entry first; no tool may opt itself into memory through its
-  own output.
-- Answer claims verify values, not citations. The model never supplies prose
-  that reaches memory: the proposal schema has no free-text field, stored
-  values are rendered by `harness/memory/answers.py` from the verified receipt
-  field, and only numbers, booleans, and timestamps are citable. Do not add a
-  string kind, a prose field, or a span-only check. There is no non-injectable
-  fallback: the `memories` CHECK in `0006_ingest.sql` requires
+- Structured LLM output only via `response_format json_schema`; never parse JSON
+  out of free text.
+- Artifact-memory distillation stays deterministic and closed. `[artifact_memory]`
+  config narrows the eligible set, never widens it. New artifact types or an
+  LLM-backed projector need a DECISIONS.md entry first; no tool may opt itself
+  into memory through its own output.
+- The model never supplies prose that reaches memory: the proposal schema has no
+  free-text field, stored values are rendered by `memory/answers.py` from the
+  verified receipt field, and only numbers, booleans, and timestamps are
+  citable. No string kind, no prose field, no span-only check. There is no
+  non-injectable fallback: the `memories` CHECK in `0006_ingest.sql` requires
   `injection_allowed = 1` on every non-external row.
-- Phase 8: no automatic memory deletion for any lifecycle reason, no
-  model-initiated contradiction resolution, no partition context from model
-  output or retrieved content, digests are pull-only, no ranking change while
-  `[lifecycle].enabled = false`.
-- Phase 9 (in force now that M35 exists): eligibility never creates, widens, or
-  reinstates a grant; no trust transfer across tools, shapes, or servers; no
-  grant/ledger state in model context, tool descriptions, or observations; no
-  wildcard, regex, or open-ended shapes; no shape or budget edit-in-place. The
-  ledger is computed from receipts and corrections at read time and is never
-  self-reported by the model.
-- Phases 9–12 §0.2 amendments are inoperative text until each phase's machinery
-  is built and operator-ratified: external mutations keep
-  `confirmation_policy: "always"`, scheduled confirmation-gated actions park,
-  push notices carry template name and status only, and tasks originate only
-  from explicit requests or ratified schedules.
-- Tests use `llm/fake.py` and a temp DB. Never call real endpoints in the
-  default suite.
+- Respect every spec's §9 stop lines; never build ahead of a spec or its entry
+  gate. Ingestion occurs only inside dispatched task actions, external content
+  is inert data, and external memory has no automatic path over human facts or
+  into core.
 
-## Commands and environment
-The `run-tests` skill covers pytest/ruff (use `.venv/bin/pytest`, not the
-system one) and the per-directory coverage map; the `operate-nous` skill covers
-the live deployment, operator CLIs, logs, and health. Beyond those:
-- Run: `uvicorn harness.api.app:app --port 8321`
-- Chat REPL: `python -m harness.cli.chat` (operator surface only)
-- Logs: stderr only, level from `NOUS_LOG_LEVEL` (default WARNING). The events
-  table stays the durable audit record.
+## Phase posture
+
+| Phase | Status | Stop lines |
+|---|---|---|
+| 8 lifecycle | built, `[lifecycle].enabled = false` | spec §9 |
+| 9 grants | live; gate waived 2026-08-05 | spec §9 |
+| 10 | unbuilt — amendments inoperative | do not build |
+| 11 initiative | built, dormant; gate waived 2026-08-06 | spec §9 |
+| 12 | unbuilt — amendments inoperative | do not build |
+| Mobile MB1–MB3 | built 2026-08-07, no device build verified | `BUILD_SPEC_MOBILE.md` §5.1 |
+
+Before writing or enabling anything in a phase's scope, load the
+`phase-posture` skill and that spec's §9.
+
+## Before enabling any new feature
+
+Answer four questions — precise answers usually make the required development
+and testing scope self-evident:
+1. What new thing can the system now do?
+2. What must never happen because of it?
+3. Which tests prove those boundaries?
+4. How will the system recover when it fails halfway through?
+
+Adding a migration, a tool, a job kind, or a config section: the `extend-nous`
+skill has each registration point and what it rejects.
+
+## Debugging and repair
+
+- **Diagnose to the fault, not the symptom** — name the wrong mechanism and the
+  evidence (a failing test, an `events` row, a log line) before proposing
+  anything. A repair proposed from a guess is a guess with code attached.
+- **Every repair stops for a remove / repair / augment decision** before code is
+  written: say which fits and why, and ask. A wrong comparison operator is not
+  exempt. One decision covers a set of identical faults, never merely similar
+  ones.
+- **Prefer removal when the mechanism should not exist** — code serving an
+  abandoned approach, a second path beside an existing one, a workaround for a
+  since-fixed bug, a guard whose condition can never fire. Deleting these beats
+  correcting them; a fix layered on such a mechanism hides the fault and
+  enlarges what must stay correct.
+- **Never add a code path to keep a broken one alive.** No flag, fallback,
+  special case, or parallel implementation without that explicit yes — every
+  added branch is a branch the specs, the tests, and the invariant table must
+  keep covering.
+- **Red before green for fixes too.** A repair that can't be made to fail on
+  demand hasn't been located yet.
+- **Say what was removed** — in the `PROGRESS.md` paragraph, and in
+  `DECISIONS.md` if it touched spec-governed behavior.
+
+## Traps worth remembering
+
+- The two artifact-memory allowlists drift silently — change both.
+- A retrieval deadline that swallows a generation call reads to the user as
+  "memory only works when I complain". Keep judges out of the deterministic
+  deadline.
+- Recovery messages and denials must name the legal alternative. A refusal that
+  only said "call the tool" has already caused a real external write.
+- A truncation or coverage flag that can never fire turns "I saw part of the
+  window" into a confident wrong answer. Prove the flag can fire.
+- A refusal that promises a criterion-only revision keeps its receipts needs
+  code enforcing it — `completed_steps: []` once landed beside five real
+  calendar writes.
+- Session continuity is opt-in. A shell that mints a new session per launch
+  starves `[PRIOR TASK CONTEXT]` and looks exactly like a loop defect.
+- Before agreeing an external provider is at fault, measure our own layer — the
+  secret detector once scored ordinary markdown links as credentials.
+
+## Tests
+
+Use the `run-tests` skill for binaries, scope, and the coverage map. Read the
+`CLAUDE.md` in a test directory before adding a test there — each lists that
+area's invariants, its stop list, and its budget; `tests/CLAUDE.md` carries the
+leanness doctrine and the mocking rules. Write acceptance tests before the code;
+a milestone is done only when they pass.
+
+## Milestone bookkeeping
+
+Milestones proceed strictly in order within a phase. After each one: one
+paragraph in `PROGRESS.md` (newest first), any spec deviation in
+`DECISIONS.md`, a record under `build_history/phase<n>/` (live verifications get
+their own file under `verification/`). Commit per milestone as
+`M<n>: <summary>`. At each phase gate, review every `RISKS.md` row alongside the
+Phase 4 §7 sophistication ledger. Version bumps: `docs/project/VERSIONING.md`.
+
+Model and effort for a Claude Code session: `docs/project/SESSION_POLICY.md`.
+Pick once per session — switching mid-session invalidates the prompt cache.
+
+## Environment
+
+- Run: `uvicorn harness.api.app:app --port 8321`; chat REPL
+  `python -m harness.cli.chat` (operator surface only).
+- Logs: stderr only, level from `NOUS_LOG_LEVEL` (default WARNING). The `events`
+  table is the durable audit record.
 - Image deps: the Dockerfile installs `requirements.lock` (hash-pinned) then
   `pip install --no-deps -e .`. Regenerate with
   `uv export --no-dev --no-emit-project -o requirements.lock` whenever
   `uv.lock` changes, and commit both together.
 - Model servers are external processes on peter-sys (generation :11235,
-  embedding :8888); the harness must start and pass all offline tests without
-  them.
-
-## Responses and scope
-Also session conventions, not harness behavior.
-- Keep responses focused and brief. Spend most of the response on the main
-  answer; keep disclaimers and caveats to a sentence.
-- Explanations default to a high-level summary; go in depth only when asked.
-- Deliver what was asked at the scope intended — no quiet narrowing, widening,
-  or transforming. Make routine judgment calls; check in only when different
-  readings of the request lead to materially different work.
-- If the request seems mistaken or a better approach exists, say so in a
-  sentence and continue with the task as asked.
-- Finish the whole task, and stop short of actions clearly beyond it.
-- Correct an earlier statement only when the error would change code,
-  conclusions, or decisions; state it plainly and briefly, then continue. Fix
-  inconsequential slips silently.
+  embedding :8888) — llama-server flags are deployment, not spec-governed. The
+  harness must start and pass all offline tests without them. Live deployment,
+  operator CLIs, and health checks: the `operate-nous` skill.

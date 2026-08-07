@@ -40,10 +40,7 @@ behavior, plus lint on touched files:
 .venv/bin/ruff check .
 ```
 
-Always include any regression test guarding the path you are editing. A test
-born from a real production failure is presumed valuable — consolidate it into
-a stronger contract test if needed, but do not delete one because its original
-defect is fixed.
+Always include any regression test guarding the path you are editing.
 
 **Release ceremonies** — milestone acceptance, phase-gate regeneration, and
 version bumps. Non-negotiable, all three:
@@ -157,6 +154,5 @@ suite as a regression gate at recall 1.0.
   template still falls through to the real migration runner when a test stages
   its own migrations or re-initializes a populated database, so the migration,
   rollback, and idempotence tests remain end to end.
-- **Budget overage** — a directory's `CLAUDE.md` states a test-function
-  envelope. Exceeding it needs a sentence in the module docstring naming the
-  invariant that required it.
+- **Budget overage** — a directory's `CLAUDE.md` states the envelope and what
+  exceeding it requires.

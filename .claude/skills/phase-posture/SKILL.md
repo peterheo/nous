@@ -1,0 +1,98 @@
+---
+name: phase-posture
+description: The current posture of every Nous build phase — which are built, which entry gates were waived and when, which config switches are on, and which §0.2 stop-line amendments are operative versus inoperative text. Load before writing, enabling, or reasoning about anything in a phase's scope: grants and the trust ledger, initiative and push notifications, lifecycle and digests, ingestion and external memory, mobile tokens and companion route classing, schedules acting unattended, confirmation policy and parking. Also for "can I build X yet", "is this phase's gate open", "does this need operator ratification", "why did this action park".
+---
+
+# Phase posture
+
+A convenience summary at authority level 3. `docs/specs/BUILD_SPEC_PHASE<n>.md`
+§9 is the normative source and wins on any conflict; every claim below is a
+restatement of one. Phases 1–7 are complete and their stop lines remain in force
+unamended.
+
+| Phase | Status | Normative stop lines |
+|---|---|---|
+| 8 lifecycle | built, `[lifecycle].enabled = false` | `BUILD_SPEC_PHASE8.md` §9 |
+| 9 grants | complete and live; gate waived 2026-08-05 | `BUILD_SPEC_PHASE9.md` §9 |
+| 10 | unbuilt — do not build | `BUILD_SPEC_PHASE10.md` §9 |
+| 11 initiative | built, dormant; gate waived 2026-08-06 | `BUILD_SPEC_PHASE11.md` §9 |
+| 12 | unbuilt — do not build | `BUILD_SPEC_PHASE12.md` §9 |
+| Mobile MB1–MB3 | built 2026-08-07; MB4–MB5 not started | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
+
+Phases 7, 8, and 12 amend zero stop lines.
+
+## Phase 8 — lifecycle
+
+No automatic memory deletion for any lifecycle reason, no model-initiated
+contradiction resolution, no partition context from model output or retrieved
+content, digests are pull-only, no ranking change while
+`[lifecycle].enabled = false`.
+
+## Phase 9 — grants and the trust ledger
+
+Complete; entry gate waived 2026-08-05, `[grants].enabled = true`.
+
+Eligibility never creates, widens, or reinstates a grant — every grant is an
+operator act through `POST /grants`, which refuses an ineligible pair, an
+un-acked MCP snapshot, an outbound-communication data category, and any shape
+that is not exhaustively bound. No trust transfer across tools, shapes, or
+servers; no grant/ledger/budget state in model context, tool descriptions, or
+observations; no wildcard, regex, or open-ended shapes; no shape or budget
+edit-in-place (a raise is a new grant). The ledger is computed from receipts and
+corrections at read time and is never self-reported by the model. The standing
+path may only clear `requires_confirmation` on an action that already required
+it; it never adds authority, and the budget is counted from `grant_usage` rows
+inside the dispatch transaction, never decremented. Thresholds remain
+provisional placeholders until the M34 re-ratification.
+
+## Phase 11 — initiative
+
+Entry gate waived 2026-08-06; implementation authorized before Phase 10; dormant
+landing. `[initiative].enabled = false` and zero ratified message classes.
+
+Initiative is single-recipient (the operator), uses no new provider or egress
+host, and never touches third-party communication. Quiet hours are inviolable
+with no emergency class. Only a scheduled or goal-originated task action whose
+operator-ratified template names an active class may compose; infrastructure
+selects class, priority, timing, and budgets. Every message cites resolvable
+durable records, retains external provenance, passes the observation-grade
+secrets scan, and is mirrored in the inbox. Grant/ledger state is never a source
+or rendered field. Enabling initiative and ratifying each class remain separate
+operator acts; all thresholds are provisional until evidence-backed M42
+re-ratification.
+
+## Which §0.2 amendments are operative
+
+Phases 10 and 12 §0.2 amendments are inoperative text until each phase's
+machinery is built and operator-ratified: tasks originate only from explicit
+requests or ratified schedules.
+
+Phase 11's amendment is implemented but its class set is empty: push notices
+still carry template name and status only unless an operator individually
+ratifies a content-bearing class.
+
+Phase 9's two amendments are operative: an external mutation covered by a live
+grant executes without interactive confirmation and may do so unattended from a
+schedule, within budgets. Everything outside a live grant's exact match keeps
+`confirmation_policy: "always"` and still parks.
+
+## Mobile
+
+Ratified 2026-08-07; MB1–MB3 built, MB4–MB5 not started. The app lives in the
+separate `nous-mobile` repository and no device build has been verified.
+
+Two token classes only. The operator token reaches everything; the companion
+token reaches exactly the routes in `BUILD_SPEC_MOBILE.md` §5.1, and every route
+not in that table — including every route added later — is operator-only. A
+companion request to an unclassed route returns 404 byte-identical to a
+nonexistent route; a missing or invalid token returns 401. Classing is
+deny-by-default and lives in one table (`COMPANION_ROUTES` in
+`harness/api/dependencies.py`); widening it needs a spec amendment. The operator
+token never reaches a device. No public exposure, no push SDK, no client-side
+confirmation queue or replay, and no on-device model, memory, or tool execution.
+
+## Entering a phase
+
+Never build ahead of a spec or its entry gate. A waiver is an operator act
+recorded in `DECISIONS.md` — it is never inferred from a phase being convenient
+to start. Generated posture reports live in `docs/gates/`.

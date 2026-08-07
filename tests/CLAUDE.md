@@ -140,13 +140,10 @@ stays fast.
 
 ## What runs when
 
-- **Every commit** — the tests exercising the behavior you changed, plus any
-  regression test guarding the path you edited, plus `ruff check` on touched
-  files. This is the recorded policy (DECISIONS.md 2026-07-21), not a
-  preference.
-- **Every release ceremony** — milestone acceptance, phase-gate
-  regeneration, version bumps. All three, non-negotiable: `pytest -q`,
-  `ruff check .`, `ruff format --check .`.
+Scope by change type and the release-ceremony trio live in the `run-tests`
+skill — recorded policy (DECISIONS.md 2026-07-21), not a preference. Two scopes
+it does not cover:
+
 - **Before deployment** — the full offline suite, the eval set, a migration
   test against a copy of live data, the restore drill, and the security
   suite. A new external integration additionally needs its live
@@ -167,21 +164,7 @@ evaluation case if model behavior changes → live verification if external
 reality is involved → documented evidence
 ```
 
-## Commands
+## Running them
 
-```sh
-.venv/bin/pytest -q tests/store        # one directory
-.venv/bin/pytest -q -k "confirmation"  # by expression
-.venv/bin/pytest -q                    # full offline suite
-.venv/bin/pytest -q -m live            # ceremonies; needs real endpoints
-.venv/bin/ruff check . && .venv/bin/ruff format --check .
-```
-
-Use the venv binaries. The system `pytest` cannot import `sqlite_vec` and
-fails at collection; `ruff` is not on `PATH` either. Run from `/root/nous` so
-`pyproject.toml`'s pytest settings apply.
-
-`asyncio_mode = "auto"`, so async tests need no decorator. `-p no:langsmith`
-plus the explicit `LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2` switches in
-`conftest.py` keep LangGraph's transitive langsmith from turning a test run
-into telemetry. Do not remove either.
+The `run-tests` skill: which binary, which scope, the coverage map, live
+ceremonies, and how to read a failure.

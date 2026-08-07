@@ -1,5 +1,495 @@
 # Progress
 
+## Context surface restructured for the Claude 5 rules (2026-08-07)
+
+Not a milestone; no harness code changed. Anthropic's context-engineering post
+for the Claude 5 generation argues that upfront guidance should become
+progressively-disclosed skills, that repeated instructions should be stated
+once, and that filesystem-derivable facts should be deleted. `CLAUDE.md` had
+drifted the other way — it gained a paragraph per ratified phase and was
+carrying three kinds of dead weight. **Removed**: the `Responses and scope`
+section, which restated the Claude Code session prompt almost verbatim; the
+`docs/` subdirectory listing, which `ls` already answers; and the ~50 lines of
+per-phase stop-line prose, which now live in a new `phase-posture` skill that
+surfaces on grants, initiative, lifecycle, mobile, and entry-gate work. The
+root file keeps a six-row posture table pointing at that skill and each spec's
+§9, so nothing is silently out of reach. The component recipes moved the same
+way, into an `extend-nous` skill that points at each registration point's own
+rejection list — `register`'s twenty `ToolRegistrationError` cases and the
+migration runner's pragma check are stricter and more current than any prose
+restatement of them, which is the post's "rich references over descriptions"
+rule applied to our own code. What replaced the removals is
+mechanism a new reader cannot get from the tree: a behavioral package map, the
+two control flows, and a table mapping each invariant to the code that enforces
+it. The untracked `CLAUDE.new.md` draft was folded in and deleted rather than
+left as a second source of truth. `tests/CLAUDE.md` and the `run-tests` skill
+were split along one seam — the skill owns how to run a test, the doc owns how
+to write one — removing about forty lines of mutual restatement. Every
+MUST/MUST NOT in the old file was checked to survive somewhere; three that had
+not (milestones proceed strictly in order, respect every spec's §9 stop lines,
+and the `injection_allowed = 1` CHECK) were restored.
+
+## MB3 — the app exists, and cannot be verified from here (2026-08-07)
+
+`nous-mobile` was created at operator direction (`/root/nous-mobile`: Expo
+SDK 57, React Native 0.86, TypeScript strict, expo-router, tests colocated,
+its own `DECISIONS.md`). Built: pairing, app lock, the typed API client, chat
+with a fresh-session default, and the session switcher. The harness half is
+`nous-provision` — `mint` prints a token to export, `show` prints the
+`{origin, companion_token}` payload — which writes no file, no event, and no
+config, because the token is meant to exist in the server environment and the
+device enclave and nowhere else. The origin it prints is the tailnet HTTPS
+name, never `host:port`, so the device is not taught a route around the
+proxy. §6.3's QR is a printed payload instead: rendering one needs an encoder
+the harness allowlist has no package for, and scanning one needs a camera
+package §2's exhaustive app allowlist does not contain — two dependency
+amendments to save one paste, and additive later if wanted.
+
+The two app-side decisions worth naming are both about not overreaching.
+Pairing lands in `locked`, never `ready`, because possessing the payload is
+not being the person; and a 401 lands in `unpaired` with the credential
+wiped, never `locked`, because a Face ID prompt would suggest a face can
+recover a token the server has refused. A resumed session honestly reports
+that earlier turns are on the server: `GET /sessions` returns titles, not
+transcripts, and a transcript endpoint would be a third harness delta beyond
+§1's exhaustive two.
+
+23 app tests (`tsc --noEmit`, `eslint`, `prettier`, `jest` all clean) and 4
+harness tests for the payload; harness suite 603 passed, lint and format
+clean. **MB3's acceptance criterion is not met and cannot be met from here:**
+there is no Mac in this environment, so `expo run:ios` has never run and the
+biometric, keychain, re-lock, and tailnet paths are unexercised outside
+mocked transport. The first real build is the operator's. The deployed
+harness also still reads `require_bearer = "auto"` with no companion token,
+so nothing can pair until that changes.
+
+## MB1–MB2 — the harness half of the mobile interface (2026-08-07)
+
+`BUILD_SPEC_MOBILE.md` was ratified out of `drafts/` at operator direction
+(M17 pattern; it amends zero stop lines, so the promotion waives nothing) and
+its two harness milestones were built the same day. MB1 adds
+`[server].require_bearer = "auto" | "always"` and a second credential class:
+`"always"` enforces the bearer token on every route regardless of bind
+address, closing the recorded `tailscale serve` bypass — the M2 rule keyed
+enforcement to the bind address, and the proxy reaches the localhost bind.
+The companion token reaches exactly §5.1's ten routes; classing is one
+app-level guard against one table, so operator-only is structural and a route
+added later is closed without anyone remembering to close it. An out-of-scope
+request returns Starlette's own `404 {"detail":"Not Found"}`, verified
+byte-for-byte across all 53 operator routes against a probe of an absent
+path. Three configurations now refuse to start, the third beyond §4's list: a
+`companion_token_env` naming an unexported variable, because the expected
+credential would otherwise be `"Bearer "`, which a request can present
+literally. MB2 adds read-only `GET /sessions` with a derived title (summary,
+else opening turn truncated to 80, else empty), scoped to the configured
+default partition since Phase 8 §6.4 makes crossing one an operator act and
+this listing is companion-reachable.
+
+**Removed:** `/openapi.json`, `/docs`, and `/redoc`. FastAPI mounts them as
+plain Starlette routes outside the app-level dependency chain, so they served
+the complete API schema unauthenticated — on the live deploy too, whose
+`host` is the tailnet name. Nothing consumes it and it enumerates exactly
+what companion classing withholds, so the surface is deleted rather than
+guarded. Ten tests across `security/`, `integration/`, and `store/`; suite
+599 passed, lint and format clean. MB1 ships dormant: the deployed config
+still reads `require_bearer = "auto"` with no companion token, and MB3–MB5
+(the `nous-mobile` repository) are not started.
+
+## Initiative can reach the operator, and a template can name its class (2026-08-07)
+
+Phase 11 landed dormant on 2026-08-06 and could not have worked if enabled.
+`pending_message_action` joins a scheduled task's template to a ratified
+message class, but `harness/cli/schedule.py template-add` never sent
+`message_class_id` — the store validated it, the API model declared it, the
+router forwarded it, and the operator's only surface dropped it. Every template
+carried a null class, the join returned nothing, and a scheduled task would
+have surfaced no message however many classes were ratified. The failure mode
+is the bad one: composing nothing looks exactly like having nothing to say. The
+CLI now takes `--message-class`, constrained to the closed registry.
+
+Tested through the CLI against the real app rather than at the store, because
+each layer was individually correct and the seam between them was not; the
+directory's 20-function budget is exceeded by one, with the reason recorded in
+the module docstring. `[initiative].enabled` is now true with
+`parked_action_reminder` ratified — the class that describes what the mailbox
+watcher actually does, since a Gmail listing parks for confirmation on every
+fire until its shape becomes grant-eligible. Nothing was removed.
+
+Worth recording for the next reader, because it bounds what initiative is for:
+a message's content comes entirely from `CompositionSource`, which holds the
+goal, task status, tool id, action status and source refs. No observation or
+tool result reaches it. Initiative tells the operator that a task needs them
+and points at the durable record; it does not report findings.
+
+## The Gmail bridge reads the primary category only (2026-08-07)
+
+By operator direction, `list_messages` now excludes Gmail's four
+machine-assigned bulk categories — promotions, social, updates, forums — at
+the provider, beside the spam and trash exclusion it already carried, so that
+mail is never fetched and never projected. Primary is expressed as the
+complement of the four rather than as `category:primary`: the two are not
+equivalent, because a message Gmail never categorized matches no `category:`
+term and the positive form would silently drop it from every listing. The
+caller's own query is parenthesized, since Gmail's `OR` binds looser than
+juxtaposition and `-category:promotions from:a OR from:b` would list
+promotions from `b`.
+
+The narrowing is stated in the tool description, on the same reasoning as the
+2026-08-06 envelope repair: a planner that believes the tool searches the whole
+mailbox reads an empty result as "no such mail" when it means "none in
+primary". Nothing was removed. The description change moves the server's tool
+snapshot hash, so the Gmail tools leave the catalog on the next start until an
+operator re-acks — governance working as designed, not a regression.
+
+## A model-server cold start no longer kills the task that hits it (2026-08-06)
+
+The three dead jobs behind a persistent `degraded` health reading were two
+incidents, not one. `task_a86c2e43` ("Hi Nous") was created at 17:32:34, twenty
+seconds after `llama-gen.service` started and twelve seconds before it began
+serving — a Qwen3.6-27B load takes 32s, and every request inside that window is
+a 503. `jobs.fail` re-queued with no `run_after`, so the retry landed on the
+next 250ms poll, both attempts were spent on the same load window, and the job
+was dead 1.5s after the task existed. `[jobs].max_attempts = 2` with no spacing
+means any outage longer than about two seconds is fatal, and a cold start
+always is. Retries are now deferred by `retry_backoff_s * 2 ** (attempts - 1)`;
+at the shipped 8s over four attempts they span 56s, chosen against the measured
+32s rather than picked. A dead job is never deferred, since nothing will claim
+it again and a `run_after` would only mislead an operator reading the queue.
+
+The second fault is why the damage lasted. A dead `agent_step` is never
+claimed again, so nothing calls `run_and_reschedule` and nothing advances or
+ends the task; it sat in `planning` for 2h29m, visible nowhere but the jobs
+CLI, until an unrelated deploy restarted the container and startup
+reconciliation expired it. `reconcile` does not cover this — it acts on a live
+task only past its deadline, and the job dies seconds in while the deadline is
+half an hour out, so calling it here would have changed nothing. The worker now
+ends the task itself when its driving job dies, through the same
+checkpoint-then-`force_expire` mechanism reconciliation already used;
+`expire_past_deadline` is renamed `expire_with_partial_result` because its
+trigger is no longer only a deadline. `force_expire` is the instrument because
+it is the one transition §6.1 allows from any non-terminal state, and the
+partial result still reports every confirmed effect the task landed. Nothing
+was removed.
+
+The older third job is unrelated and stays dead: `task_708c892e` (2026-08-01)
+took a **400**, not a 503, after 12 steps and 4 tool calls — a request rejected,
+with the shape of a prompt that outgrew the then-smaller `n_ctx`. That task is
+already terminal, so requeueing its job would do nothing. Three tests, red
+first: retry spacing and the no-deferral-when-dead rule in `tests/store`, and
+in `tests/crash` a worker whose agent step raises, which reproduced the
+stranded `planning` task exactly. A fourth asserts the wiring, because
+`retry_backoff_s` defaults to 0 in the store and that default is precisely how
+this repair could be correct there and absent in production. Offline suite: 584
+passed; `ruff check` and `ruff format --check` clean. Analysis in
+`build_history/phase5/analysis/COLD_START_JOB_DEATH_2026-08-06.md`. Deployed
+2026-08-06; the running harness reports `max_attempts = 4`,
+`retry_backoff_s = 8.0`, a 56s attempt span, and both repairs present in the
+image. The dead-job path was not exercised live, since doing so means taking
+the model server down; it is held by the crash tests.
+
+## A resolved tool denial no longer outlives the plan that resolved it (2026-08-06)
+
+`task_1a86314f` ("what the last email I got is about") read the operator's
+mailbox successfully and then died on `P5_REVISION_PROGRESS` without ever
+opening the message. The trigger was the familiar flattened receipt path — the
+plan's step-1 criterion cited `…mcp_result.messages.0.message_id` where the
+bridge returns `results` — so step 1 would not verify, and the model jumped
+ahead to `get_message` from a step whose tool list held only `list_messages`.
+That denial was correct and step-scoped. What killed the task is that it never
+expired: `recent_observations` applied its plan boundary to `plan_rejected`
+alone, so two revisions later the model's own context still asserted
+`allowed_tools: ["mcp.gmail.list_messages"]` for `mcp.gmail.get_message` while
+the active step's only tool *was* `get_message`. It resolved the contradiction
+the only way the context allowed, revising `get_message` back out, which left
+only the already-completed listing step and tripped the rule that exists to
+stop exactly that. This is the `task_9f3fba1f` defect one event type over, at
+the same call site. The boundary now also covers `action_denied` whose reason
+is `tool_not_allowed`, whose `allowed_tools` is the *step's* tool list at
+denial time and so is measured against steps a revision replaces; every other
+denial reason, `host_not_allowed` above all, is a registry or egress fact no
+revision repairs and keeps replaying. Both Gmail tool descriptions now name
+their envelopes (`results`, `message`) and give the two paths a planner
+actually needs, which is what the criterion had to guess at; `get_message`'s
+description was equally silent, and plan v3's step-2 criterion had already
+guessed `mcp_result.subject` over `…message.subject`, so the task would have
+failed a second time on the same class had it got that far. Nothing was
+removed. One parametrized store test over the four event shapes, red on the
+denial case only, plus a contract test asserting each Gmail tool names the
+envelope it returns. Offline suite: 580 passed; `ruff check` and
+`ruff format --check` clean. Changing a tool description changes its MCP
+snapshot, so both tools drifted on deploy and were re-acked. Deployed and
+verified live the same evening: the question that died now completes, and a
+second task written to force the two-step path called `get_message` for real
+with zero revisions and zero failures, its plan citing
+`mcp_result.results` and `mcp_result.message` — the two paths the dead task
+had guessed wrong. Analysis in
+`build_history/phase5/analysis/STALE_DENIAL_IN_CONTEXT_2026-08-06.md`;
+verification in
+`build_history/phase5/verification/GMAIL_DENIAL_REPAIR_2026-08-06.md`.
+
+## Gmail attached live for reads (2026-08-06)
+
+The operator directed the attach and completed the consent flow, which
+`deploy/mint-gmail-token.py` drove. Two operator-side configuration failures
+preceded it — an unregistered redirect URI, then a `localhost.com` typo that
+Google refused under its sensitive-scope https rule (the literal `localhost` is
+exempt as loopback) — and consent was ultimately completed from a phone, which
+cannot reach this host's loopback listener, so the script gained a
+`--redirect-url` path that finishes a pending consent from the failed
+redirect's URL while still checking `state` against the pending consent. The
+exchange returned exactly `gmail.readonly`; the script would have refused
+anything wider, which is what keeps the two Google bridges from acquiring each
+other's authority. The server is enabled, both tool snapshots are acked, and
+live reads through the harness's own credential and MCP path returned real mail
+metadata: exactly the six listing fields with a correct `truncated: true`,
+`get_message` adding only `cc`/`snippet`/`to`, no body or attachment key
+anywhere, and `structured_content` mirroring the text block. Both tools keep
+`confirmation_policy: "always"` with no grant, so every agent call parks. Open
+and unchanged from the calendar attach: the consent app's publishing status is
+still unrecorded, and a Testing-status client would expire these refresh tokens
+every 7 days. Record:
+`build_history/phase5/verification/GMAIL_ATTACH_2026-08-06.md`.
+
+## Gmail bridge deployed and registered, not enabled (2026-08-06)
+
+The operator directed the attach ceremony and chose to ship the working tree,
+so the rebuild carried the Gmail bridge plus the dormant Phase 11 work and the
+M36–M37 grants code, applying migrations 0017 and 0018 to the live database
+behind a fresh verified backup (`harness-20260806T200052Z.db`). Phase 11 is
+live and dormant as recorded: `[initiative].enabled = false`, zero message
+classes, zero originated messages, zero standing grants. The rebuild also
+cleared a pre-existing landmine — the live `config.toml` already carried
+`[initiative]` while the deployed image rejected unknown sections, so any
+container restart would have failed at startup regardless of this work. An
+in-container stdio handshake under the exact registered argv confirmed the
+two-tool read-only catalog without touching a credential, and the server is
+registered disabled as `mcpsrv_750fca29` against `credential_ref: gmail-oauth`.
+`POST /mcp/servers/gmail/test` returns 502 on a disabled row by design —
+`MCPManager._specs` raises `mcp_server_removed` for a disabled server — which
+is why the catalog was proven by handshake instead. Enabling waits on the
+`gmail.readonly` refresh token, which only the operator can mint;
+`deploy/mint-gmail-token.py` performs that consent flow and refuses to write a
+credential if Google grants any wider scope. Health remains `degraded` on the
+same 3 pre-existing dead jobs, untouched. Record:
+`build_history/phase5/verification/GMAIL_ATTACH_2026-08-06.md`.
+
+## Gmail read bridge, dormant (2026-08-06)
+
+`servers/gmail_bridge.py` gives Nous a read-only mailbox surface: exactly
+`list_messages` and `get_message` over `gmail.readonly`, with `--api-base`,
+`--token-base`, and the literal `--user me` argv-pinned so no tool argument can
+choose an origin or a mailbox. It takes the calendar's three-field OAuth
+credential shape from the same Google client, but a separate refresh token
+scoped to mail alone, so neither Google bridge's token carries the other's
+authority. Reads ask for `format=metadata` and the projection names every
+emitted field, so a body, a part, or an `attachmentId` is dropped rather than
+passed through — `BUILD_SPEC_PHASE7.md` §9 enforced where it can be. The
+listing carries no snippet (a detector hit inside a `results[]` item costs the
+whole item, the `task_e1b96871` lesson), `received_at` is normalized from
+`internalDate` rather than the sender-supplied `Date` header, spam and trash
+are excluded at the provider, and the id-page loop reports `truncated` so a
+partial result is never presented as a whole one. Three contract tests cover
+the request shape, the projection, and completeness; 575 offline tests and both
+lint gates pass. Nothing is attached: no credential, `mcp_servers` row, policy,
+snapshot ack, or ingest source exists, and no path carries mail into memory.
+Records: `build_history/phase5/implementation/GMAIL_BRIDGE.md` and the
+2026-08-06 `DECISIONS.md` entry.
+
+## M42–M45 — Phase 11 implemented dormant under a waived entry gate (2026-08-06)
+
+The operator directed Phase 11 before Phase 10 and approved the §0 waiver.
+Measured entry evidence was negative: Phase 8 lifecycle is disabled, the live
+digest list is empty, no late-reading cost exists to cite, and the current
+dirty tree has not re-established the prior-suite gate. These are recorded as
+waived, not satisfied. Quiet hours remain inviolable, no emergency class
+exists, delivery remains single-recipient and provider-closed, and every
+numeric threshold remains provisional.
+
+The dormant implementation adds migration 0018, a closed five-class registry,
+operator ratify/mute/retire and inbox surfaces, scheduled-template class
+binding, action-linked source-cited composition, observation-grade secret
+redaction, class/global daily budgets, inviolable local quiet hours, digest
+batching, crash-atomic delivery reservation, and the existing reminder
+adapter's durable `message_delivered` relay. The two narrative-capable
+candidate classes use one bounded structured call with deterministic-skeleton
+fallback; the other three use none. M45 reconstructs posture from durable rows
+and reports PASS with zero shipped classes and zero messages, as expected for
+the dormant landing. Focused verification: 15 Phase 11 tests, 29 scheduler
+tests, 11 migration tests, and 3 adapter relay tests passed; full-repository
+lint and diff checks passed. The broader async integration suite remains
+unclaimable on this Python 3.14 environment because its first thread-offloaded
+operation stalls; no runtime guard repair was made without the required repair
+decision. Records are under `build_history/phase11/`; posture is in
+`docs/gates/PHASE11_GATES.md`.
+
+## M36–M37 — Phase 9 completed under a waived entry gate; grants live (2026-08-05)
+
+Built the standing path, budgets, forfeiture, and the abuse suite by operator
+direction, with the §0 entry gate waived and `[grants].enabled` set true in the
+deployed config (`DECISIONS.md` 2026-08-05). Tests first: 12 M36 store contracts
+and 5 M37 adversarial scenarios written red, then implemented; full offline
+suite 556 passed with lint and format clean. M36 added migration 0017
+(`grant_usage`, one row per standing execution keyed by `action_id`), the grant
+writer and lifecycle in `store/grants.py`, the §6.3 refusal surface in
+`grants/granting.py`, `/grants` create/revoke/reinstate routes and their CLI
+subcommands, and the standing-path hooks resolved *inside* `dispatch_action`'s
+transaction so the match, the budget it spends, and the action it authorizes
+commit as one. The gateway gained only an admission check that reads the durable
+usage row — `_grant_backed` — because re-deciding authority at execution could
+admit a call the transaction refused. Forfeiture lands on all five §6.6
+triggers: a correction attributed to a matched action (suspending in the
+correction's own transaction), operator revoke, MCP drift, server disable or
+removal, and three consecutive tool failures evaluated at resolve time so the
+very next dispatch parks. M37 added `harness/eval/grant_gates.py` and
+`docs/gates/PHASE9_GATES.md`, which measures the four required numbers from
+durable state rather than from self-report. Nothing was removed.
+
+The waiver's cost is visible rather than argued: the live ledger reports zero
+eligible pairs across 76, so the surface that is now enabled refuses every grant
+request that can currently be made, and the standing path is empty. Items 2 and
+3 of the entry gate remain unsatisfied and unmarked, and every numeric threshold
+in `BUILD_SPEC_PHASE9.md` is still a provisional placeholder awaiting the M34
+re-ratification. Records in `build_history/phase9/implementation/`.
+
+Deployed and verified the same day: migration 0017 applied, the surface reports
+`enabled: true` with zero grants, and all three refusal classes were confirmed
+against production — `mcp_snapshot_not_acked`, `pair_not_eligible`,
+`tool_not_registered` — leaving `standing_grants` empty. One defect found and
+fixed in the process: a 409 refusal raised out of the CLI without showing which
+rule refused, so `harness/cli/grants.py` now reports the reason. A live finding
+worth carrying forward: granting over an MCP tool requires an explicit `mcp ack`
+first, because production policy rows carry no acked snapshot until an operator
+relaxes a policy or clears drift. Details in
+`build_history/phase9/verification/GRANTS_ENABLED_2026-08-05.md`.
+
+## Relaunching the shell no longer starts a new conversation (2026-08-02)
+
+`task_c17aea00` ("What did we discuss last time?") failed in 3 steps with zero
+strikes and the reason "the model reported failure without a stated reason" —
+the model chose a bare `fail`, which `schema.py:300` defaults by design. No
+harness mechanism was broken: retrieval ran and its 8 candidates were calendar
+events correctly rejected 0/8, and the loop never refused anything. The task was
+unanswerable because `prior_session_context` is scoped to a session and
+`agent_ui.run_shell` minted a fresh one on every launch, so the continuity
+mechanism could never span a shell restart. `/new` already existed to start a
+fresh conversation, which is the tell: if every launch is new, `/new` means
+nothing. Nothing was removed and no second path was added — the fix feeds the
+existing mechanism. `sessions.most_recent` returns the last-active session in a
+partition; `POST /task-session` takes an opt-in `resume` flag and returns
+`resumed`, leaving the default unchanged so no other caller inherits anything;
+the shell resumes on first request and says so. `tasks.create` now touches
+`sessions.last_active_at` inside its existing transaction, because task sessions
+commit no turns and creation is their only activity signal — deliberately
+without a `version` bump, since `version` is the §5.1 turn-commit optimistic
+lock. Six tests, red first, across `tests/store/test_sessions.py` and
+`tests/integration/test_request_flow.py`. Replayed against a copy of the live
+database: the resumed session is `sess_31ff0525` and the failed goal would have
+arrived with both prior conversations (Barcelona restaurants, the Spain/France
+trip) in `[PRIOR TASK CONTEXT]`. Offline suite: 539 passed. Not yet deployed.
+
+## A plan revision no longer orphans the receipts it was told to keep (2026-08-01)
+
+`task_075b3f2d` put five confirmed calendar events on the operator's calendar
+and then died on `max_plan_revisions` reporting `completed_steps: []`. The
+trigger was the familiar flattened receipt path —
+`latest.output.mcp_result.event_id` where gcal nests
+`…mcp_result.event.event_id` — but the harness caught that correctly and named
+the repair. What killed the task is that the repair could not work. The refusal
+promises that rewriting a criterion's evidence keeps the step's observations
+"because lineage follows the step's description and tools", and three
+mechanisms broke that promise: `validate_plan` had no rule against an
+observational criterion on a `tools: []` step, so the model committed an
+unsatisfiable step three times; the revision instruction said only "Preserve
+verified progress", never that description and tools must be copied verbatim,
+so the model wrote its explanation of the fix into the description field and
+orphaned all five receipts; and `load_observations` scoped observations to the
+current plan's literal step ids, so **any** revision emptied `observed` and
+left `active_step_ready` false even for a correct criterion-only repair. That
+last one is why the trace shows three consecutive revisions with no
+`complete_step` attempted between them — the harness told the model its work
+had vanished. Added `P2_EVIDENCE_NEEDS_A_TOOL` rejecting the unsatisfiable
+shape at commit, where a repair prompt still exists; stated the lineage rule in
+the revision instruction; and made `load_observations` and `prepare_decision`
+resolve `equivalent_step_ids` the same way `evaluate_criteria` always did, so
+all three call sites agree. Nothing was removed. Three integration tests, red
+first, the last driving dead path → refusal → criterion-only revision →
+completion and asserting the tool is not re-called. Offline suite: 533 passed.
+Analysis in `build_history/phase5/analysis/PLAN_REVISION_LINEAGE_2026-08-01.md`.
+Not yet deployed.
+
+## Agent retrieval is reused within a task, and the time budget is now measured (2026-08-01)
+
+A phase decomposition of the live corpus moved the latency question off step
+count. For the 73 completed tasks under 300s (median span 51.2s), decision
+model calls are 43.9% of wall clock, memory retrieval 19.8%, tool dispatch
+16.3%, planning 13.8%. Tool dispatch is 5,159s of 77,895s corpus-wide, so
+repeated tool calls were never the latency term they looked like — 25 exact
+repeats in 335 actions, and in 24 of them the identical earlier receipt was
+still inside the model's observation window, which rules out context blindness
+as the mechanism. What the same tasks do show is that retrieval ran once per
+iteration (median 6 per task, 2.2s each) and returned the same admitted memory
+set in 751 of 896 repeats, every time in 104 of 141 tasks. `retrieve_for_task`
+now reuses a task's retrieval while `memories.corpus_digest` — a digest of
+every memory row plus embedding presence, 4 ms over 303 rows — is unchanged,
+which covers writes, supersession, tombstoning, expiry, pins and partition
+edits without a maintained watermark. Reuse is process-local and advisory: a
+miss always retrieves, a degraded or judge-timed-out result is never reused,
+terminal tasks are dropped, and every iteration still records
+`memory_retrieval_completed`, marked `cached` on reuse, so the audit boundary
+the corpus analyzer segments on stays where it was. Two integration tests
+carry the new invariant 10 in `tests/integration/CLAUDE.md`. Offline suite: 530
+passed. Not yet deployed, and no live latency claim is made until the
+three-to-five-run weather ceremony runs against it.
+
+## E1 is deployed and holds; the stall moved to the boolean validator (2026-08-01)
+
+The HTTP-guidance correction went live at 17:07Z and the reserved five-run
+weather ceremony ran against it. All five completed correctly — 56.3s, 60.3s,
+58.3s, 116.6s, 52.3s (median 58.3s), steps 5/5/6/8/5 — and the path E1 targeted,
+`latest.output.body.status_code`, appears zero times; four of five plans wrote
+the corrected `latest.output.status_code`. That narrow claim holds. The wall-clock
+improvement against the plan's earlier five runs (median 87.9s) is confounded by
+the prompt-cache, context-budget, and MTP changes that landed in between, and no
+E1-specific latency claim is made. The single stalled run is the informative one:
+it wrote the correct path and still burned 4 refusals, 2 loops, and 2 revisions,
+because it wrapped that path in `observation_field_true`, which passes only on
+`value is True` while `status_code` resolves to `200`. Its refusal detail,
+`"boolean field check"`, is the same uninformative-detail defect as
+`"observational evidence"` on a validator the corpus analyzer's Q3 does not
+count — so the 5-of-39 falsy result understates the population rather than
+settling it. That run's third plan version also replaced the failing
+deterministic criterion with an `asserted` one claiming success, which is the Q5
+hollowing-out concern seen live. Health stays `degraded` on the pre-existing dead
+`job_b5c3ae6b`; nothing was requeued. Record:
+`build_history/phase5/verification/E1_WEATHER_CEREMONY_2026-08-01.md`.
+
+## Agent-step overhead is measurable, but falsy detail is not yet the dominant fix (2026-08-01)
+
+The checked-in read-only analyzer now answers all six questions the durable
+corpus can support without SQL, receipt rendering, or new instrumentation. At
+the 09:00:28Z watermark, stalled weather runs retain a 74.285s within-stratum
+median gap and stalled web-research runs retain 59.055s; calendar-write and
+`other` gaps are negative, while schedule-read and status-check are
+underpowered. All 41 repeated-completion loops pair successfully and both
+refusal payloads are identical, but the structured model decision was never
+persisted, so whether the model changed its mind remains unknowable. More
+importantly, only 5 of 39 bare observational failures reconstruct to a
+resolved `false` (none to `null`); 34 reconstruct to paths absent under the
+historical plan/receipt envelope. That does not meet the predeclared threshold
+for a falsy-detail change. Of 863 observable iterations, 28.6% are recovery,
+20.2% dispatch a receipt later cited, 14.0% dispatch an uncited receipt, and
+the total reconciles to 869 persisted steps with six task-level mismatches.
+The conservative revision census flags 47 of 72 adjacent plan pairs for manual
+review, and the 17 non-stall failures split mainly into 9 plan rejections, 3
+unrecorded causes, 2 denials, 2 tool/ingest failures, and 1 budget exhaustion.
+Recommendation: `evaluate`, preserving the live 3–5-run weather ceremony and
+requiring a separate Sol-owned security specification before any refusal value
+is rendered. The independent confirmed repair now tells the planner that HTTP
+status lives at `latest.output.status_code`, beside
+`latest.output.body.<field>`. Focused tests and Ruff pass; nothing was deployed.
+Records: `docs/plans/AGENT_STEP_EFFICIENCY_WORK_SPEC.md` and
+`build_history/phase5/analysis/AGENT_STEP_EFFICIENCY_2026-08-01.md`.
+
 ## Speculative decoding lands, and the earlier "impossible" was a stale build (2026-08-01)
 
 The host reboot cleared the driver mismatch, and llama.cpp was rebuilt b9307 →
