@@ -26,8 +26,7 @@ execute the decision through the M17 amendment pattern.
 
 ```
 harness/
-  api/          FastAPI app, routers (chat, tasks, memory, mcp, ingest,
-                schedules, operator, health), services.py = the runtime graph
+  api/          FastAPI app and routers; services.py = the runtime graph
   agent/        bounded durable task loop — loop.py (entry) → graph.py
                 (LangGraph orchestration) → execution.py (the work per node)
   store/        ALL SQLite. One module per table family. migrations/*.sql
@@ -45,8 +44,7 @@ harness/
   ingest/       passive ingestion pipeline + deterministic containment
   schedule/     cron subset parser + firing decision
   eval/         gate report generators (offline), golden set, latency replay
-  cli/          operator surfaces: chat, task, memory, mcp, schedule, ingest,
-                jobs, grants, lifecycle, initiative, reembed, provision
+  cli/          one module per operator surface; chat.py is the REPL
 ```
 
 `docs/specs/drafts/` is unratified. `docs/plans/` holds implementation plans for
