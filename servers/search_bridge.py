@@ -140,6 +140,10 @@ def main() -> None:
         server_name=SERVER_NAME,
         server_version=SERVER_VERSION,
         bridge_error=BridgeError,
+        # Every request is built from scratch — a fresh urllib Request and the
+        # credential read from the environment — so this bridge holds no mutable
+        # state for concurrent calls to race. Matches the host's batch width cap.
+        max_workers=4,
     )
 
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 PROTOCOL_VERSION = "2025-11-25"
@@ -37,15 +39,25 @@ def encoded(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+# One writer at a time. Concurrent calls answer whenever they finish, and two
+# half-written lines interleaved on stdout would corrupt the framing for every
+# later message, not just the two that collided.
+_WRITE = threading.Lock()
+
+
+def _write(payload: dict[str, Any]) -> None:
+    line = encoded(payload) + "\n"
+    with _WRITE:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
 def _respond(request_id: Any, result: dict[str, Any]) -> None:
-    sys.stdout.write(encoded({"jsonrpc": "2.0", "id": request_id, "result": result}) + "\n")
-    sys.stdout.flush()
+    _write({"jsonrpc": "2.0", "id": request_id, "result": result})
 
 
 def _respond_error(request_id: Any, code: int, message: str) -> None:
-    payload = {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
-    sys.stdout.write(encoded(payload) + "\n")
-    sys.stdout.flush()
+    _write({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}})
 
 
 def _tool_result(
@@ -92,6 +104,7 @@ def run_server(
     server_version: str,
     bridge_error,
     redact=_default_redact,
+    max_workers: int = 1,
 ) -> None:
     """Serve one bridge over stdio until stdin closes.
 
@@ -99,8 +112,26 @@ def run_server(
     covers the single injected credential; a bridge holding several secret
     values (an OAuth client secret, a refresh token, a live access token)
     passes its own so that none of them can be echoed in an error.
+
+    ``max_workers`` is how many ``tools/call`` requests this bridge may serve
+    at once, and it defaults to one — the behavior every bridge had before
+    2026-08-08 — because concurrency is only safe for a handler that shares no
+    mutable state. `gmail_bridge` and `gcal_bridge` cache an OAuth access token
+    in module globals and must stay at one; the read-only search and fetch
+    bridges build every request from scratch and opt in. A host may admit a
+    parallel batch, but the batch is only actually concurrent if the bridge
+    serving it says so here.
+
+    Only ``tools/call`` is dispatched. The handshake and ``tools/list`` are
+    immediate and stay on the reader thread, so a bridge cannot answer
+    ``initialize`` after the call that followed it.
     """
-    for line in sys.stdin:
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        _serve(pool, sys.stdin, config, tools, server_name, server_version, bridge_error, redact)
+
+
+def _serve(pool, stream, config, tools, server_name, server_version, bridge_error, redact) -> None:
+    for line in stream:
         try:
             message = json.loads(line)
         except json.JSONDecodeError:
@@ -136,6 +167,8 @@ def run_server(
                 },
             )
         elif method == "tools/call":
-            _call(config, tools, bridge_error, redact, request_id, message.get("params"))
+            pool.submit(
+                _call, config, tools, bridge_error, redact, request_id, message.get("params")
+            )
         else:
             _respond_error(request_id, -32601, f"method not found: {method}")

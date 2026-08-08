@@ -1,5 +1,27 @@
 # Progress
 
+## The stdio bridges serve calls concurrently, and exa is ratified (2026-08-08)
+
+The parallel ratification landed earlier today could not have paid: every one
+of our MCP bridges ran on `servers/stdio_mcp.py`'s single synchronous
+`for line in sys.stdin:` loop, so concurrent `tools/call` requests queued
+inside the server whatever the host admitted. `run_server` now dispatches
+`tools/call` to a `ThreadPoolExecutor` and serializes stdout behind one lock —
+two half-written lines interleaved would corrupt the framing for every later
+message, not only the two that collided. The handshake and `tools/list` stay
+on the reader thread so a bridge cannot answer `initialize` after the call
+that followed it, and the pool is drained on stdin close so an in-flight
+answer is never dropped.
+
+`max_workers` defaults to 1, which is byte-identical to the old behavior, and
+is a per-bridge opt-in because concurrency is only safe for a handler sharing
+no mutable state. `gmail_bridge` and `gcal_bridge` cache an OAuth access token
+in module globals and stay serial; `exa`, `firecrawl`, and `search` build every
+request from scratch and take 4, matching the host's batch width cap. The three
+new contract tests assert overlap with a barrier rather than a stopwatch, that
+a response carries its own id when calls finish out of order, and that the
+default still serves one at a time.
+
 ## MCP tools can be ratified parallel-safe, one at a time (2026-08-08)
 
 Operator direction after the review of why the parallel-read path had run five

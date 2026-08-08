@@ -27,6 +27,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
@@ -994,3 +997,127 @@ def test_the_gmail_listing_says_which_mail_it_can_never_see(gmail_credential):
     description, _, _, _ = gmail_bridge.TOOLS["list_messages"]
     for category in ("promotions", "social", "updates", "forums"):
         assert category in description.lower()
+
+
+# --------------------------------------------------------------------------
+# The stdio runtime's concurrency
+# --------------------------------------------------------------------------
+
+
+def _drive(monkeypatch, lines, *, tools, max_workers):
+    """Run one bridge over a scripted stdin and return the parsed responses."""
+    import io
+
+    import stdio_mcp
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("".join(f"{line}\n" for line in lines)))
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    stdio_mcp.run_server(
+        config=None,
+        tools=tools,
+        server_name="probe",
+        server_version="1",
+        bridge_error=RuntimeError,
+        max_workers=max_workers,
+    )
+    return [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+
+
+def _call_line(request_id, name="slow"):
+    return json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": {}},
+        }
+    )
+
+
+def test_a_bridge_that_opts_in_serves_calls_concurrently(monkeypatch):
+    """The point of the change: two `tools/call` requests are in flight at
+    once. Asserted with a barrier rather than a timing comparison, so the
+    test states overlap as a requirement instead of inferring it from a
+    stopwatch that a loaded machine can falsify."""
+    barrier = threading.Barrier(2, timeout=5)
+
+    def handler(_config, _arguments):
+        barrier.wait()  # deadlocks and fails the test if calls are serialized
+        return "ok"
+
+    tools = {"slow": ("Slow", {"type": "object", "properties": {}}, handler)}
+
+    responses = _drive(monkeypatch, [_call_line(1), _call_line(2)], tools=tools, max_workers=2)
+
+    assert sorted(r["id"] for r in responses) == [1, 2]
+    assert all(r["result"]["isError"] is False for r in responses)
+
+
+def test_a_response_carries_its_own_request_id_when_calls_finish_out_of_order(monkeypatch):
+    """Concurrency makes response order stop matching request order, which is
+    legal JSON-RPC and exactly why the id is the only correlation. A response
+    matched to the wrong id would attach one tool's output to another's
+    receipt."""
+    started = threading.Event()
+
+    def handler(_config, arguments):
+        if arguments.get("slow"):
+            started.set()
+            time.sleep(0.2)
+            return "first-request-late-answer"
+        started.wait(timeout=5)
+        return "second-request-early-answer"
+
+    tools = {"work": ("Work", {"type": "object", "properties": {}}, handler)}
+    lines = [
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": "slow-one",
+                "method": "tools/call",
+                "params": {"name": "work", "arguments": {"slow": True}},
+            }
+        ),
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": "fast-two",
+                "method": "tools/call",
+                "params": {"name": "work", "arguments": {}},
+            }
+        ),
+    ]
+
+    responses = _drive(monkeypatch, lines, tools=tools, max_workers=2)
+
+    answers = {r["id"]: r["result"]["content"][0]["text"] for r in responses}
+    assert answers["slow-one"] == "first-request-late-answer"
+    assert answers["fast-two"] == "second-request-early-answer"
+    assert [r["id"] for r in responses][0] == "fast-two", "the quick call answered first"
+
+
+def test_the_runtime_is_serial_unless_a_bridge_asks_for_workers(monkeypatch):
+    """Default off. `gmail_bridge` and `gcal_bridge` keep their OAuth access
+    token in module globals, so serving them concurrently would race a token
+    refresh; they must stay exactly as they were."""
+    depth = {"current": 0, "peak": 0}
+
+    def handler(_config, _arguments):
+        depth["current"] += 1
+        depth["peak"] = max(depth["peak"], depth["current"])
+        time.sleep(0.02)
+        depth["current"] -= 1
+        return "ok"
+
+    tools = {"probe": ("Probe", {"type": "object", "properties": {}}, handler)}
+
+    responses = _drive(
+        monkeypatch,
+        [_call_line(index, "probe") for index in range(4)],
+        tools=tools,
+        max_workers=1,
+    )
+
+    assert depth["peak"] == 1, "the default must serve one call at a time"
+    assert [r["id"] for r in responses] == [0, 1, 2, 3], "and answer in order"
