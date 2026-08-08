@@ -261,6 +261,62 @@ have rendered — in the refusal path too, which has been offering server-chosen
 key names since the dead-path repair. Segments are now length-bounded and
 secret-screened.
 
+## Finding 6 — after the repairs, call count is the lever and it is nearly spent
+
+Re-measured on the deployed system across two live tasks, 55.2s wall:
+
+| | time | share |
+|---|---|---|
+| agent model calls (11) | 40.8s | 74% |
+| judge and other model calls (4) | 4.8s | 9% |
+| everything else — tools, store, queue, checkpoints | 9.6s | 17% |
+
+Ruled out by measurement rather than assumption: retrieval is genuinely reused
+(`cached=True` on every call after a task's first), and the worker polls at
+0.25s, so neither explains the 17%.
+
+Two candidate levers were measured and **both declined**.
+
+**Skipping the final `complete_step`.** A one-tool task spends four agent calls
+— plan, call_tool, complete_step, finish — and `finish` already performs the
+same semantic sufficiency check that `complete_step` exists for. But those calls
+decode only 13–44 tokens: 1.70s across the four in this sample. Their prefill,
+10.34s, is the newly-arrived tool observation, which whichever call comes next
+pays either way. The real saving is roughly **0.4s per step, ~3% of a task**,
+not the 25–30% that counting calls suggests. Against it: `graph.py:488` guards
+premature finish and `graph.py:544` refuses finish while any step is incomplete
+— the gate CLAUDE.md records as having let `completed_steps: []` land beside
+five real calendar writes. Bad trade; not built.
+
+**Trimming the trailing planning instruction.** Re-prefill against trailing
+instruction size, same fixture, is sharply non-linear — the checkpoint effect
+from Finding 2b seen from the other side:
+
+| instruction | re-prefilled | cost |
+|---:|---:|---:|
+| 1504 tok | 2770 | 2.49s |
+| 1128 tok | 2487 | 2.28s |
+| 752 tok | 2195 | 2.04s |
+| 376 tok | 516 | 0.78s |
+| 75 tok | 288 | 0.62s |
+
+The cliff between 752 and 376 is where the divergence starts landing on a usable
+checkpoint — and it is fixture-specific, not a stable threshold, since checkpoint
+positions depend on prior prompts. Reaching it means cutting three quarters of
+the planning rules, which Finding 2b showed changes plans. A *conservative* trim
+— dropping the prose the observed-path offer now supplies concretely — came to
+108 tokens, 1504 → 1396, about 0.09s per planning call. Reverted: not worth
+touching rules with demonstrated behavior sensitivity for 0.3% of a task.
+
+**What is actually left**, in order: the content-fetch failure rate (firecrawl
+36%, exa 21%, n=39/38 — every failure buys a whole extra iteration, and nothing
+else fails above 2%); and fetch receipts, whose p90 is 5395 tokens and which
+ride every subsequent call of their task. `output_limit_bytes` is 200,000 —
+about 50k tokens, so it never binds and the 24k context budget is what actually
+constrains. Capping content fetches nearer the budget would cut prefill on
+exactly the slowest tasks, but it trades against the answer quality those bytes
+exist for, so it is a design question rather than a tuning one.
+
 ## Repaired here — the grammar now refuses what commit rejects
 
 16 of the 35 retries were `P2_EVIDENCE_REQUIRED`: an `observational` criterion
