@@ -1,5 +1,78 @@
 # Decisions
 
+## Voice I/O ratified into the mobile spec: Piper, whisper `small`, mobile only (2026-08-08)
+
+Peter directed that speech-to-text and text-to-speech be built, on the mobile
+interface and not the CLI. Executed as the M17 pattern:
+`BUILD_SPEC_MOBILE.md` now carries the normative text — §4 the `[voice]`
+config, §5.4 the endpoint contract, §9 four new stop lines — and
+`DESIGN_VOICE_IO.md` remains rationale, its "draft — no authority" status
+lifted. `CLAUDE.md` carries the posture update. This entry is the
+ratification the design's §1 reserved to the operator.
+
+`DESIGN_VOICE_IO.md` §8 is closed:
+
+- **Q1 TTS engine: Piper.** A stdlib-only HTTP wrapper in `deploy/voice/`, in
+  the `servers/*_bridge.py` style. Kokoro's better prosody was declined
+  against a Python dependency stack on peter-sys outside the harness
+  allowlist — host-side, so it would amend no hard rule, but a second runtime
+  to maintain for an interface whose job is to be understood, not admired.
+- **Q3 Whisper model: `small`.** Revisited against measured error rate rather
+  than guessed at now. `medium` was declined for today: the 3090 has 3301 MiB
+  free with `llama-gen` resident, making it a trade against generation
+  headroom rather than a free upgrade.
+- **Q4 CLI voice: no.** The CLI stays keyboard-first and gains no audio path.
+  Capture and playback exist on exactly one surface, so the mandatory review
+  step has one implementation to get right.
+- **Q2 transcript review: already closed by ratified text.** With mobile as
+  the only client, §9's existing auto-send stop line binds it. Not a
+  preference this entry could have set.
+
+**Why the stop lines went into a spec rather than staying here.** The design
+writes its retention and no-vocal-confirmation rules as MUSTs, but it sits at
+the authority order's rationale level, where MUSTs have no force — it loses
+every conflict with a ratified spec. Restating them in this entry was the
+cheaper option and was declined: a future reader looking for what must never
+happen reads §9, not a DECISIONS entry from months ago. Four rules are now
+stop lines: no raw audio persisted anywhere, no code path treating recognized
+speech as a confirmation input, no wake word or always-on capture, no cloud
+speech API in either direction.
+
+`BUILD_SPEC_MOBILE.md` was the right home despite two of the four constraining
+the *harness*: that spec already governs harness code — MB1 (auth hardening)
+and MB2 (`GET /sessions`) are both harness milestones — and voice is now
+mobile-interface scope by the Q4 decision above.
+
+**§0.2 is unchanged and still reads "None."** Adding stop lines tightens; it
+amends nothing. Nothing forbidden yesterday is permitted today.
+
+**What this authorizes.** The two routes, the `[voice]` config defaulting to
+`enabled = false`, `deploy/voice/` with the Piper wrapper and both systemd
+units, and adding `/voice/*` to `api/dependencies.py:COMPANION_ROUTES` — which
+§5.1's table already sanctioned "when built". MB5's voice items activate once
+the endpoints exist; the endpoints come first.
+
+**What it does not touch.** No tool, no registry entry, no origination path,
+no schema change, no harness dependency, no `[egress]` amendment — the
+engines are external processes like `llama-gen`, and `[egress]` governs tool
+egress. `expo-av` is already inside §2's app allowlist, so MB5 adds no app
+dependency either. The offline-test rule extends unchanged.
+
+**Risk accepted, not solved.** STT cannot authenticate a speaker: anyone
+talking near an unlocked phone is, to nous, the operator. Mitigations are
+client-side — push-to-talk, app lock — plus the non-vocal-confirmation stop
+line. Owed a `RISKS.md` row.
+
+**Verification owed.** Offline and tests-first: both routes against
+`httpx.MockTransport` fakes; 409 when disabled; caps enforced and rejected
+rather than truncated; engine timeout and error mapping; an M13-style scan
+proving no audio bytes or transcript text reach the DB, events, or logs after
+a transcribe that was never sent; full suite green with no engine configured.
+Live, under `build_history/interfaces/voice/LIVE_VOICE_IO.md`: both units
+deployed, a spoken request transcribed, corrected, sent through `/chat`,
+answered, synthesized; latency for a 10-second utterance; one over-cap clip
+rejected.
+
 ## The planner is told what shape a tool's receipts actually have (2026-08-08)
 
 Operator direction after the latency review ranked the dead evidence path as the

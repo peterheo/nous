@@ -156,7 +156,8 @@ attached.
 | 10 | unbuilt — amendments inoperative | do not build |
 | 11 initiative | live 2026-08-07, one class ratified | spec §9 |
 | 12 | unbuilt — amendments inoperative | do not build |
-| Mobile MB1–MB3 | built 2026-08-07, no device build verified | `BUILD_SPEC_MOBILE.md` §5.1 |
+| Mobile MB1–MB4 | built 2026-08-08, no device build verified | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
+| Voice I/O | ratified 2026-08-08, **unbuilt**; mobile-only, `[voice].enabled = false` | `BUILD_SPEC_MOBILE.md` §5.4, §9 |
 
 Before writing or enabling anything in a phase's scope, load the
 `phase-posture` skill and that spec's §9.

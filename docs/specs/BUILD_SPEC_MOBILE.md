@@ -22,10 +22,10 @@ work, the app repo's `DECISIONS.md` for app work).
 
 **Entry gate (MUST).** MB1 MUST NOT begin until the `DECISIONS.md`
 ratification entry exists. MB3 MUST NOT begin until MB1–MB2 are green
-(the app is never developed against an unscoped API). MB5's voice
-milestone items activate only if `DESIGN_VOICE_IO.md` has been
-ratified and its endpoints built; otherwise MB5 completes without
-them and the voice UI remains feature-flagged off.
+(the app is never developed against an unscoped API). Voice was
+ratified 2026-08-08 and its contract is §5.4; MB5's voice milestone
+items activate once those endpoints are built. Until they are, MB5
+completes without them and the voice UI remains feature-flagged off.
 
 **Ground rules.**
 
@@ -155,6 +155,19 @@ Startup validation (MUST): a non-empty `companion_token_env` with
 `require_bearer = "always"` with no operator token set fails startup.
 Fail-closed, at process start, not first request.
 
+Voice (§5.4), disabled by default:
+
+```toml
+[voice]
+enabled = false                    # false = both /voice/* routes 409
+stt_base_url = "http://peter-sys:8892"   # whisper.cpp server
+tts_base_url = "http://peter-sys:8893"   # Piper HTTP wrapper
+max_audio_seconds = 120
+max_audio_bytes = 8000000
+max_tts_chars = 4000
+timeout_s = 60
+```
+
 **App configuration:** exactly one origin (the tailnet HTTPS name)
 and one companion token, both provisioned per §6.3; the origin is
 stored as ordinary preferences, the token only in SecureStore.
@@ -217,6 +230,46 @@ The app MUST NOT cache-and-replay confirmations: a confirm is
 composed from a fresh task fetch and sent immediately or not at all
 (no offline queue — §9).
 
+### 5.4 Voice endpoints (harness)
+
+Ratified 2026-08-08. Voice is an interface to the existing chat path,
+not a capability: STT produces a user turn, TTS renders an assistant
+turn, and the router, input secret detector, context assembly, and
+confirmation machinery see exactly what they see today. Voice grants
+no new authority, no tool, no origination path, and no egress.
+Rationale, engine selection, and the rejected alternatives are in
+`DESIGN_VOICE_IO.md`, which remains rationale.
+
+Two routes, companion-classed per §5.1, both gated on `[voice]`:
+
+- `POST /voice/transcribe` — audio bytes (WAV, 16 kHz mono; the
+  client converts) → `{text, duration_ms}`.
+- `POST /voice/speak` — `{text}` → WAV bytes.
+
+Caps come from config and are enforced at the boundary. Oversize
+input MUST be **rejected, never truncated** — a silently shortened
+clip is a silently altered instruction. With `[voice].enabled =
+false` both routes MUST return 409.
+
+**The pipeline is decoupled (MUST).** `/voice/transcribe` is a pure
+function: it returns text and does nothing else. The client displays
+the transcript for correction and submits it through `POST /chat` as
+an ordinary turn. There MUST NOT be a combined transcribe-and-send
+endpoint. The review step is the defense against misrecognition
+becoming a committed instruction, and the decoupling is what
+guarantees voice input is byte-identical to typed input by the time
+any harness logic sees it.
+
+**Engines are infrastructure, not tools.** The speech engines join
+`llama-gen` and `llama-embed` as external processes with
+config-named base URLs. They appear in no registry, are not
+dispatched through the gateway, and are not subject to — nor an
+amendment of — the `[egress]` allowlist, which governs tool egress.
+The offline-test rule of §0.1 extends unchanged: the harness MUST
+start and pass the full default suite with neither engine running.
+
+Retention, vocal confirmation, and capture are governed by §9.
+
 ---
 
 ## 6. Behavioral Contracts
@@ -276,8 +329,8 @@ Hidden unless `/voice/*` responds (a 409/404 probe at launch sets
 the flag). Push-to-talk only; recording stops at release or the
 configured max; the transcript arrives in an editable composer and
 is sent only by explicit tap (auto-send MUST NOT be built in v1 —
-`DESIGN_VOICE_IO.md` §3.3). TTS playback is per-message on demand,
-never autoplay.
+§9, and §5.4 for why the pipeline is decoupled at all). TTS playback
+is per-message on demand, never autoplay.
 
 ### 6.6 Failure behavior
 
@@ -378,6 +431,25 @@ file recorded.
   existing reminder relay only).
 - Client-side queuing or replay of confirmations; auto-send of voice
   transcripts; autoplay TTS.
+- **Persisting raw audio, anywhere.** Not in the database, not on
+  disk, not in events, not in logs, on success or failure. Request
+  bodies are processed in memory and discarded. Events carry metadata
+  only: `voice_transcribed {duration_ms, chars}`, `voice_synthesized
+  {chars}`, `voice_engine_error {which, status}`. Transcripts persist
+  exactly as much as typed text does — as turns, when and only when
+  the client sends them. TTS output is ephemeral response bytes.
+- **Any code path that treats recognized speech as a confirmation
+  input.** Confirmation stays an authenticated tap bound to the
+  action with the disclosure displayed (§5.3, §6.3). A transcript
+  containing "yes, send it" is conversational text like any other. A
+  misheard word must never be able to fire an external action.
+- **A wake word, or any always-on capture.** Capture is
+  client-initiated per utterance, push-to-talk only, and the server's
+  duration cap bounds every clip regardless of client behavior. Out
+  entirely, not deferred.
+- **Cloud speech APIs of any kind**, for either direction. Voice
+  audio is biometric personal data; both engines run on the
+  operator's machines and transport is localhost/tailnet.
 - Analytics, crash-reporting, or any third-party network
   destination; EAS cloud builds; App Store distribution in v1.
 - On-device model, memory store, tool execution, or decision logic

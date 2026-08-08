@@ -1,9 +1,18 @@
 # Design: Voice I/O — Local Speech-to-Text and Text-to-Speech
 
-**Status: draft — no authority.** Nothing here may be built until the
-operator ratifies it (DECISIONS.md entry; the M17 pattern is not needed
-— §2 argues this touches no spec text). Companion draft:
-`DESIGN_MOBILE_APP.md`, whose app is the primary voice client.
+**Status: ratified 2026-08-08 — rationale only.** The normative text is
+`BUILD_SPEC_MOBILE.md` §4 (config), §5.4 (endpoint contract), and §9
+(four stop lines); the DECISIONS entry of the same date records the
+ratification. This document keeps the reasoning, the engine choices,
+and the rejected alternatives, and loses every conflict with that spec.
+
+§2 below argued the M17 pattern was unnecessary because no spec text was
+touched. That was accepted as far as it went and then declined: the
+argument is sound about *capability* — voice adds none — but §3.4 and
+§3.5 are written as MUSTs, and a rationale document cannot carry a MUST.
+The four rules that must never be broken now live in §9 where someone
+looking for stop lines will find them. Companion document:
+`DESIGN_MOBILE_APP.md`, whose app is the only voice client.
 
 ## 1. Goal
 
