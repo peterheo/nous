@@ -1386,17 +1386,24 @@ async def complete_task(state: IterationState, deps: IterationDeps) -> dict[str,
 
 @_node("revise_plan")
 async def revise_plan(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
-    await plan.produce(
-        deps.database,
-        deps.llm,
-        deps.registry,
-        task_id=state["task_id"],
-        context_settings=deps.context_settings,
-        trace_id=state["trace_id"],
-        revision=True,
-        retrieved_memories=state["retrieved_memories"],
-        prior_tasks=state["prior_tasks"],
-    )
+    try:
+        await plan.produce(
+            deps.database,
+            deps.llm,
+            deps.registry,
+            task_id=state["task_id"],
+            context_settings=deps.context_settings,
+            trace_id=state["trace_id"],
+            revision=True,
+            retrieved_memories=state["retrieved_memories"],
+            prior_tasks=state["prior_tasks"],
+        )
+    except plan.PlanRejected:
+        # `produce` has already failed the task with the rule that rejected both
+        # attempts, exactly as `plan_task` relies on for a first plan. Letting it
+        # out of the node instead turns a task that terminated with a recorded
+        # reason into an iteration that crashed on top of it.
+        pass
     return {"route": "ok"}
 
 

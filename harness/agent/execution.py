@@ -578,15 +578,21 @@ async def deny_decision_or_revise(
         return
     if int(current.spent.get("revisions", 0)) >= int(current.budgets["max_plan_revisions"]):
         return
-    await plan.produce(
-        database,
-        llm,
-        registry,
-        task_id=task.task_id,
-        context_settings=context_settings,
-        trace_id=trace_id,
-        revision=True,
-        retrieved_memories=retrieved_memories,
-        prior_tasks=prior_tasks,
-        denial={"reason": reason, "tool_id": tool_id},
-    )
+    try:
+        await plan.produce(
+            database,
+            llm,
+            registry,
+            task_id=task.task_id,
+            context_settings=context_settings,
+            trace_id=trace_id,
+            revision=True,
+            retrieved_memories=retrieved_memories,
+            prior_tasks=prior_tasks,
+            denial={"reason": reason, "tool_id": tool_id},
+        )
+    except plan.PlanRejected:
+        # Both attempts rejected: `produce` has already failed the task with the
+        # rule, the same terminal state `plan_task` relies on for a first plan.
+        # The denial this replan was reaching for is recorded either way.
+        pass

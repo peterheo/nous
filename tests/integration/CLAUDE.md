@@ -56,7 +56,13 @@ pass with the gateway stubbed out, it belongs in `unit/`.
     on every route from every caller, including loopback — the bind address
     stopped describing reachability once a proxy could reach it. The shipped
     default leaves a localhost deploy byte-identical to what it was.
-13. **Session discovery is read-only and losing a write race is clean.**
+13. **A budget is spent on progress, not on repetition.** A plan revision that
+    reproduces the plan it replaces — same steps, same tools, same completion
+    criteria, same order — is refused at commit with a repair prompt naming
+    what to change. `max_plan_revisions` counts repairs attempted, never plans
+    re-committed unchanged, and refusing one still terminates the task with a
+    recorded reason rather than crashing the iteration on top of it.
+14. **Session discovery is read-only and losing a write race is clean.**
     `GET /sessions` returns the listing shape within one partition and caps
     its page; two clients writing one session produce one committed
     transcript and one 409, never a partial turn.

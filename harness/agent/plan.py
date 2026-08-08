@@ -330,6 +330,7 @@ def validate_plan(
     registry: ToolRegistry,
     allowed_tools: set[str] | None = None,
     completed_identities: set[tuple[str, str]] | None = None,
+    prior_shape: list[tuple[str, str, str]] | None = None,
 ) -> None:
     if not steps or len(steps) > int(task.budgets["max_steps"]):
         raise PlanRejected(
@@ -365,6 +366,32 @@ def validate_plan(
                     "step that obtains what is missing."
                 ),
                 "completed_steps": len(completed_identities),
+            },
+        )
+    if prior_shape is not None and [tasks.step_shape(step) for step in steps] == prior_shape:
+        # A revision that re-commits the plan already in force returns the loop
+        # to a bit-identical state — same steps, same criteria, same unmet
+        # evidence — so the next iteration decides the same way, and the whole
+        # of `max_plan_revisions` is spent without one changed plan. The task
+        # then dies reporting a repair budget it exhausted having attempted no
+        # repair, which reads in the audit exactly like a model that tried
+        # three times and failed. `commit_plan` charges whatever it is handed;
+        # this is the last point where a repair prompt still exists.
+        raise PlanRejected(
+            "P5_REVISION_CHANGES_NOTHING",
+            {
+                "requirement": (
+                    "A revision must change something. This plan repeats the one already in "
+                    "force step for step, including every completion criterion, so committing "
+                    "it would leave the task exactly where it is and spend a revision doing it."
+                ),
+                "repair": (
+                    "Change the thing that blocked you. If a criterion cannot be satisfied, "
+                    "rewrite that criterion and copy its step's description and tools verbatim "
+                    "so the receipts already earned still count. If the plan is missing work, "
+                    "add the step that does it. If nothing needs to change, do not revise — "
+                    "return complete_step for the active step, or finish if the work is done."
+                ),
             },
         )
     for step in steps:
@@ -612,6 +639,9 @@ async def produce(
     # Only a revision can empty a plan of its remaining work; a first plan has
     # no completed steps to rebuild itself from.
     completed_identities = tasks.completed_step_identities(database, task_id) if revision else None
+    # The plan a revision would replace. Captured before the attempt loop: no
+    # commit happens between the attempts, so both compare against the same one.
+    prior_shape = tasks.plan_shape(database, task.plan_id) if revision else None
     for attempt in range(2):
         task = tasks.get(database, task_id)
         core_value = core.served(
@@ -651,6 +681,7 @@ async def produce(
                 registry=registry,
                 allowed_tools=set(allowed_tools),
                 completed_identities=completed_identities,
+                prior_shape=prior_shape,
             )
         except StructuredOutputError:
             last_rule = "P0_STRUCTURED_OUTPUT"

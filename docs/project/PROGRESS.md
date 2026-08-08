@@ -1,5 +1,35 @@
 # Progress
 
+## The revision budget is spent on repairs again (2026-08-07)
+
+Not a milestone; a repair on `flow-repair-2026-07-29`. `max_plan_revisions`
+budgets repairs, but `commit_plan(revision=True)` charged it for any plan at
+all, including one identical to the plan already in force. Such a revision
+leaves the loop bit-identical, so the next iteration decides the same way and
+the whole budget goes on plans that were never changed — the task dies on
+`max_plan_revisions` having attempted zero repairs, and the audit cannot tell
+that apart from three real attempts that failed. The red test drives a model
+that always revises with the plan it has and reproduced exactly that:
+`revisions: 2, steps: 3, tool_calls: 0`, `completed_steps: []`,
+`plan_committed → plan_revised → plan_revised → budget_exhausted`, not one
+`plan_rejected`. `P5_REVISION_CHANGES_NOTHING` now refuses an unchanged
+revision at commit — the third rule in the `P5_REVISION_PROGRESS` /
+`P2_EVIDENCE_NEEDS_A_TOOL` family, placed there for the same reason, that
+commit is the last point where a repair prompt still exists — and its repair
+names all three ways out rather than only saying that something must change.
+The comparison is a new `tasks.step_shape`/`plan_shape` pair kept deliberately
+separate from `step_identity`, which must keep omitting the completion
+criteria so a criterion-only repair does not orphan its receipts; this needs
+them included to see that repair as a change. Fixing the first fault surfaced
+a second, pre-existing one: `plan.produce` fails the task and re-raises, and
+`plan_task` catches that but `graph.revise_plan` and
+`execution.deny_decision_or_revise` did not, so a revision rejected on both
+attempts crashed the iteration on top of a task that had already terminated
+with a recorded reason. Both now catch it. Nothing was removed. Added
+`tests/integration/` invariant 13 — terminating on a budget and spending it on
+progress are different guarantees, and only the first was covered. 604 passed,
+6 deselected; ruff check and format clean.
+
 ## Context surface restructured for the Claude 5 rules (2026-08-07)
 
 Not a milestone; no harness code changed. Anthropic's context-engineering post

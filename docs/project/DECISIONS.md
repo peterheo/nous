@@ -1,5 +1,54 @@
 # Decisions
 
+## A revision that changes nothing is refused, not charged (2026-08-07)
+
+`commit_plan(revision=True)` incremented `spent["revisions"]` for whatever it
+was handed, without comparing it to the plan version it replaced. A revision
+that re-commits the plan already in force returns the loop to a bit-identical
+state — same steps, same criteria, same unmet evidence — so the next iteration
+decides the same way, and the whole of `max_plan_revisions` is spent without
+one changed plan. The task then fails reporting a repair budget it exhausted
+having attempted no repair, which in the audit is indistinguishable from a
+model that tried three times and failed. Reproduced offline at
+`revisions: 2, steps: 3, tool_calls: 0, completed_steps: []` with an event
+stream of `plan_committed → plan_revised → plan_revised → budget_exhausted`:
+two revisions, zero rejections, zero tool calls.
+
+**New rule `P5_REVISION_CHANGES_NOTHING`.** A revised plan equal to the one it
+replaces — step for step, including tools and every completion criterion, in
+order — is rejected at commit. Commit is the last point where a repair prompt
+still exists, the same argument that put `P5_REVISION_PROGRESS` and
+`P2_EVIDENCE_NEEDS_A_TOOL` there, and this is the third rule in that family.
+The repair names all three legal alternatives, because a refusal that only
+says "change something" is the shape that has already cost us real writes:
+rewrite the criterion that blocked you and copy description and tools verbatim
+so the receipts survive; add the step that does the missing work; or do not
+revise at all and return `complete_step` or `finish`.
+
+Comparison uses a new `tasks.step_shape`/`tasks.plan_shape` pair rather than
+widening `step_identity`. The two answer opposite questions: `step_identity`
+must *omit* the criteria so lineage survives a criterion-only repair
+(`task_fab3ee26`), and this must *include* them to see a criterion-only repair
+as a change. Widening the one would orphan the receipts the other exists to
+keep. The guard sits in `validate_plan`, so `commit_plan` stays a recorder that
+charges what it is told to commit and the store keeps no opinion about repair
+budgets; `plan.produce` is the only production path to a revision.
+
+**Second fault, pre-existing: a twice-rejected revision crashed the
+iteration.** `plan.produce` fails the task and then re-raises `PlanRejected`,
+and `plan_task` catches it for a first plan, but neither `graph.revise_plan`
+nor `execution.deny_decision_or_revise` did — so any revision rejected on both
+attempts escaped the node decorator and came out of `run_iteration` on top of
+an already-failed task. Reachable before this change through
+`P5_REVISION_PROGRESS` or a repeated schema failure, and untested; the new rule
+made it the common path. Both call sites now catch it, matching `plan_task`.
+This is a repair of an existing mechanism at the two sites that disagreed with
+it, not a new path.
+
+Nothing was removed. Test: `tests/integration/` invariant 13, added with this
+change — terminating *on* a budget and spending that budget *on progress* are
+different guarantees, and only the first had coverage.
+
 ## MB3 authorized; pairing is a pasted payload, not a QR (2026-08-07)
 
 Peter directed that mobile implementation continue past MB1–MB2. That is the

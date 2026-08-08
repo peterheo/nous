@@ -964,6 +964,32 @@ def step_identity(step: Json) -> tuple[str, str]:
     return (str(step["description"]), _tool_identity(step["tools"]))
 
 
+def step_shape(step: Json) -> tuple[str, str, str]:
+    """Everything a revision could change about one proposed step.
+
+    `step_identity` deliberately omits the completion criteria so lineage
+    survives a criterion-only repair. "Did this revision change anything at
+    all" is the opposite question and needs the criteria too, so the two must
+    stay separate: widening `step_identity` to match this would orphan the
+    receipts a criterion-only repair exists to keep (task_fab3ee26).
+    """
+    assert isinstance(step, dict)
+    description, tool_identity = step_identity(step)
+    return (description, tool_identity, canonical_json(step["completion_criteria"]))
+
+
+def plan_shape(database: Database, plan_id: str | None) -> list[tuple[str, str, str]]:
+    """The ordered shape of a committed plan, comparable against proposed steps.
+
+    Built from the same canonical JSON `commit_plan` wrote, so a proposed plan
+    compares equal exactly when committing it would change nothing.
+    """
+    return [
+        (step.description, _tool_identity(step.tools), canonical_json(step.completion_criteria))
+        for step in get_steps(database, plan_id)
+    ]
+
+
 def _completed_step_identities(
     connection: sqlite3.Connection, task_id: str
 ) -> set[tuple[str, str]]:

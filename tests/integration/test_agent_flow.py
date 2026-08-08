@@ -7,6 +7,10 @@ persisted — not the model's wording.
 
 Every budget must terminate the task in a legal state with a recorded
 reason. A loop that runs forever is the failure this file exists to prevent.
+
+Over the directory's agent-loop allocation by one on 2026-08-07 for invariant
+13: terminating on a budget is not the same guarantee as spending that budget
+on progress, and the second had no coverage.
 """
 
 from __future__ import annotations
@@ -1089,3 +1093,47 @@ async def test_a_criterion_only_revision_leaves_the_step_ready_to_complete(runti
     )
     prompt = "\n".join(message["content"] for message in after_revision[1])
     assert "mechanically satisfied by durable evidence" in prompt
+
+
+async def test_a_revision_that_reproduces_the_plan_is_refused_not_charged(runtime):
+    """`max_plan_revisions` budgets repairs, and an unchanged plan is not one.
+
+    `commit_plan(revision=True)` increments `spent["revisions"]` for whatever it
+    is handed, without comparing it to the plan version it replaces. A revision
+    that re-commits the steps already in force therefore returns the loop to a
+    bit-identical state — same steps, same criteria, same unmet evidence — so
+    the next iteration decides the same way and the one after that too, and
+    every revision the task owns is spent without a single changed plan. The
+    task then dies on `max_plan_revisions` having attempted zero repairs, which
+    reads in the audit exactly like a model that tried three times and failed.
+
+    Commit is the last point where a repair prompt still exists — the same
+    place `P2_EVIDENCE_NEEDS_A_TOOL` catches its own unsatisfiable shape — so
+    an unchanged revision belongs there, refused with something to change,
+    rather than charged. Refusing it must not cost termination: `plan.produce`
+    already fails the task after its second rejected attempt, so a model that
+    keeps reproducing the plan still stops, and stops saying why.
+    """
+    database, _, _ = runtime
+    # `scripted` registers the plan as a standing response, so every plan call —
+    # the first and each revision — returns the steps the task already holds.
+    fake = scripted(repeat={"decision": "revise_plan"})
+    task = new_task(
+        database, budgets={**AgentSettings().budget_snapshot(), "max_plan_revisions": 2}
+    )
+
+    final = await drive(runtime, fake, task.task_id, iterations=12)
+
+    assert final.status in tasks.TERMINAL_STATUSES, "refusing a revision must still terminate"
+    assert final.spent["revisions"] == 0, (
+        "a revision that reproduces the plan it replaces was charged to the repair budget: "
+        f"{final.spent['revisions']} spent, task ended {final.status} with {final.result!r}"
+    )
+    rejections = [event for event in events.list_events(database) if event.type == "plan_rejected"]
+    assert rejections, "the model must be told the revision changed nothing"
+    exhausted = [
+        event
+        for event in events.list_events(database)
+        if event.type == "budget_exhausted" and event.payload["budget"] == "max_plan_revisions"
+    ]
+    assert not exhausted, "the audit must not record a repair budget the task never spent"
