@@ -1,10 +1,16 @@
-# Model throughput tuning — measured, nothing kept (2026-08-08)
+# Model throughput tuning (2026-08-08)
 
-Operator question: can the generation model produce tokens faster? Every
-configuration below was benchmarked against the running `llama-gen` on
-peter-sys and then reverted. `run-llm.sh` is byte-identical to the backup
-(`/root/run-llm.sh.bak-2026-08-08`) and the GPU is back at its 350 W limit with
-memory clocks unlocked.
+Operator question: can the generation model produce tokens faster? Everything
+below was benchmarked against the running `llama-gen` on peter-sys.
+
+**One change kept: `--ubatch-size 1024`.** Everything else was reverted; the GPU
+is back at its 350 W limit with memory clocks unlocked. The pre-change launcher
+is preserved at `/root/run-llm.sh.bak-2026-08-08`.
+
+The first pass of this investigation stopped at the speculation and clock flags
+and concluded there was nothing left. That was wrong: it had not looked at the
+batch geometry, which is the main *prefill* knob, and prefill is the larger half
+of model time here. The record below covers both passes.
 
 llama-server flags are deployment, not spec-governed (CLAUDE.md), so this is an
 operations record rather than a DECISIONS entry.
@@ -88,6 +94,32 @@ reasons:
 3. The measurements say the headroom is not there anyway. Locking memory to its
    ceiling gained nothing, and +105 MHz of core clock from the power-limit test
    bought 3%. An overclock would be a low single-digit gain at best.
+
+## Batch geometry — the one thing that worked
+
+`--ubatch-size` (physical batch) defaults to 512 and was never set. It governs
+prefill, which is ~49% of model time on this workload because the agent re-reads
+a large context every iteration.
+
+| ubatch | prefill | CUDA0 compute buffer | free VRAM |
+|---:|---:|---:|---:|
+| 512 (default) | 1228 tok/s | — | 3541 MiB |
+| **1024 (kept)** | **1254 tok/s** | 352 MiB | 3307 MiB |
+| 2048 | 1260 tok/s | 616 MiB | 2739 MiB |
+
+Decode is untouched — 52.9 vs 53.2 tok/s, inside noise — which is expected,
+since batch geometry is a prefill property. 1024 takes nearly all the gain for a
+third of 2048's VRAM cost, and this GPU is shared with unsloth studio, so the
+800 MiB 2048 wanted is not free.
+
+`--backend-sampling` (default disabled, so sampling runs on CPU against a ~248k
+vocabulary) measured 1227 / 53.1 / 71.4 against a 1228 / 53.2 / 71.7 baseline:
+no effect, not adopted.
+
+`--spec-draft-p-min 0.3` was tried to see whether skipping low-confidence drafts
+could let a higher n-max serve JSON without the prose penalty. It cannot: with
+n-max 4 it gave prose 51.0 / json 72.2, still worse on prose than the default,
+and at n-max 3 it lost on both.
 
 ## What this means for task latency
 
