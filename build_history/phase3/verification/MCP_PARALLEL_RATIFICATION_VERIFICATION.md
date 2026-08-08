@@ -49,18 +49,19 @@ see the PROGRESS entry and `tests/unit/test_validators.py`.
 
 ## What is still not proven
 
-**The repaired criterion path has not been observed completing a live task.** Everything above is offline
-plus a clean deploy and correct durable state. Registration is deterministic
-from that state and the container restarted after it was correct, so the
-registry should now carry `parallel_safe=True` for both exa tools — but that is
-inference from `_specs`, not an observation, and there is no route that lists
-registered tool specs to check it against.
+**No live task has completed through the repaired criterion path.** The
+batches above prove admission, concurrency, ordering, and the audit event; the
+`latest` repair that followed them has offline coverage
+(`tests/unit/test_validators.py`) and a clean deploy, but no task has yet run
+end to end on it.
 
-The end-to-end proof is a task that plans two independent `mcp.exa.*` calls in
-one step and produces a `parallel_actions_dispatched` event. The planner must
-also *choose* to batch: `plan.py`'s parallel-read rule fires only when the
-arguments are knowable without another call's output, which a
-search-then-fetch shape does not satisfy for the fetch half.
+Two things the repair deliberately does not address, both visible in
+`task_9c6e0837`. The planner wrote three differently-worded criteria that
+compiled to one identical validator expression, so a step of that shape now
+completes on its search member alone — a planning-quality problem, not an
+evaluation one. And two `finish` decisions were truncated at
+`max_output_tokens_finish = 2048` while trying to emit three menus, which is a
+budget question of its own.
 
 ## Carried forward
 
