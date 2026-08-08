@@ -2214,7 +2214,25 @@ def enqueue_step(
         )
 
 
-def recent_observations(database: Database, task_id: str, *, limit: int = 12) -> list[Json]:
+def recent_observations(
+    database: Database, task_id: str, *, limit: int = 16, event_limit: int = 8
+) -> list[Json]:
+    """Receipts and plan-relevant feedback, oldest first.
+
+    Capped per source and never truncated across the two together. A single
+    `[-limit:]` over the union made every recorded event evict the oldest
+    receipt, which is wrong twice over. It loses evidence — a loop the agent is
+    already reporting as `loop_detected` pushes out the very receipts the
+    criteria resolve against — and it moves the *first* observation, which is
+    where the assembled prompt's stable prefix ends. Once that shifts, the
+    serving stack rewinds to before it and re-reads the whole context:
+    `task_bd7c6f2a` (2026-08-08) re-prefilled 15,759 tokens in 13.27s on a call
+    carrying ~1,200 tokens of new content, twice in one task.
+
+    Sized to what live tasks reach — p90 is 7 actions and the worst seen is 16
+    — so an ordinary task now appends without ever shifting. Total volume is
+    still bounded by the context token budget, which admits newest-first.
+    """
     with closing(database.connect()) as connection:
         action_rows = connection.execute(
             "SELECT action_id, step_id, tool_id, status, receipt, updated_at FROM actions "
@@ -2251,7 +2269,7 @@ def recent_observations(database: Database, task_id: str, *, limit: int = 12) ->
             "WHERE boundary.task_id = ? "
             "AND boundary.type IN ('plan_committed','plan_revised')), 0)) "
             "ORDER BY event_seq DESC LIMIT ?",
-            (task_id, task_id, limit),
+            (task_id, task_id, event_limit),
         ).fetchall()
     values = [
         {
@@ -2279,7 +2297,7 @@ def recent_observations(database: Database, task_id: str, *, limit: int = 12) ->
         }
         for row in event_rows
     )
-    return sorted(values, key=lambda value: value["created_at"])[-limit:]
+    return sorted(values, key=lambda value: value["created_at"])
 
 
 def is_past_deadline(task: Task) -> bool:

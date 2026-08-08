@@ -1,5 +1,30 @@
 # Progress
 
+## Events no longer evict the receipts they sit beside (2026-08-08)
+
+From decomposing a 100.2s live task: 63% of it was prefill, and two calls in it
+restored at 2,786 tokens and re-prefilled 15,759 in 13.27s each — one of them
+carrying only ~1,200 tokens of new content.
+
+`recent_observations` took the newest twelve across actions *and* events
+merged, so every recorded event pushed the oldest receipt out. That both loses
+evidence — a loop the agent is already reporting as `loop_detected` evicts the
+receipts its criteria resolve against — and moves the first observation, which
+is where the prompt's stable prefix ends. Each source now has its own cap, 16
+actions and 8 events, and the union is no longer truncated; the token budget
+still bounds the total, so §6.2's overflow rule is untouched.
+
+Two hypotheses were measured and thrown away before this one, both mine. There
+was no budget eviction at all — all twelve observations fitted inside the
+24,000 budget — so raising it would have fixed nothing. And the identical-
+observation loop threshold fired correctly: only three of the task's eight
+searches were identical, the other five being distinct queries no such check
+catches, so lowering it would save ~4s while spending revision budget.
+
+The correctness half has a test: fifteen receipts interleaved with fifteen
+events now all survive, where before only the last six did. The latency half
+shows only on tasks that exceed the window and is not yet verified live.
+
 ## The latency repairs, verified on the running deployment (2026-08-08)
 
 Deployed `668e08a` and measured it live. Median KV-cache reuse across eleven

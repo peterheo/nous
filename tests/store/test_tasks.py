@@ -790,6 +790,53 @@ def test_planning_feedback_a_revision_resolved_leaves_model_context(
     )
 
 
+def test_a_task_of_realistic_length_appends_observations_without_shifting(
+    database, running, trace_id, step_id
+):
+    """The observation window is the cache prefix, so it must grow by appending.
+
+    `recent_observations` returns `sorted(...)[-limit:]` over actions *and*
+    events merged, so once a task exceeds `limit` every new event pushes the
+    oldest receipt out and the block's first message changes. That is exactly
+    where the assembled prompt's stable prefix ends, so llama.cpp rewinds to
+    before it and re-reads everything: measured live on 2026-08-08,
+    `task_bd7c6f2a` re-prefilled 15,759 tokens in 13.27s on a call whose only
+    new content was ~1,200 tokens, twice, having restored at 2,786.
+
+    The limit was 12, and events count against it — a loop the agent is already
+    recording as `loop_detected` evicts the very receipts the criteria need.
+    Sized here to the shape live tasks actually reach: p90 is 7 actions, and
+    the slow ones add several events on top.
+    """
+    for index in range(15):
+        action = dispatch(
+            database,
+            running.task_id,
+            trace_id,
+            step_id,
+            idempotency_key=f"idem_window_{index}",
+            arguments={"url": f"https://example.test/{index}"},
+        )
+        tasks.complete_action(
+            database, action.action_id, receipt={"ok": True, "n": index}, ok=True, trace_id=trace_id
+        )
+        tasks.record_event(
+            database,
+            running.task_id,
+            trace_id=trace_id,
+            event_type="loop_detected",
+            payload={"reason": "identical_observation", "repeat": index},
+        )
+
+    window = tasks.recent_observations(database, running.task_id)
+    receipts = [v["receipt"]["n"] for v in window if v["kind"] == "action"]
+
+    assert receipts == list(range(15)), (
+        "every receipt this task earned must still be offered, in order; "
+        "recorded events must not evict them"
+    )
+
+
 # --------------------------------------------------------------------------
 # One dispatch contract
 # --------------------------------------------------------------------------
