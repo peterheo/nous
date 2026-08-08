@@ -157,12 +157,22 @@ units.
 
 ## 8. Open questions for the operator
 
+Q2 and Q4 are closed; Q1 and Q3 still block deployment. Numbering is
+preserved because §3.1, §3.2, and §3.3 cite these by number.
+
 1. **TTS engine:** Piper (proposed: simple, fast, stdlib wrapper) or
    Kokoro (better prosody, heavier host install)?
-2. **Transcript review:** keep mandatory-review as the only mode
-   (proposed), or allow a client "auto-send" toggle once trust in
-   accuracy exists?
+2. **Transcript review — closed by ratified spec text.** Q4 makes the
+   mobile app the only client, and `BUILD_SPEC_MOBILE.md` §9 already
+   stop-lines "auto-send of voice transcripts" as normative text. So
+   mandatory review is not a preference to be revisited here: the only
+   surface that could relax it is forbidden to, and reopening the
+   question means amending that spec rather than answering this one.
 3. **Whisper model size:** start `small` (proposed) and revisit with
    measured error rate?
-4. **CLI voice mode too?** Proposed: no — mobile is the voice client;
-   the CLI stays keyboard-first until wanted.
+4. **CLI voice mode — resolved 2026-08-08: no.** The operator directed
+   that speech-to-text and text-to-speech be built on the mobile
+   interface only. The CLI stays keyboard-first and gains no audio
+   path; `DESIGN_MOBILE_APP.md` §3.3 carries the same decision from
+   the client side. This resolves the question as proposed and changes
+   no text above — the §3.2 endpoints were always client-agnostic.

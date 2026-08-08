@@ -7,7 +7,7 @@ gap solutions of §7 (auth-first sequencing, fresh-session default,
 streaming deferred to v1.1) were reviewed and accepted. The build spec
 carries the normative text once its ratification entry lands in
 `DECISIONS.md`; this document remains rationale. Companion draft:
-`DESIGN_VOICE_IO.md` (this app is its primary client). v6 §3 already
+`DESIGN_VOICE_IO.md` (this app is its only client). v6 §3 already
 names "tailnet clients" as an anticipated user surface; this document
 designs the first one.
 
@@ -85,7 +85,13 @@ v1 screens, deliberately few:
 1. **Chat** — sessions, typed input, push-to-talk voice: record →
    `/voice/transcribe` → editable transcript → send (the mandatory
    review step from the voice design); optional TTS playback of
-   replies via `/voice/speak`.
+   replies via `/voice/speak`. **This app is the only voice client**
+   (operator decision, 2026-08-08): the CLI stays keyboard-first and
+   `harness/cli/chat.py` gains no audio path. Microphone capture and
+   playback therefore exist on exactly one surface, which is also why
+   the mandatory review step has exactly one implementation to get
+   right. The §3.2 endpoints stay client-agnostic HTTP regardless —
+   the app is their only caller, not their interface.
 2. **Tasks** — list with status, detail view with plan/receipt
    summaries rendered from durable records; cancel.
 3. **Confirmations** — the parked-action queue. Each entry renders

@@ -1,5 +1,30 @@
 # Progress
 
+## Parked actions can be confirmed from the phone (2026-08-08)
+
+MB4 in `nous-mobile`, and zero harness changes — every route it uses was
+already built and already companion-classed. Tasks list with the ones waiting
+on you first; the detail screen composes the disclosure from the `actions` and
+`external_calls` rows, the same fields the CLI uses, because there is no
+stored disclosure prose to render even if we wanted one.
+
+The confirm act is fresh fetch → biometric → send, extracted into
+`src/tasks/confirm.ts` so its order is testable, and it takes a task id rather
+than an action id: a screen left open confirms whatever the server is parked
+on now, or reports the task moved on. The server re-derives the binding and
+would refuse a superseded action regardless, but that backstop should not be
+the only thing between a stale screen and a wrong external write. The body
+carries `action_id` alone; the app runs no binding check of its own.
+
+No decline endpoint was invented — the CLI's three options (approve, leave
+parked, cancel) are the app's three. Two things stayed out and are recorded in
+the app's `DECISIONS.md`: answering a question (`/reply` is in no milestone,
+so the screen says answering happens at the terminal rather than showing a
+parked task as idle) and task creation (§8 Q5, whether it needs biometric, is
+unanswered, and building it would answer that by implication). 53 tests, types
+and lint clean; the device-side offline and Face ID paths are owed to MB5's
+ceremony.
+
 ## A step may no longer re-decide one tool without end (2026-08-08)
 
 The fingerprint rule compares arguments and the receipt rule compares results,
