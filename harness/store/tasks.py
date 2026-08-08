@@ -967,6 +967,27 @@ def recent_tool_receipts(database: Database, tool_id: str, *, limit: int = 3) ->
     return receipts
 
 
+def step_tool_dispatches(database: Database, task_id: str, step_id: str) -> dict[str, int]:
+    """How many times each tool was *decided on* for this step, by tool id.
+
+    Counts dispatch decisions, not actions: a `call_tools` batch shares one
+    `batch_id` and is one decision however wide it is. Counting actions instead
+    would make a legitimate two-batch fan-out — six fetches of six different
+    pages — indistinguishable from a model re-deciding to search six times,
+    which is the whole thing being measured.
+
+    Derived from durable rows rather than a counter, so a crash mid-step
+    re-derives it exactly and there is nothing to reconcile.
+    """
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT tool_id, COUNT(DISTINCT COALESCE(batch_id, action_id)) AS dispatches "
+            "FROM actions WHERE task_id = ? AND step_id = ? GROUP BY tool_id",
+            (task_id, step_id),
+        ).fetchall()
+    return {row["tool_id"]: int(row["dispatches"]) for row in rows}
+
+
 def identical_observation_run(actions: list[Action]) -> int:
     """Return the trailing run length of identical durable receipts."""
     with_receipts = [action for action in actions if action.receipt is not None]

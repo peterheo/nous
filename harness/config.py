@@ -97,6 +97,13 @@ class AgentSettings(_Config):
     max_tool_calls: int = Field(default=30, gt=0)
     max_consecutive_failures: int = Field(default=3, gt=0)
     max_plan_revisions: int = Field(default=3, ge=0)
+    # Dispatch *decisions*, not actions: a parallel batch is one decision, so a
+    # wide legitimate fan-out cannot trip this. Six sits strictly above the
+    # highest legitimate count measured (five `create_event` calls for five
+    # distinct trips) and below the rephrasing loops it exists for — nine and
+    # eight `web_search` decisions on one step, both ending in a failed or
+    # 100-second task. Fitted to ten samples; revisit as more accumulate.
+    max_step_tool_dispatches: int = Field(default=6, gt=0)
     task_deadline_s: int = Field(default=1800, gt=0)
     max_output_tokens_plan: int = Field(default=900, gt=0)
     max_output_tokens_decision: int = Field(default=400, gt=0)
@@ -114,6 +121,7 @@ class AgentSettings(_Config):
             "max_tool_calls": self.max_tool_calls,
             "max_consecutive_failures": self.max_consecutive_failures,
             "max_plan_revisions": self.max_plan_revisions,
+            "max_step_tool_dispatches": self.max_step_tool_dispatches,
             "task_deadline_s": self.task_deadline_s,
             "max_output_tokens_plan": self.max_output_tokens_plan,
             "max_output_tokens_decision": self.max_output_tokens_decision,

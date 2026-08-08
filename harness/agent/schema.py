@@ -161,6 +161,20 @@ class SchemaValueError(ValueError):
 # which decisions remain legal, so it resent the same shape until the strikes
 # ran out. Every entry here names the legal alternative, not just the fault.
 _DECISION_REPAIR = {
+    # Both name the move that is still legal. A refusal that states only what
+    # was rejected burns the retry budget until the task dies, which is the
+    # failure this codebase has already paid for more than once.
+    "step_tool_repeated": (
+        "this step has already re-decided that tool as many times as it may, and rewording the "
+        "arguments does not change that. The tools still listed in TOOL SCHEMAS are callable — "
+        "if one of them can obtain what is missing, call it. Otherwise return complete_step if "
+        "the evidence already gathered is enough, or revise_plan to obtain it a different way"
+    ),
+    "step_tools_spent_requires_complete_or_revise": (
+        "this step has re-decided every tool it may, so no tool call is available on it. Return "
+        "complete_step if the evidence already gathered answers the goal, or revise_plan to "
+        "reach it another way"
+    ),
     "decision_schema_mismatch": (
         "your output did not match the decision schema. Return one object with a `decision` "
         "field and only the fields that decision requires"

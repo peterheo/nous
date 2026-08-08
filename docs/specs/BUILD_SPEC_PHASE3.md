@@ -594,6 +594,26 @@ decision context to carry a loop warning; a further repeat forces
 `revise_plan` (if budget remains) or `fail`. Successful completions reset
 `consecutive_failures`.
 
+Post-build amendment (2026-08-08): the trigger widens; the recovery above is
+unchanged. A step that dispatches the same `tool_id` more than
+`max_step_tool_dispatches` times — **decisions, not actions**, so a `call_tools`
+batch counts once however wide it is — withdraws that tool for the remainder of
+the step and emits `loop_detected` with reason `step_tool_repetition`. Rationale:
+the fingerprint rule compares arguments and the receipt rule compares results,
+so both are blind to the same intent reworded, which is what actually happens —
+nine of the ten step-tool pairs with three or more calls varied their arguments
+(2026-07-25..08-08), and the two worst reached nine and eight `web_search`
+decisions on one step, ending in a failed task and a 100-second one.
+
+Withdrawal is per tool, never per step: a search step that has exhausted
+`web_search` keeps its fetch fallback, which is the move it should have made.
+Only when a step has no callable tool left is the next decision required to be
+`complete_step` or `revise_plan`. This narrows what is offered and validated and
+never widens it — `tools/gateway.py` still enforces the full step allowlist, and
+a tool the step never held remains `action_denied` with its strike rather than
+being intercepted here. The limit MUST count dispatch decisions; counting
+actions would make a legitimate fan-out indistinguishable from repetition.
+
 ### 6.7 Scheduling (P1)
 
 Agent iterations run as `agent_step` jobs (priority 1) in the existing

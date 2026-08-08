@@ -837,6 +837,33 @@ def test_a_task_of_realistic_length_appends_observations_without_shifting(
     )
 
 
+def test_a_parallel_batch_counts_as_one_dispatch(database, running, trace_id, step_id):
+    """The repetition limit counts decisions, and a batch is one decision.
+
+    Counting actions instead would make a legitimate fan-out — six pages
+    fetched in two batches — indistinguishable from a model re-deciding to
+    search six times, which is the only thing the limit is meant to stop.
+    """
+    batch = tasks.dispatch_action_batch(
+        database,
+        task_id=running.task_id,
+        step_id=step_id,
+        trace_id=trace_id,
+        calls=[
+            {
+                "tool_id": "web_fetch",
+                "arguments": {"url": f"https://example.test/{n}"},
+                "idempotency_key": f"idem_batch_{n}",
+                "external_disclosure": None,
+            }
+            for n in range(3)
+        ],
+    )
+    assert len(batch) == 3, "the fixture must actually dispatch three actions"
+
+    assert tasks.step_tool_dispatches(database, running.task_id, step_id) == {"web_fetch": 1}
+
+
 # --------------------------------------------------------------------------
 # One dispatch contract
 # --------------------------------------------------------------------------

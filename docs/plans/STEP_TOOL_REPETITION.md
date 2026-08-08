@@ -81,8 +81,19 @@ Widen the **trigger** for the loop detection that §6.4 already defines, and
 reuse its existing recovery unchanged.
 
 > A step that dispatches the same `tool_id` **six times**, whatever the
-> arguments, emits `loop_detected` with reason `step_tool_repetition` and
-> forces the next decision to be `complete_step` or `revise_plan`.
+> arguments, withdraws that tool for the rest of the step and emits
+> `loop_detected` with reason `step_tool_repetition`. Only when no callable
+> tool is left is the next decision required to be `complete_step` or
+> `revise_plan`.
+
+**Corrected on review, twice.** The first draft counted *actions*, which a
+parallel batch inflates: six fetches in two batches would have tripped a limit
+meant for six separate decisions. Counting decisions instead also re-reads the
+data — the six-path case is 4 decisions, not excessive, while the two
+`web_search` loops are 8 and 9 against a legitimate maximum of 5. And the first
+draft blocked the whole step; withdrawing one tool is better, because a search
+step that has searched six times still has the fetch fallback it should have
+used.
 
 Recovery is what §6.4 already specifies for a repeat: force `revise_plan` if
 revision budget remains, else `fail`. Nothing new to design or test there.

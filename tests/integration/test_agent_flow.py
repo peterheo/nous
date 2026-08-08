@@ -475,6 +475,55 @@ async def test_repeating_the_same_action_does_not_loop_forever(runtime):
     assert final.result
 
 
+async def test_a_step_may_not_re_decide_one_tool_without_end(runtime):
+    """Rephrasing is a loop the fingerprint rule cannot see.
+
+    `(tool_id, arguments_hash)` catches a call repeated verbatim. It is blind
+    to the same intent reworded, which is the shape that actually happened:
+    nine `web_search` decisions on one step for one goal, and eight on another,
+    both varying the query every time. Nine of the ten step-tool pairs with
+    three or more calls varied their arguments (live, 2026-07-25..08-08); the
+    two worst ended in a failed task and a 100-second one.
+
+    Counted as dispatch *decisions*, so a wide legitimate fan-out is untouched
+    — that is the sibling test below.
+    """
+    database, _, gateway = runtime
+    # Distinct files, so every read succeeds with a different receipt. That is
+    # what isolates this from the identical-observation rule, which would
+    # otherwise catch the case first and prove nothing about rewording.
+    for n in range(6):
+        (gateway.workspace / f"note{n}.txt").write_text(f"note {n}", encoding="utf-8")
+    budgets = {**AgentSettings().budget_snapshot(), "max_step_tool_dispatches": 3, "max_steps": 12}
+    task = new_task(database, budgets=budgets, goal="Read note.txt")
+    reads = [
+        {"decision": "call_tool", "tool_id": "read_file", "arguments": {"path": f"note{n}.txt"}}
+        for n in range(4)
+    ]
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [READ_PLAN] * 4)
+    # The fourth read is refused — the tool is withdrawn by then — and the
+    # in-place retry takes the next response, which is the move the refusal
+    # names.
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [*reads, {"decision": "complete_step"}, {"decision": "finish", "result": "read them"}],
+    )
+
+    await drive(runtime, fake, task.task_id, iterations=10)
+
+    dispatched = [a.tool_id for a in tasks.list_actions(database, task.task_id)]
+    assert len(dispatched) <= 3, (
+        f"a step must stop re-deciding one tool at its limit, got {len(dispatched)} dispatches"
+    )
+    assert any(
+        event.type == "loop_detected"
+        and event.payload.get("reason") == "step_tool_repetition"
+        and event.payload.get("tool_id") == "read_file"
+        for event in events.list_events(database)
+    ), "the stop must be recorded, naming the tool it applies to"
+
+
 @pytest.mark.parametrize(
     ("budget", "limit"),
     [("max_steps", 2), ("max_tool_calls", 1), ("max_consecutive_failures", 1)],

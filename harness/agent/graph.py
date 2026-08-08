@@ -95,6 +95,7 @@ class IterationState(TypedDict, total=False):
     recent_context: list[dict[str, object]]
     all_steps_complete: bool
     active_step_ready: bool
+    callable_tools: list[str]
     criteria: tuple[list[dict[str, Any]], list[int]] | None
     messages: list[Message]
     decision: dict[str, Any] | None
@@ -390,6 +391,63 @@ async def select_step(state: IterationState, deps: IterationDeps) -> dict[str, A
     }
 
 
+def _step_tool_dispatch_limit(task: tasks.Task) -> int:
+    """Budgets are snapshotted per task, so tasks created before this existed
+    have no entry. Fall back to the shipped default rather than to no limit."""
+    return int(task.budgets.get("max_step_tool_dispatches", 6))
+
+
+def _callable_step_tools(
+    database: Database, task: tasks.Task, step: tasks.PlanStep | None
+) -> list[str]:
+    """The step's tools, minus any it has already re-decided to its limit.
+
+    Narrowing only — `tools/gateway.py` still enforces the full step allowlist,
+    so this can withdraw authority and never grant it. Withdrawing one tool
+    rather than blocking the step is the point: a search step that has searched
+    six times still has its fetch fallback, which is the move it should have
+    made. When nothing is left, the decision gate below requires complete_step
+    or revise_plan.
+    """
+    if step is None:
+        return []
+    limit = _step_tool_dispatch_limit(task)
+    counted = tasks.step_tool_dispatches(database, task.task_id, step.step_id)
+    return [tool_id for tool_id in step.tools if counted.get(tool_id, 0) < limit]
+
+
+def _repetition_already_recorded(
+    database: Database, task_id: str, step_id: str, tool_id: str
+) -> bool:
+    return any(
+        event.task_id == task_id
+        and event.payload.get("reason") == "step_tool_repetition"
+        and event.payload.get("step_id") == step_id
+        and event.payload.get("tool_id") == tool_id
+        for event in events.list_by_types(database, ("loop_detected",))
+    )
+
+
+def _withdrawn_tools(state: IterationState, candidate: dict[str, Any]) -> list[str]:
+    """Tools of this step that it may no longer re-decide.
+
+    Strictly the step's own tools minus what is still callable. A tool the step
+    never had is not withdrawn — it is disallowed, which is a different verdict
+    reached through `action_denied` with its strike and its audit event, and
+    intercepting it here would silently replace one refusal with another.
+    """
+    step = state.get("active_step")
+    if step is None:
+        return []
+    withdrawn = set(step.tools) - set(state.get("callable_tools") or [])
+    named = (
+        [candidate["tool_id"]]
+        if candidate.get("tool_id")
+        else [call["tool_id"] for call in (candidate.get("calls") or []) if call.get("tool_id")]
+    )
+    return [tool_id for tool_id in named if tool_id in withdrawn]
+
+
 @_node("prepare_decision")
 async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
     task = state["task"]
@@ -411,12 +469,37 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
             deps.database, state["task_id"], step, deps.gateway.workspace, deps.gateway.registry
         )
     active_step_ready = step is not None and has_observation and not criteria[0]
+    callable_tools = _callable_step_tools(deps.database, task, step)
+    # Recorded here rather than at dispatch: `call_tool` and `call_tools` settle
+    # through different nodes, and an emission on only one of them would report
+    # single calls and miss batched ones. Guarded so a withdrawal that persists
+    # across iterations is stated once, not every iteration — these events feed
+    # the observation window, and filling it with repeats is the fault two
+    # commits ago.
+    if step is not None:
+        for tool_id in step.tools:
+            if tool_id in callable_tools or _repetition_already_recorded(
+                deps.database, state["task_id"], step.step_id, tool_id
+            ):
+                continue
+            tasks.record_event(
+                deps.database,
+                state["task_id"],
+                trace_id=state["trace_id"],
+                event_type="loop_detected",
+                payload={
+                    "reason": "step_tool_repetition",
+                    "tool_id": tool_id,
+                    "step_id": step.step_id,
+                    "dispatches": _step_tool_dispatch_limit(task),
+                },
+            )
     instruction = build_decision_instruction(
         all_steps_complete=all_steps_complete,
         active_step_ready=active_step_ready,
         parallel_tool_ids=[
             tool_id
-            for tool_id in (step.tools if step else [])
+            for tool_id in callable_tools
             if (
                 deps.registry.get(tool_id) is not None and deps.registry.get(tool_id).parallel_safe  # type: ignore[union-attr]
             )
@@ -426,7 +509,7 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
         settings=deps.context_settings,
         task=task,
         steps=steps,
-        tool_schemas=deps.registry.schemas(step.tools if step else []),
+        tool_schemas=deps.registry.schemas(callable_tools),
         capability_catalog=deps.registry.capability_catalog(
             allowed_tools=set(plan.allowed_tool_ids(deps.registry, task.goal))
         ),
@@ -439,10 +522,36 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
     return {
         "all_steps_complete": all_steps_complete,
         "active_step_ready": active_step_ready,
+        "callable_tools": callable_tools,
         "criteria": criteria,
         "messages": messages,
         "route": "ok",
     }
+
+
+def _illegal_for_state(state: IterationState, candidate: dict[str, Any]) -> str | None:
+    """Decisions the schema permits but this iteration's state does not.
+
+    Each returns the identifier `decision_repair_guidance` renders, so every
+    rejection reaches the model as the move it should make instead.
+    """
+    decision = candidate["decision"]
+    if state["all_steps_complete"]:
+        if decision == "complete_step":
+            return "all_steps_complete_requires_finish"
+        if decision not in {"finish", "revise_plan"}:
+            return "all_steps_complete_requires_finish_or_revise"
+    if state["active_step_ready"] and decision == "finish":
+        return "active_step_satisfied_requires_complete_step"
+    # A tool this step has already re-decided to its limit is withdrawn for the
+    # rest of the step; rewording its arguments does not bring it back.
+    if _withdrawn_tools(state, candidate):
+        return (
+            "step_tool_repeated"
+            if state.get("callable_tools")
+            else "step_tools_spent_requires_complete_or_revise"
+        )
+    return None
 
 
 @_node("decide")
@@ -478,15 +587,9 @@ async def decide(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
                 max_output_tokens=decision_tokens,
             )
             candidate = validate_decision_document(raw)
-            if state["all_steps_complete"] and candidate["decision"] == "complete_step":
-                raise SchemaValueError("all_steps_complete_requires_finish")
-            if state["all_steps_complete"] and candidate["decision"] not in {
-                "finish",
-                "revise_plan",
-            }:
-                raise SchemaValueError("all_steps_complete_requires_finish_or_revise")
-            if state["active_step_ready"] and candidate["decision"] == "finish":
-                raise SchemaValueError("active_step_satisfied_requires_complete_step")
+            illegal = _illegal_for_state(state, candidate)
+            if illegal is not None:
+                raise SchemaValueError(illegal)
             return {
                 "decision": candidate,
                 "invalid_reason": invalid_reason,
