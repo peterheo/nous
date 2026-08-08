@@ -1,5 +1,33 @@
 # Progress
 
+## The retirement and unified dispatch are live (2026-08-08)
+
+Deployed `4f4d2f2` to peter-sys and verified migration `0019` against the live
+database: the `checkpoints` table and `tasks.checkpoint_id` are gone, 170
+tasks / 372 actions / 241 plans / 9,031 events / 324 memories intact,
+`integrity_check ok`, no foreign-key violations, and the 900 historical
+`checkpoint_written` rows still in `events` because that record is append-only.
+The running image was interrogated directly rather than inferred from a
+successful build: `tasks.write_checkpoint` is gone, `_dispatch` and
+`_settle_actions` are present. A pre-migration snapshot was taken with the
+SQLite backup API to `/data/harness.db.pre-0019` alongside the 03:30Z daily
+backup on both disks. Record:
+`build_history/phase3/verification/CHECKPOINT_RETIREMENT_VERIFICATION.md`.
+
+The deploy also carried seven commits that had never shipped, including
+`a13119e`'s `P5_REVISION_CHANGES_NOTHING`. Its absence is why `task_a9974544`
+died at 04:01Z: it committed one genuine revision, then re-committed that same
+plan step for step twice more, spending all of `max_plan_revisions` on two
+no-ops with no `plan_rejected` event anywhere. The previously running image was
+built three hours before that guard was committed.
+
+`/health` still reports `degraded`, correctly. Three jobs have been `dead`
+since 2026-08-06T17:32 from a llama.cpp cold-start 503 under the pre-backoff
+retry policy; that fault is already fixed in `[jobs]`, but a dead job whose
+task has since gone terminal can never leave `dead`, and both of these tasks
+are terminal. The health predicate is pinned by residue. Left open for a
+decision rather than cleared by hand.
+
 ## Two duplicated mechanisms retired from the agent store (2026-08-07)
 
 Not a milestone; an overengineering review of the tree, measured against the
