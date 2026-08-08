@@ -202,17 +202,40 @@ def test_a_tool_that_confirms_mutates_or_generates_ids_cannot_be_parallel_safe(r
 
 def test_parallel_safety_is_granted_never_inferred_from_an_mcp_hint(registry):
     """``readOnlyHint`` is upstream display metadata, not operator authority,
-    and the stdio transports may serialize internally anyway."""
-    with pytest.raises(ToolRegistrationError, match="parallel MCP tools are not ratified"):
+    and the stdio transports may serialize internally anyway.
+
+    The blanket refusal of parallel MCP tools became an operator ratification
+    on 2026-08-08 (DECISIONS.md), so what this asserts moved: the registry no
+    longer refuses the shape outright, and instead the default an unratified
+    MCP tool actually registers with — ``confirmation_policy: "always"``, set
+    in `mcp/manager.py` whenever no operator policy exists — is itself
+    unparallelizable. That is the structural guarantee, and it is why no
+    second allowlist guards this. `tests/security/test_mcp_hostile_server.py`
+    owns the other half: that an annotation never sets the flag.
+    """
+    with pytest.raises(ToolRegistrationError, match="unsafe parallel tool"):
         registry.register_dynamic(
             "exa",
             spec(
                 tool_id="mcp.exa.search",
                 parallel_safe=True,
+                confirmation_policy="always",
                 mcp_server_id="s1",
                 mcp_tool_name="search",
             ),
         )
+
+    registry.register_dynamic(
+        "exa",
+        spec(
+            tool_id="mcp.exa.search",
+            parallel_safe=True,
+            confirmation_policy="not_required",
+            mcp_server_id="s1",
+            mcp_tool_name="search",
+        ),
+    )
+    assert registry.get("mcp.exa.search").parallel_safe is True
 
     registry.register(spec(parallel_safe=True))
     assert registry.get("sample_tool").parallel_safe is True

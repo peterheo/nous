@@ -1,5 +1,54 @@
 # Decisions
 
+## MCP tools may be ratified parallel-safe, one tool at a time (2026-08-08)
+
+Operator direction after the 2026-08-08 review of why the parallel-read path
+had run five times in three weeks: every search-and-fetch step routes through
+`mcp.exa.*`, and `registry.py` refused parallel eligibility to every MCP tool
+outright ("parallel MCP tools are not ratified").
+
+**Phase 5 §9 is not amended and must not be.** Its stop line — *"automatic
+policy relaxation from server-provided annotations, descriptions, or any other
+server-supplied content"* — forbids deriving parallel eligibility from
+`readOnlyHint`. `harness/mcp/client.py` captures a server's `annotations` into
+the discovery record and `manager.py` reads none of them for policy; that stays
+true, and a test now asserts it rather than leaving it to inspection. What is
+ratified here is an **operator assertion**, which is not server-supplied
+content.
+
+The gap that made the blanket refusal correct is real and unchanged:
+`manager.py` registers every MCP tool at `side_effect_level="external"`, reads
+included, so the system has no read/write signal of its own to key on. The
+operator supplies the one it cannot derive.
+
+**Eligibility requires three separate operator acts and survives none of
+them being stale.** `mcp_tool_policies` gains `parallel_safe` (migration
+`0020`), settable only through `mcp policy <server> <tool> --parallel-safe`.
+The manager grants `ToolSpec.parallel_safe` only when the policy sets it *and*
+`acked_snapshot_sha256` equals the tool's current snapshot. So the operator
+must relax confirmation, assert parallel safety, and acknowledge the exact
+schema — and `apply_discovery` already reverts the whole policy row and clears
+the acknowledgment on drift, so a tool that changes shape loses concurrency
+with everything else it was granted. There is no second allowlist to drift
+against: the registry keeps its existing unsafe-combination check, and because
+an MCP tool with no policy defaults to `confirmation_policy: "always"`, that
+check alone already makes an unratified MCP tool structurally ineligible.
+
+This amends `BUILD_SPEC_PHASE3.md` §5.1 only — the parallel dispatch
+contract's eligibility, previously builtin-only. Batch members still carry no
+confirmation, no intent hash, and no prior state; width stays two to four; and
+Phase 5 §9 keeps every clause, including that no tool, prompt, memory, or
+context content can name or configure a policy. Nothing here is model-reachable: `mcp policy` is an operator HTTP CLI behind
+the operator bearer token, and `/mcp/*` is absent from `COMPANION_ROUTES`, so
+companion tokens get a 404 identical to a nonexistent route. No tool-execution
+context can reach it, which is the Phase 5 §9 clause that no tool, prompt,
+memory, or context content may configure a policy.
+
+**Not yet done:** no tool has been ratified. Turning this on for
+`mcp.exa.search` and `mcp.exa.get_contents` is a further operator act, and
+`mcp.exa.get_contents` needs `--confirmation not_required` first, which is its
+own decision about an external call running unattended.
+
 ## Two duplicated mechanisms retired from the agent store (2026-08-07)
 
 An overengineering review of the tree, measured against the live database on

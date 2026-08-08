@@ -146,6 +146,7 @@ class MCPPolicyPut(BaseModel):
     timeout_s: float | None = None
     output_limit_bytes: int | None = None
     data_categories: list[str] | None = None
+    parallel_safe: bool = False
 
 
 class TemplateCreate(BaseModel):

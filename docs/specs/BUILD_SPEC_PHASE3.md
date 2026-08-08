@@ -258,6 +258,14 @@ New event types: `task_created`, `task_transition`, `plan_committed`,
   all members pending; recovery fails a read batch atomically so a later
   attempt may retry.
 
+Amendment ratified 2026-08-08 (DECISIONS.md), migration `0020`: parallel
+eligibility is no longer builtin-only. An MCP tool MAY carry `parallel_safe`,
+but only from an operator policy on `mcp_tool_policies` whose
+`acked_snapshot_sha256` equals the tool's current snapshot, and only alongside
+`confirmation_policy: "not_required"`. Server-supplied content — `readOnlyHint`
+or any other annotation — MUST NOT set it, and Phase 5 §9 is unamended. Drift
+withdraws it with the rest of the policy row.
+
 Amendment ratified 2026-08-07 (DECISIONS.md): the four contracts above were
 two pairs — one for a lone action and one for the 2026-07-27 read batch —
 maintained as two implementations of the same guarantee. They are stated and

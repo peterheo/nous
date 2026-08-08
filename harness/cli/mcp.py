@@ -39,6 +39,12 @@ def _parser() -> argparse.ArgumentParser:
     policy.add_argument("--timeout", type=float)
     policy.add_argument("--output-limit", type=int)
     policy.add_argument("--data-category", action="append")
+    policy.add_argument(
+        "--parallel-safe",
+        action="store_true",
+        help="assert this tool is safe to run concurrently; requires "
+        "--confirmation not_required and an acknowledged snapshot",
+    )
     ack = commands.add_parser("ack")
     ack.add_argument("name")
     ack.add_argument("tool")
@@ -86,6 +92,7 @@ def execute(argv: list[str], *, client: Any) -> Any:
                 "timeout_s": args.timeout,
                 "output_limit_bytes": args.output_limit,
                 "data_categories": args.data_category,
+                "parallel_safe": args.parallel_safe,
             },
         )
     else:

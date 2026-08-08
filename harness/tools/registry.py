@@ -158,10 +158,12 @@ class ToolRegistry:
         if spec.memory_distillation not in {None, "calendar_event"}:
             raise ToolRegistrationError(f"invalid memory distillation for {spec.tool_id}")
         if spec.parallel_safe:
-            if dynamic:
-                # MCP readOnlyHint is advisory operator-display metadata, not
-                # authority to execute multiple calls concurrently.
-                raise ToolRegistrationError("parallel MCP tools are not ratified")
+            # An MCP tool reaches this flag only through an operator policy
+            # bound to an acknowledged snapshot (DECISIONS.md 2026-08-08);
+            # `readOnlyHint` still grants nothing. No second allowlist guards
+            # it here, because one would be a second thing to drift: an MCP
+            # tool with no policy registers at `confirmation_policy: "always"`,
+            # which the check below already refuses.
             if (
                 spec.confirmation_policy != "not_required"
                 or spec.receipt_class == "fire_and_forget"

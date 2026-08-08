@@ -52,6 +52,7 @@ class MCPToolPolicy:
     output_limit_bytes: int | None
     data_categories: list[str] | None
     acked_snapshot_sha256: str | None
+    parallel_safe: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +93,7 @@ def _policy(row: sqlite3.Row) -> MCPToolPolicy:
         output_limit_bytes=row["output_limit_bytes"],
         data_categories=(json.loads(row["data_categories"]) if row["data_categories"] else None),
         acked_snapshot_sha256=row["acked_snapshot_sha256"],
+        parallel_safe=bool(row["parallel_safe"]),
     )
 
 
@@ -292,6 +294,7 @@ def set_policy(
     timeout_s: float | None = None,
     output_limit_bytes: int | None = None,
     data_categories: list[str] | None = None,
+    parallel_safe: bool = False,
 ) -> MCPToolPolicy:
     if not _TOOL_NAME.fullmatch(tool_name):
         raise ValueError("invalid tool name")
@@ -301,15 +304,21 @@ def set_policy(
         raise ValueError("invalid MCP receipt class")
     if receipt_class == "verifiable" and (not verify_tool or not verify_key_param):
         raise ValueError("verifiable policy requires verify tool and key parameter")
+    if parallel_safe and confirmation_policy != "not_required":
+        # Concurrency and an operator answer are incompatible by construction:
+        # a batch commits every member before any executes, so there is no
+        # point at which a confirmation could be given for one.
+        raise ValueError("parallel_safe requires confirmation_policy not_required")
     with transaction(database) as connection:
         connection.execute(
             "INSERT INTO mcp_tool_policies(server_id, tool_name, confirmation_policy, receipt_class, "
-            "verify_tool, verify_key_param, timeout_s, output_limit_bytes, data_categories) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, tool_name) DO UPDATE SET "
+            "verify_tool, verify_key_param, timeout_s, output_limit_bytes, data_categories, "
+            "parallel_safe) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, tool_name) DO UPDATE SET "
             "confirmation_policy=excluded.confirmation_policy, receipt_class=excluded.receipt_class, "
             "verify_tool=excluded.verify_tool, verify_key_param=excluded.verify_key_param, "
             "timeout_s=excluded.timeout_s, output_limit_bytes=excluded.output_limit_bytes, "
-            "data_categories=excluded.data_categories",
+            "data_categories=excluded.data_categories, parallel_safe=excluded.parallel_safe",
             (
                 server_id,
                 tool_name,
@@ -320,6 +329,7 @@ def set_policy(
                 timeout_s,
                 output_limit_bytes,
                 _canonical(data_categories) if data_categories is not None else None,
+                int(parallel_safe),
             ),
         )
         events.append(
@@ -485,7 +495,8 @@ def apply_discovery(
                     connection.execute(
                         "UPDATE mcp_tool_policies SET confirmation_policy=NULL, receipt_class=NULL, "
                         "verify_tool=NULL, verify_key_param=NULL, timeout_s=NULL, "
-                        "output_limit_bytes=NULL, data_categories=NULL, acked_snapshot_sha256=NULL "
+                        "output_limit_bytes=NULL, data_categories=NULL, acked_snapshot_sha256=NULL, "
+                        "parallel_safe=0 "
                         "WHERE server_id = ? AND tool_name = ?",
                         (server_id, tool_name),
                     )

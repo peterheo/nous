@@ -1,5 +1,36 @@
 # Progress
 
+## MCP tools can be ratified parallel-safe, one at a time (2026-08-08)
+
+Operator direction after the review of why the parallel-read path had run five
+times in three weeks: every search-and-fetch step routes through `mcp.exa.*`,
+and the registry refused parallel eligibility to every MCP tool outright.
+Phase 5 §9 is deliberately unamended — `readOnlyHint` is server-supplied
+content and still authority for nothing; `mcp/client.py` carries a server's
+annotations into the snapshot hash and `manager.py` reads none of them for
+policy, which is now asserted by a test rather than left to inspection. What
+migration `0020` adds is the operator supplying the signal the host cannot
+derive, since every MCP tool registers at `side_effect_level="external"`,
+reads included.
+
+`mcp_tool_policies.parallel_safe` is settable only through
+`mcp policy <server> <tool> --parallel-safe`, is refused unless confirmation
+is already relaxed, and grants `ToolSpec.parallel_safe` only when
+`acked_snapshot_sha256` matches the tool's current snapshot. Three operator
+acts, and drift revokes all of them together because `apply_discovery` already
+reverts the whole policy row. No second allowlist guards it: an MCP tool with
+no policy registers at `confirmation_policy: "always"`, which the registry's
+existing unsafe-combination check refuses, so ineligibility is structural
+rather than a list to keep in sync. Verified against a copy of the live
+database — schema 20, 15 existing policies all defaulting to unratified.
+
+**No tool has been ratified, and for our own bridges it would not help yet.**
+`servers/stdio_mcp.py` serves every bridge from a single synchronous
+`for line in sys.stdin:` loop, so exa, firecrawl, search, gmail and gcal each
+handle one request to completion before reading the next. Concurrent
+`tools/call` against them serializes at the server, whatever the host admits.
+Making that loop concurrent is a separate piece of work and its own decision.
+
 ## The retirement and unified dispatch are live (2026-08-08)
 
 Deployed `4f4d2f2` to peter-sys and verified migration `0019` against the live

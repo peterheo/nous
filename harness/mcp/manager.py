@@ -244,6 +244,15 @@ class MCPManager:
                 policy.confirmation_policy if policy and policy.confirmation_policy else "always"
             )
             receipt = policy.receipt_class if policy and policy.receipt_class else "transactional"
+            # Parallel eligibility is the operator's assertion about a schema
+            # they read, never the server's claim about itself: `annotations`
+            # (including `readOnlyHint`) reach the snapshot hash and nothing
+            # else, per Phase 5 §9. Requiring the acknowledgment to name the
+            # *current* snapshot is stricter than the drift check above, and
+            # deliberately so — concurrency is a larger grant than a timeout.
+            parallel_safe = bool(
+                policy and policy.parallel_safe and policy.acked_snapshot_sha256 == snapshot
+            )
             data_categories = (
                 policy.data_categories if policy and policy.data_categories else ["tool arguments"]
             )
@@ -321,6 +330,7 @@ class MCPManager:
                     mcp_verify_tool=policy.verify_tool if policy else None,
                     mcp_verify_key_param=policy.verify_key_param if policy else None,
                     generated_id_params=generated_id_params,
+                    parallel_safe=parallel_safe,
                     max_retries=0 if receipt == "transactional" else 1,
                     memory_distillation=(
                         "calendar_event"
