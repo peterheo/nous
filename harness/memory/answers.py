@@ -40,8 +40,6 @@ MAX_DEPTH = 6
 MAX_ACTIONS = 12
 SUBJECT_KEY_PATTERN = r"^[a-z0-9]+(\.[a-z0-9_]+)+$"
 
-_CITABLE_KINDS = ("number", "boolean", "datetime")
-
 
 @dataclass(frozen=True, slots=True)
 class ReceiptField:

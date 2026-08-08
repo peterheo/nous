@@ -1,4 +1,13 @@
-"""Focused deterministic contracts for the agent-step corpus analyzer."""
+"""Focused deterministic contracts for the agent-step corpus analyzer.
+
+This lives beside the analyzer rather than under `tests/` because it covers no
+`harness/` code: the investigation it belongs to closed on 2026-08-01
+(`docs/plans/AGENT_STEP_EFFICIENCY_WORK_SPEC.md`), and the analyzer is a frozen
+read-only script in the build record. `testpaths = ["tests"]` keeps it out of
+the default suite; run it explicitly if the analyzer is ever re-run:
+
+    .venv/bin/pytest -q build_history/phase5/analysis/test_agent_step_efficiency.py
+"""
 
 from __future__ import annotations
 
@@ -8,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-analysis = importlib.import_module("build_history.phase5.analysis.agent_step_efficiency")
+analysis = importlib.import_module("agent_step_efficiency")
 
 BASE_TIME = "2026-08-01T00:00:00Z"
 

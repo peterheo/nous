@@ -61,7 +61,13 @@ transaction is atomic with the task it originates.
 ## Budget
 
 **~20 test functions.** Roughly: firing outcomes 7, clock movement and
-catch-up 7, template and schedule lifecycle 6.
+catch-up 7, template and schedule lifecycle 6, worker entry points 5. The last
+set was added on 2026-08-08: `harness/schedule/fire.py` is the only path
+`jobs/worker.py` uses and it had 0% coverage, so the store-level catch-up
+decision was proven while nothing proved the caller supplied `startup=True`.
+Enter through `run_due_once` and `recover_startup` when the claim is about what
+the worker does; enter through `process_fire` when the claim is about the
+decision itself.
 
 Fake: the clock, and the model behind any originated task. Real: the store,
 the cron parser, and the firing transaction.

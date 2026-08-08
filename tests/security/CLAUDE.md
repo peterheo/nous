@@ -96,7 +96,12 @@ no egress leaves the configured endpoints.
 
 **~43 test functions.** Roughly: injection and poisoning 7, capability
 escalation 5, SSRF 6 (parametrized by class), hostile MCP 9, ingestion 6,
-import confinement 2, companion scope 5, receipt-shape offer 3. The last set
+ingestion wiring 7, import confinement 2, companion scope 5, receipt-shape
+offer 3. The wiring set was added on 2026-08-08 because `ingest/pipeline.py`
+and `ingest/adapters.py` sat at 0% coverage with `[ingest].enabled = true`:
+containment was proven as a pure function while nothing proved the pipeline
+called it. Containment *rules* stay in `test_ingestion.py`; the wiring module
+asserts only that the pipeline reaches them. The receipt-shape set
 was added on 2026-08-08 with invariant 10: offering observed receipt paths to
 the planner opened a new channel from tool output into the prompt.
 

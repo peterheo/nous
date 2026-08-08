@@ -134,8 +134,12 @@ async def run_for_action(
     except tasks.ActionNotFound as error:
         raise ValueError("ingestion requires a completed dispatched source action") from error
     task = tasks.get(database, action.task_id)
+    # One action cannot match two sources: `ingest_sources` carries
+    # UNIQUE(transport, transport_ref), and both binding rules key off that
+    # reference — an exact URL for web_fetch, the server behind the tool prefix
+    # for MCP. So the only refusal here is "no ratified source".
     matches = _matching_sources(database, action)
-    if len(matches) != 1:
+    if not matches:
         raise ValueError("ingestion requires a completed dispatched source action")
     source = matches[0]
     raw_items = adapters.normalize_action(action, source)

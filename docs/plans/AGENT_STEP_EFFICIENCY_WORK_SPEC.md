@@ -309,16 +309,16 @@ change itself.
 
 ```sh
 .venv/bin/pytest -q \
-  tests/unit/test_agent_step_efficiency_analysis.py \
+  build_history/phase5/analysis/test_agent_step_efficiency.py \
   tests/integration/test_agent_flow.py
 .venv/bin/ruff check \
   build_history/phase5/analysis/agent_step_efficiency.py \
-  tests/unit/test_agent_step_efficiency_analysis.py \
+  build_history/phase5/analysis/test_agent_step_efficiency.py \
   tests/integration/test_agent_flow.py \
   harness/agent/plan.py
 .venv/bin/ruff format --check \
   build_history/phase5/analysis/agent_step_efficiency.py \
-  tests/unit/test_agent_step_efficiency_analysis.py \
+  build_history/phase5/analysis/test_agent_step_efficiency.py \
   tests/integration/test_agent_flow.py \
   harness/agent/plan.py
 ```

@@ -107,7 +107,13 @@ declared-order receipts, pre-dispatch denial of an unsafe member.
 ## Budget
 
 **~45 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
-tool flow 6, reconciliation flow 8. Memory flow grew by two on 2026-08-01 for
+tool flow 6, reconciliation flow 11. The reconciliation set grew by three on 2026-08-08:
+`verify_action` guards three preconditions before an external effect is treated
+as verified — a verifiable spec, a durable disclosure, and confirmation — and
+only its success path was executed, so deleting the confirmation check left the
+whole suite green. Each refusal asserts that no `reconciliation_started` event
+exists, because the guarantee is that nothing reached the provider. Memory flow
+grew by two on 2026-08-01 for
 invariant 10, which had no coverage because retrieval reuse did not exist. The
 reconciliation set was added on 2026-07-28 with the
 receipt-envelope change: `tests/CLAUDE.md` counts receipt reconciliation among

@@ -96,8 +96,14 @@ def runtime(database, tmp_path):
     return database, registry, gateway, verdict
 
 
-def _confirmed_action(database, registry, *, goal="Remind me to call the vet"):
-    """A create_reminder action dispatched and confirmed, ready to execute."""
+def _confirmed_action(
+    database, registry, *, goal="Remind me to call the vet", confirm=True, disclose=True
+):
+    """A create_reminder action dispatched and confirmed, ready to execute.
+
+    `confirm` and `disclose` exist for the refusal tests below, which need the
+    same action minus exactly one of the things `verify_action` requires.
+    """
     task = tasks.create(
         database, goal=goal, budgets=AgentSettings().budget_snapshot(), trace_id=TRACE
     )
@@ -131,9 +137,10 @@ def _confirmed_action(database, registry, *, goal="Remind me to call the vet"):
         idempotency_key=KEY,
         trace_id=TRACE,
         requires_confirmation=True,
-        external_disclosure=spec.disclosure(opt_in_source="confirmation"),
+        external_disclosure=spec.disclosure(opt_in_source="confirmation") if disclose else None,
     )
-    tasks.confirm_action(database, task.task_id, action.action_id, trace_id=TRACE)
+    if confirm:
+        tasks.confirm_action(database, task.task_id, action.action_id, trace_id=TRACE)
     return task, step, tasks.get_action(database, action.action_id)
 
 
@@ -267,6 +274,78 @@ async def test_a_parked_action_verified_later_records_evidence_a_criterion_can_r
     assert receipt["ok"] is True
     assert receipt["output"] is None
     assert _criterion(database, task.task_id, step.step_id, "latest.reconciliation.body.id")
+
+
+# --------------------------------------------------------------------------
+# What verification refuses to start
+# --------------------------------------------------------------------------
+#
+# `verify_action` guards three preconditions before it reaches the provider,
+# and none of them had a test: the suite executed the happy path only, so
+# deleting the confirmation check outright left all 633 tests green. That check
+# is the invariant-table row for confirmation, and this is the last gate before
+# an external effect is treated as verified. Each test asserts the refusal
+# *and* that no `reconciliation_started` event exists, because the guarantee is
+# that nothing reached the provider — not merely that a ValueError came back.
+
+
+def _reconciliation_started(database) -> list[object]:
+    return [e for e in events.list_events(database) if e.type == "reconciliation_started"]
+
+
+async def test_an_unconfirmed_always_confirm_action_is_refused_before_the_provider(runtime):
+    """The confirmation gate. `create_reminder` is `confirmation_policy=
+    "always"`, so an action that was never confirmed must not verify, however
+    it came to be dispatched."""
+    database, registry, gateway, _ = runtime
+    _, _, action = _confirmed_action(database, registry, confirm=False)
+
+    with pytest.raises(ValueError, match="not confirmed"):
+        await gateway.verify_action(action, trace_id=TRACE, session_id=None)
+
+    assert _reconciliation_started(database) == []
+
+
+async def test_an_action_without_its_durable_disclosure_is_refused(runtime):
+    """The disclosure is what records that a human was told what would happen.
+    Verifying without it would reconcile an effect nobody disclosed."""
+    database, registry, gateway, _ = runtime
+    _, _, action = _confirmed_action(database, registry, disclose=False)
+
+    with pytest.raises(ValueError, match="no durable disclosure"):
+        await gateway.verify_action(action, trace_id=TRACE, session_id=None)
+
+    assert _reconciliation_started(database) == []
+
+
+async def test_a_tool_with_no_verifier_cannot_be_reconciled(runtime):
+    """`calculate` is a builtin with no verify handler. Reconciliation is only
+    meaningful for a tool that can be asked what actually happened."""
+    database, registry, gateway, _ = runtime
+    task = tasks.create(
+        database, goal="Add two numbers", budgets=AgentSettings().budget_snapshot(), trace_id=TRACE
+    )
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+    tasks.commit_plan(
+        database,
+        task.task_id,
+        [{"description": "Add", "tools": ["calculate"], "completion_criteria": []}],
+        trace_id=TRACE,
+    )
+    action = tasks.dispatch_action(
+        database,
+        task_id=task.task_id,
+        step_id=tasks.active_step(database, task.task_id).step_id,
+        tool_id="calculate",
+        arguments={"expression": "1 + 1"},
+        idempotency_key="idem_calculate",
+        trace_id=TRACE,
+    )
+
+    with pytest.raises(ValueError, match="not externally verifiable"):
+        await gateway.verify_action(action, trace_id=TRACE, session_id=None)
+
+    assert _reconciliation_started(database) == []
 
 
 # --------------------------------------------------------------------------

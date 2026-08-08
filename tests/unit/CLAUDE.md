@@ -47,6 +47,13 @@ guarantee is stated *once* so higher layers do not have to restate it.
     truncated. Redaction runs first, so the density cutoff counts the hits in
     results the cap is about to drop and a mostly-secret body still fails
     closed.
+12. **Answer claims cite a receipt value, never prose.** Only numbers,
+    booleans, and timestamps are citable; a string is citable only when it
+    parses as a timestamp. A claim is checked against the *value* in the
+    receipt, not against the presence of a citation, and two integers are
+    compared as integers because above 2**53 distinct integers share one
+    float. The proposal schema has no free-text field, so the stored sentence
+    is rendered from the receipt and never carries model text.
 
 ## What to test
 
@@ -85,7 +92,11 @@ unknown tool, loud exhaustion.
 
 **~45 test functions.** Roughly: context 13, registry policy 12, secrets 7
 (each parametrized over its corpus), router 6, model boundary 4, receipts 3,
-observation 3. The observation set was added on 2026-08-07 with invariant 11:
+observation 3, answer claims 6. The answer-claim set was added on 2026-08-08
+with invariant 12: `harness/memory/answers.py` is named in the root CLAUDE.md
+for two hard rules and no test imported it, so making arbitrary strings citable
+as text — model prose entering memory as a user-trusted fact — passed the whole
+suite. The observation set was added on 2026-08-07 with invariant 11:
 `cap_output` and `normalize` had no test anywhere, and the cap is one of the
 six paths `tests/CLAUDE.md` holds to near-exhaustive branch coverage by way of
 secret handling.
