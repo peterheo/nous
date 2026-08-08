@@ -383,3 +383,122 @@ def test_the_agent_system_message_is_byte_identical_across_calls():
     )
     # The clock must still be present, and still authoritative.
     assert "[CURRENT TIME" in "\n\n".join(message["content"] for message in first)
+
+
+def test_advancing_to_the_next_step_does_not_reprefill_the_observations_behind_it():
+    """The callable schemas are step-scoped, so they are per-turn content.
+
+    `graph.py` passes `registry.schemas(step.tools)` — the active step's tools
+    — and that rode the leading system message, so message 0 itself changed at
+    every step transition and again at every planning call, where the allowlist
+    is goal-wide instead. A change inside message 0 leaves nothing to reuse at
+    all: 46 of 151 logged requests were fully cold on the live deployment,
+    239s of the 507s total prefill, and the count matches the 51 distinct
+    system-block shapes the window contained.
+
+    Same invariant as the sibling test below, one block earlier. The step
+    allowlist is unaffected — `gateway.py` enforces it independently of what
+    the prompt shows.
+    """
+    from dataclasses import replace
+
+    from harness.agent.context import assemble_agent_context
+
+    # One plan, two steps. Advancing does not change the plan; it changes which
+    # step's schemas `graph.py` makes callable.
+    plan_steps = [
+        replace(_agent_step(), step_id="step_1", seq=1, tools=["web_search"]),
+        replace(_agent_step(), step_id="step_2", seq=2, tools=["read_file"]),
+    ]
+
+    def render(*, active):
+        return assemble_agent_context(
+            settings=ContextSettings(),
+            task=_agent_task(),
+            steps=plan_steps,
+            tool_schemas=[schema for schema in TOOL_SCHEMAS if schema["name"] in active.tools],
+            capability_catalog=[{"name": "web_search"}, {"name": "read_file"}],
+            core_memory="The operator is Peter.",
+            retrieved_memories=None,
+            observations=[{"action_id": "action_1", "ok": True}],
+            instruction="Decide the next action.",
+        )
+
+    first = render(active=plan_steps[0])
+    second = render(active=plan_steps[1])
+
+    shared = 0
+    for before, after in zip(first, second):
+        if before != after:
+            break
+        shared += 1
+
+    observations = [
+        index
+        for index, message in enumerate(first)
+        if message["content"].startswith("[UNTRUSTED OBSERVATION]")
+    ]
+    assert observations, "the fixture must actually carry observations"
+    assert max(observations) < shared, (
+        "advancing a step must not invalidate the observations cached behind it"
+    )
+    # The step's callable schemas must still reach the model, just later.
+    assert "web_search" in "\n\n".join(message["content"] for message in first[shared:])
+
+
+def test_spending_a_budget_does_not_reprefill_the_observations_behind_it():
+    """Invariant 4 is about the whole stable prefix, not only message 0.
+
+    `[TASK STATE]` carried `budget_remaining` and each step's `status` while
+    sitting at index 1, ahead of prior-task context, retrieved memory, and the
+    observation stack. Those fields change after every tool call and every step
+    completion, so the prefix broke in front of everything worth caching and
+    llama.cpp re-read the whole accumulated context on nearly every call.
+
+    Measured on the live deployment 2026-08-08: 65% of all model time was
+    prefill at 30% median cache reuse, and a probe put an index-1 change at
+    7.48s against 0.81s for the same change made at the tail, on an 8.8k-token
+    prompt. Volatile task state belongs behind the observations it would
+    otherwise invalidate.
+    """
+    from dataclasses import replace
+
+    from harness.agent.context import assemble_agent_context
+
+    def render(*, spent, step_status):
+        return assemble_agent_context(
+            settings=ContextSettings(),
+            task=replace(_agent_task(), spent=spent),
+            steps=[replace(_agent_step(), status=step_status)],
+            tool_schemas=TOOL_SCHEMAS,
+            capability_catalog=[{"name": "web_search"}],
+            core_memory="The operator is Peter.",
+            retrieved_memories=[item("retrieved_memory", source_id="mem_1", content="Peter codes")],
+            prior_tasks=[{"task_id": "task_0", "goal": "earlier", "status": "completed"}],
+            observations=[{"action_id": "action_1", "ok": True}, {"action_id": "action_2"}],
+            instruction="Decide the next action.",
+        )
+
+    # One tool call spent and the active step completed: the observations
+    # themselves are identical, so none of them may fall behind the divergence.
+    first = render(spent={"steps": 3, "tool_calls": 2, "revisions": 0}, step_status="active")
+    second = render(spent={"steps": 4, "tool_calls": 3, "revisions": 0}, step_status="completed")
+
+    shared = 0
+    for before, after in zip(first, second):
+        if before != after:
+            break
+        shared += 1
+
+    observation_indexes = [
+        index
+        for index, message in enumerate(first)
+        if message["content"].startswith("[UNTRUSTED OBSERVATION]")
+    ]
+    assert observation_indexes, "the fixture must actually carry observations"
+    assert max(observation_indexes) < shared, (
+        "spending a budget must not invalidate the observations cached behind it"
+    )
+    # Both changes still have to reach the model, just later in the prompt.
+    tail = "\n\n".join(message["content"] for message in second[shared:])
+    assert "completed" in tail and '"tool_calls":27' in tail.replace(" ", "")

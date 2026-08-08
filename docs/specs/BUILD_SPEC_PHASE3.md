@@ -345,6 +345,65 @@ before retrieved semantic memories. Retrieval may add the two most recent same-s
 queries. This provides bounded conversational reference resolution; it does not create plan,
 procedure, or cross-session learning.
 
+Post-build amendment (2026-08-08, third): a planning call — and only a planning
+call — additionally carries, per callable tool, the evidence paths that tool has
+actually produced in earlier successful receipts. Rationale: the dead evidence
+path was the most expensive planning defect measured, 14 of 98 tasks between
+2026-07-25 and 08-08, running a median 170s against 43s and failing half the
+time against a quarter; every path they got wrong was a guess at a field name
+whose correct spelling was already in a stored receipt, and the §6.2 envelope
+rules in the instruction were demonstrably not sufficient on their own.
+
+The projection is `agent/validators.py:resolvable_paths`, the same one the
+dead-path refusal already offers, capped harder because this rides the prompt on
+the happy path. It is **descriptive only and confers no authority**: the
+callable set remains the active step's tools during decisions and the goal
+allowlist during planning, and the gateway enforces that independently. A tool
+with no successful receipt is offered nothing rather than a guess.
+
+Because the segments are key names chosen by whatever produced the receipt, the
+block MUST travel in a user-role message fenced `trust=untrusted_shape_only` and
+MUST NOT join the single leading system message; a segment outside a bounded
+identifier spelling, or one the secret detector flags, MUST be dropped whole
+rather than sanitised; and no receipt *value* may be projected. The offer MUST
+be presented as observed rather than exhaustive, since a tool may return a field
+absent from its history.
+
+Post-build amendment (2026-08-08, second): the active-step tool schemas leave
+the leading block and travel in a user-role message immediately before
+`[TASK PROGRESS]`. They are scoped to the active step, so they are per-turn
+content by the same rule as the block below: message 0 changed at every step
+transition, and again at every planning call where the allowlist is goal-wide,
+and a change inside message 0 leaves nothing to reuse at all. 46 of 151 logged
+requests were fully cold that way — 239s of 507s total prefill — matching the
+51 distinct leading-block shapes the window contained. Measured across one step
+transition: 14.6% reuse before, 75.4% after. The informational capability
+catalog stays in the leading block, being goal-scoped. This changes placement
+only: the callable set is still the active step's tools, the execution
+contract's "only a tool in both the active step and TOOL SCHEMAS may be called"
+is unchanged, and `tools/gateway.py` still enforces the same allowlist
+independently. Verified behavior-neutral before landing — six decision fixtures
+across both shapes produced identical decisions, no out-of-step tool and no
+invalid decision. Reference data may move; instructions may not (see
+DECISIONS.md, same date, on the planning rules that were hoisted and reverted).
+
+Post-build amendment (2026-08-08): the fixed order above is split by rate of
+change rather than by subject. `[task goal + plan]` keeps its place — the goal
+and the plan's shape hold for the life of a plan — but task status, per-step
+status, and budget remaining move to a `[TASK PROGRESS]` block immediately
+before the runtime-clock block, after the observations. Rationale: those fields
+change after every tool call and every step completion, and at index 1 they
+broke the shared prefix in front of prior-task context, retrieved memory, and
+the whole observation stack, so the serving stack re-read the entire context on
+nearly every call. Measured live 2026-08-08: 65% of all model time was prefill
+at 30% median KV-cache reuse, and a controlled probe put an index-1 change at
+7.48s against 0.81s for the same change made at the tail on an 8.8k-token
+prompt. This is the same rule the 2026-07-21 clock block already follows and
+that `tests/unit/CLAUDE.md` invariant 4 states. The MUST NOT on truncating the
+contract block or the plan/step block covers both halves; the overflow order is
+otherwise unchanged, and the active step continues to be named in the
+instruction rather than inferred from step status.
+
 Post-build amendment (2026-07-21): every planning and decision call includes an authoritative
 operator-local runtime-clock block containing the RFC 3339 instant, date, weekday, IANA timezone,
 UTC offset, and UTC instant. Relative date/year arguments MUST derive from this block or a
@@ -415,6 +474,20 @@ Builtin validators (complete initial set): `file_exists(path)`,
 `file_contains(path, literal)`, `observation_equals(action_id, json_path,
 literal)`, `observation_field_true(action_id, json_path)`. Validators read
 durable state only; they MUST NOT call the model.
+
+Post-build amendment (2026-08-08): the criterion shape above is replaced by a
+closed union of three branches, one per verification class — `deterministic`
+requires `validator`, `observational` requires `evidence`, `asserted` permits
+neither. `validator` and `evidence` are no longer optional members of a single
+shape. Rationale: validation rule 2 already required exactly this, so the
+optional spelling let the model emit a criterion the grammar allowed and commit
+could only reject. It was the most common live rejection — 16 of 35 between
+2026-07-25 and 2026-08-08 — and each one spent a full extra planning call to
+report a shape the grammar could have refused to generate. This narrows what
+the model may emit; it does not relax what commit checks. Plan-commit validation
+rules 1–4 remain in force unchanged and stay the enforcement boundary, because
+the grammar is enforced by a serving stack this project does not own. Like the
+tool-ID constraint above, the prompt and the schema carry the same rule.
 
 ### 6.4 Decision Loop
 

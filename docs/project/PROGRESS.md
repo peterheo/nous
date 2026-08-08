@@ -1,5 +1,137 @@
 # Progress
 
+## The plan grammar refuses a criterion commit would reject (2026-08-08)
+
+From measuring planner latency rather than from a failed task. Across 98 tasks
+since 2026-07-25 the planner made 202 model calls totalling ~46 minutes: first
+plans median 9.1s, revisions 19.6s, and 35 retries after a rejected plan.
+Sixteen of those 35 were `P2_EVIDENCE_REQUIRED` — an `observational` criterion
+with no evidence path, a shape `PLAN_SCHEMA` permitted and `validate_plan`
+could only reject, costing a full second planning call each time.
+
+The criterion is now a `oneOf` over the three verification classes, each
+requiring the field its class needs. Nothing was removed: `validate_plan` keeps
+all four rules and stays the enforcement boundary, because the grammar is
+enforced by llama.cpp and not by us. What replaced the old shape is the
+guarantee that the two artifacts agree — a closure test derives the minimal
+criterion each schema branch permits and requires commit to accept every one,
+so a fourth branch cannot be added without the validator following it.
+Confirmed against the live server: the grammar compiles under `strict: true`
+and a real planning call returned a plan whose every criterion was complete.
+
+The same measurement found the larger cost, repaired in the paragraphs below:
+65% of all model time was prefill at 30% median KV-cache reuse.
+
+Two things checked and disproved before being acted on. Slot contention: this
+llama.cpp build enables the prompt cache with an 8 GiB RAM limit and saves idle
+slots to it, so reuse spans far more prompt families than there are slots — a
+probe rotating three families over four iterations held 74–83% reuse on the
+existing two slots, and no `--parallel` change is warranted. Finer context
+checkpoints: they would cut the remaining planner re-prefill without touching
+the prompt, but each is ~150–165 MiB of recurrent state, the cache already runs
+at its 8 GiB ceiling and evicts, and the host has 2.9 GB available with 11.4 GB
+already in swap. Not affordable at 15 GB; the analysis record carries the
+rebalance worth trying before any memory is bought.
+
+## The planner stops guessing evidence paths (2026-08-08)
+
+The worst driver of slow, failing tasks, from the same latency review: 14 of 98
+tasks wrote a criterion whose evidence path never resolves, and those ran a
+median 170s against 43s and failed half the time against a quarter. Every wrong
+path was a guess at a field name whose correct spelling was already in a stored
+receipt — `mcp_result.event_id` for a tool that returns `mcp_result.event`,
+`mcp_result.events` for one that returns `results`.
+
+A planning call now carries, per callable tool, the paths that tool has actually
+produced. Built on `resolvable_paths`, the projection the dead-path refusal
+already uses, so there is one definition of what a receipt path may look like
+rather than two. Descriptive only: the callable set is unchanged and the gateway
+still decides. A tool with no successful receipt is offered nothing, because
+inventing a shape would manufacture the defect this prevents.
+
+Writing the adversarial test found a real gap in that shared primitive:
+`_PATH_SEGMENT` had no length bound, so a credential-shaped key
+(`key-AKIA…-suffix`) passed the charset test intact. Segments are now bounded and
+screened by the secret detector. That hole predates this change — the refusal
+path has rendered server-chosen key names since the dead-path repair — so an
+existing exposure closed with it.
+
+Because the segments are names a hostile MCP server chooses, the block travels
+fenced in a user-role message and never joins the system message; values are
+never projected at all. Three security tests under new directory invariant 10
+drive a hostile payload through the real store into a real prompt.
+
+Measured twice on the live model against real observed shapes: dead paths fell
+4→2 and 3→1 across six goals, for 608 tokens on planning calls only.
+
+## Callable tool schemas leave the cached prefix (2026-08-08)
+
+The largest of the three prefill faults: 46 of 151 logged requests were fully
+cold, no reuse at all, 239s of the 507s total prefill. `graph.py` passes the
+*active step's* tool schemas into the leading system message and `plan.py` the
+goal-wide allowlist, so message 0 itself changed at every step transition and
+every planning call — and a change there invalidates the whole cached prompt,
+which no amount of cache memory can help. 51 distinct leading-block shapes in
+the window against 46 cold requests.
+
+Moved, not relaxed. The obvious repair — full registry schemas cached, the
+step-allowed subset named at the tail — was rejected for trading a prompt-level
+guard for cache reuse. Keeping the callable set step-scoped and moving only the
+block gets the same reuse and changes no authority; `gateway.py:190` was
+already the enforcement boundary. A step transition goes from 14.6% reuse
+(1.77s) to 75.4% (0.84s) on a 2.1k fixture, and live those transitions were
+full cold prefills averaging ~5.2s.
+
+Behavior verified before landing, because the reverted experiment below made
+that non-optional: six decision fixtures through both shapes gave identical
+decisions, no out-of-step call, no invalid decision. The rule that reconciles
+the two results — reference data may move for cache reasons, instructions may
+not, because position is part of how an instruction works.
+
+## Hoisting the planning rules: tried, measured, reverted (2026-08-08)
+
+With the volatile boundary moved, the 1504-token planning instruction was the
+only large block left behind it, and hoisting it into the cached system block
+cut a planning call's re-prefill from 4934 tokens to 516 — 4.17s to 0.75s. It
+lost anyway. Over 12 real goals the model planned 29 steps hoisted against 19
+trailing, reproducibly, at zero change in rule violations; leaving only the
+efficiency rule in the tail gave 24. An extra plan step costs a decision call
+at 8–14s, so ~0.83 extra steps per task outweighs ~5.8s of prefill saved, and
+it spends `max_steps`, already 5 of 22 budget deaths. Reverted whole — no
+parameter, no branch, no flag left behind. The two tests that assert those
+rules reach the planner now read the whole assembled prompt instead of one
+message, so neither had to change and neither would change if this is tried
+again.
+
+## Agent context is ordered by rate of change (2026-08-08)
+
+`[TASK STATE]` sat at message index 1 carrying `task.status`,
+`budget_remaining`, and each step's `status` — fields that change after every
+tool call and every step completion — ahead of prior-task context, retrieved
+memory, and the whole observation stack. Since llama.cpp reuses KV by longest
+common prefix, the prefix broke there and up to ~12k tokens of receipts were
+re-read on nearly every call. That is why a plan revision cost 19.6s against
+9.1s for a first plan: same model, same schema, more context behind the break.
+
+Invariant 4 in `tests/unit/CLAUDE.md` already said this, and the 2026-07-31
+repair that moved the clock out of the system message was the same fault one
+block over. Neither was ever asserted for the agent context. It is now: a unit
+test takes the longest common prefix of two assemblies that differ only by a
+spent tool call and a completed step, and requires every observation to fall
+inside it. It failed at `shared = 1` before the change.
+
+Nothing was added to keep the old shape alive. The goal and plan shape stay
+where §6.2 puts them and a new `[TASK PROGRESS]` block carries status and
+budgets to the tail beside the instant. Splitting beat relocating the whole
+block on measurement — 196 tokens median against 23 for the volatile subset
+across 167 live plans — so moving all of it would have parked static plan text
+in the volatile region. `active_step_hint` already named the active step in the
+instruction, so nothing read the moved fields positionally.
+
+Verified live on a real assembled context: 3749 tokens re-prefilled in 3.26s
+before, 516 in 0.72s after — 88% reuse, 2.54s saved per iteration at 4.3k
+tokens and proportionally more at the live p90 of 8k.
+
 ## A parallel batch is one observation for a criterion (2026-08-08)
 
 The first live parallel batches ran today and `task_9c6e0837` died on

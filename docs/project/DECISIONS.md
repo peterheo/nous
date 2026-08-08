@@ -1,5 +1,192 @@
 # Decisions
 
+## The planner is told what shape a tool's receipts actually have (2026-08-08)
+
+Operator direction after the latency review ranked the dead evidence path as the
+worst driver of slow, failing tasks: 14 of 98 between 2026-07-25 and 08-08,
+median 170s against 43s, half failing against a quarter overall, 54 refusals.
+Every wrong path was a guess at a field name — `mcp_result.event_id` where the
+tool returns `mcp_result.event`, `mcp_result.events` where it returns `results`,
+`output.body.status_code` where it is `output.status_code` — and in every case
+the correct spelling was already sitting in a stored receipt.
+
+**The four questions.**
+
+1. *What new thing can the system do?* A planning call sees, per callable tool,
+   the evidence paths that tool has actually produced before.
+2. *What must never happen?* No receipt **value** may be projected — a value is
+   where page bodies, credentials and injected instructions live. No key
+   segment outside a bounded identifier spelling, and none the secret detector
+   flags, may render; such a segment is dropped whole, never sanitised into
+   something that still reads as text. The block must never join the leading
+   system message, the one region the execution contract treats as
+   authoritative. It confers no authority: the callable set is unchanged and
+   `tools/gateway.py` still decides. And it must not read as a closed set,
+   because a tool may return a field absent from its history.
+3. *Which tests prove it?* `tests/security/test_receipt_shape_offer.py`, three
+   functions under new directory invariant 10, driving a hostile payload
+   through the real store into a real assembled prompt.
+4. *How does it recover?* A tool with no successful receipt is offered nothing.
+   Silence is correct for a newly registered tool; inventing a shape would
+   manufacture the very defect this prevents.
+
+**Reuse, not a second projection.** It is built on `resolvable_paths`, which the
+dead-path refusal already uses, so there is one hardened definition of what a
+receipt path may look like. Writing the adversarial test found a real gap in
+that shared primitive: `_PATH_SEGMENT` was unbounded in length, so a
+credential-shaped key (`key-AKIA…-suffix`) passed the charset test intact and
+would have reached the prompt. Segments are now bounded to 40 characters and
+screened by the secret detector. **That hole predates this change** — the
+refusal path has been rendering server-chosen key names since the dead-path
+repair — so this closes an existing exposure as well as guarding the new one.
+
+Rejected alternative: reject a dead path at commit and name the observed set,
+the `P2_VALIDATOR_REGISTERED` pattern. It keeps untrusted keys off the happy
+path, but it only catches the guess after a whole planning call has been spent,
+and it would falsely reject a tool returning a genuinely new field.
+
+Measured on the live model against real observed shapes, twice: dead paths fell
+from 4 to 2 and from 3 to 1 across six goals. Cost is 608 tokens on planning
+calls only — not on every iteration — against tasks that otherwise run 4× longer
+and fail half the time. Amends `BUILD_SPEC_PHASE3.md` §6.2.
+
+## Callable tool schemas are per-turn content (2026-08-08)
+
+The last of the three prefill faults found by the same measurement, and the
+largest single source of wasted work: 46 of 151 logged requests were **fully**
+cold — no reuse at all — burning 239s of the 507s total prefill.
+
+`graph.py` passes `registry.schemas(step.tools)`, the active step's tools, into
+the leading system message, and `plan.py` passes the goal-wide allowlist there.
+So message 0 changed at every step transition and again at every planning call,
+and a change inside message 0 invalidates the entire cached prompt — no amount
+of cache RAM helps, because there is no shared prefix left to find. The window
+held 14 `plan_committed`, 8 `plan_revised` and 29 activated steps: 51 distinct
+leading-block shapes against 46 observed cold requests.
+
+**Moved, not relaxed.** The considered alternative was putting the full
+registry schemas in the cached prefix and naming only the step-allowed subset
+at the tail. That was rejected: it would have traded a deliberate prompt-level
+guard for cache reuse. Keeping the callable set step-scoped and moving the
+*block* out of the cached prefix gets the same reuse and changes no authority
+at all. `tools/gateway.py:190` was already the enforcement boundary and is
+untouched.
+
+Measured across one step transition: 14.6% reuse before, 75.4% after; 1.77s to
+0.84s on a 2.1k fixture, and live those transitions were full cold prefills
+averaging ~5.2s.
+
+**Verified behavior-neutral before landing**, which the planning-rules entry
+below made non-optional: six decision fixtures spanning search, fetch,
+calendar read, calendar write and file read, run through both shapes, produced
+identical decisions — no out-of-step tool call, no invalid decision. The
+distinction that explains both results: **tool schemas are reference data the
+model looks things up in, and reference data may move; the planning rules are
+instructions, and position is part of how an instruction works.**
+
+## The planning rules stay in the trailing instruction (2026-08-08)
+
+Tried and reverted the same day, recorded so it is not retried from theory.
+
+Every rule in `build_plan_instruction` is static per allowlist, and after the
+context reordering below it became the only large block left behind the
+volatile boundary — measured at 4934 tokens re-prefilled per planning call
+against 516 once hoisted into the cached system block, about 3.4s each. On
+prefill arithmetic alone it was the largest remaining win.
+
+**It lost on model behavior.** Over 12 real goals against the deployed model,
+the same rules and the same schema produced 29 plan steps hoisted against 19
+trailing, reproducibly across runs, with zero rule violations either way; a
+middle variant leaving only the execution-efficiency rule in the tail gave 24.
+Position is part of how these rules work. An extra plan step costs a decision
+call — 8–14s — so roughly 0.83 extra steps per task outweighs ~5.8s of prefill
+saved per task, and it spends `max_steps`, which is already a live cause of
+task death.
+
+The generalisation worth keeping: **prompt-composition changes are model
+behavior changes and cannot be judged on token accounting.** The reordering
+below was safe because it moved only machine-read state and left every
+instruction in place; this one moved instructions and changed the plans.
+
+`assemble_agent_context` keeps no parameter for it and the rejected shape left
+no branch behind. The two tests that assert these rules reach the planner now
+read the whole assembled prompt rather than one message, so where the rules
+ride stays an implementation choice and neither test had to change.
+
+A behavior-neutral route to the same saving remains open: this model is
+hybrid-recurrent, so llama.cpp rewinds only to a saved context checkpoint, and
+finer checkpoint spacing would cut the same re-prefill without touching the
+prompt. It needs host memory this box does not have — see the analysis record.
+
+## Agent context blocks are ordered by rate of change (2026-08-08)
+
+Found by measuring planner latency. On the live deployment 65% of all model
+time was prefill, at 30% median KV-cache reuse, and the cause was placement:
+`[TASK STATE]` sat at message index 1 carrying `task.status`,
+`budget_remaining`, and each step's `status`. Those change after every tool
+call and every step completion, so the shared prefix broke in front of
+prior-task context, retrieved memory, and the entire observation stack — up to
+~12k tokens of receipts re-read on nearly every call. Revisions cost 19.6s
+median against 9.1s for a first plan for exactly this reason.
+
+The rule was already written down twice — `tests/unit/CLAUDE.md` invariant 4,
+and the 2026-07-31 repair that moved the clock out of the system message for
+the same reason, measured then at 0.58s warm against 5.7s cold. Neither was
+ever asserted for the agent context, and the agent context violated it.
+
+**Split rather than relocate.** The goal and the plan's shape hold for the life
+of a plan and stay in the cached prefix; status and budgets move to a
+`[TASK PROGRESS]` block beside the instant at the tail. Moving all of
+`[TASK STATE]` was considered and rejected on measurement, not on scope: the
+full block is 196 tokens median against 23 for its volatile subset (167 live
+plans), so relocating it would have parked ~200 tokens of static plan text in
+the volatile region on every call. Splitting is both the cheaper shape and the
+narrower amendment to §6.2, which requires the plan/step block not be
+truncated.
+
+The active step is still named in the instruction by `active_step_hint`, never
+inferred from step status, so nothing read the moved fields positionally.
+
+Verified against the live server on a real assembled context: 3749 tokens
+re-prefilled in 3.26s before, 516 in 0.72s after — 88% reuse, 2.54s saved per
+iteration on a 4.3k-token context, and proportionally more at the live p90 of
+8k. Amends `BUILD_SPEC_PHASE3.md` §6.2.
+
+## The plan grammar carries the criterion rule, not just the validator (2026-08-08)
+
+From a measurement of why the planner is slow, not from a failure report. Over
+98 tasks since 2026-07-25 the planner spent ~46 minutes across 202 model calls,
+and 35 of those were retries after a rejected plan. Sixteen were
+`P2_EVIDENCE_REQUIRED`: an `observational` criterion with no `evidence` string.
+
+`PLAN_SCHEMA` spelled `validator` and `evidence` as optional members of one
+criterion object while plan-commit validation rule 2 required each of them for
+its class. So the minimal criterion the grammar permitted was one commit could
+only reject, and the remedy was a second full planning call — ~10s each, to
+report a shape the grammar could have refused to generate.
+
+**Repaired by narrowing the schema, not by repairing the plan after the fact.**
+The criterion becomes a `oneOf` over three branches, each pinning `verification`
+to a `const` and requiring the field that class needs. The alternative
+considered and rejected was a deterministic fixup beside `augment_fetch_steps`,
+defaulting a missing evidence path to `latest.ok`: it would have removed the
+same 16 retries while silently converting a criterion that meant to check a
+field into a bare success check — the failure mode CLAUDE.md already records as
+a flag that can never fire. Narrowing what may be emitted removes the shape;
+repairing it after the fact would have preserved it under a weaker meaning.
+
+**Commit still checks all three classes.** The grammar is enforced by
+llama.cpp, which this project does not own, so it is prevention and never the
+enforcement boundary — `validate_plan` is unchanged. The two artifacts are now
+held together by a closure test that derives the minimal criterion each schema
+branch permits and requires commit to accept every one, so a branch added later
+cannot drift from the validator.
+
+Verified against the live server: the constrained grammar compiles under
+`response_format json_schema` with `strict: true`, and a real planning call
+returned a three-step plan whose every criterion carried its class's field.
+Amends `BUILD_SPEC_PHASE3.md` §6.3, which spelled both fields optional.
+
 ## MCP tools may be ratified parallel-safe, one tool at a time (2026-08-08)
 
 Operator direction after the 2026-08-08 review of why the parallel-read path

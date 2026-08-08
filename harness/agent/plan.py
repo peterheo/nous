@@ -281,28 +281,37 @@ def build_plan_instruction(
     rejection_detail: dict[str, Any] | None = None,
     denial: dict[str, Any] | None = None,
 ) -> str:
-    """Return the exact planner instruction independently of model execution."""
+    """Return the exact planner instruction independently of model execution.
+
+    Every rule here is static per allowlist, so hoisting it into the cached
+    system block was tried on 2026-08-08 to stop it being re-prefilled: 4934
+    tokens per planning call against 516. It was reverted on measurement. Over
+    12 real goals the model planned 29 steps with the rules hoisted against 19
+    trailing (24 with only the efficiency rule left here), reproducibly, at no
+    change in rule violations — and an extra plan step costs a decision call,
+    which is worth more than the prefill saved. Position is part of how these
+    rules work; do not move them without re-running that comparison.
+    """
     instruction = (
-        (
-            # "Preserve verified progress" does not say how, and how is not
-            # guessable: a step keeps the receipts it earned only when its
-            # description and tools are byte-identical, because that pair is
-            # the lineage identity `equivalent_step_ids` resolves on. Told only
-            # to preserve progress, task_075b3f2d (2026-08-01) repaired a dead
-            # evidence path correctly but wrote its explanation of the repair
-            # into the description field — the one field it had to leave alone
-            # — orphaning five confirmed calendar writes and dying on the
-            # revision budget while reporting it had done nothing.
-            "Produce a revised plan for the task. Preserve verified progress. A step keeps the "
-            "observations it has already recorded only if its description and its tools array "
-            "are both copied verbatim from the previous plan: that pair identifies the work, and "
-            "editing either starts the step over with no receipts. To repair a completion "
-            "criterion, copy the step unchanged and change only the criterion."
-            if revision
-            else "Produce a bounded, verifiable plan for the task."
-        )
-        + f"\nRegistered tool IDs are exactly: {tasks.canonical_json(allowed_tools)}."
-        + " Use an empty tools array for steps that need no tool. Never invent a tool ID."
+        # "Preserve verified progress" does not say how, and how is not
+        # guessable: a step keeps the receipts it earned only when its
+        # description and tools are byte-identical, because that pair is
+        # the lineage identity `equivalent_step_ids` resolves on. Told only
+        # to preserve progress, task_075b3f2d (2026-08-01) repaired a dead
+        # evidence path correctly but wrote its explanation of the repair
+        # into the description field — the one field it had to leave alone
+        # — orphaning five confirmed calendar writes and dying on the
+        # revision budget while reporting it had done nothing.
+        "Produce a revised plan for the task. Preserve verified progress. A step keeps the "
+        "observations it has already recorded only if its description and its tools array "
+        "are both copied verbatim from the previous plan: that pair identifies the work, and "
+        "editing either starts the step over with no receipts. To repair a completion "
+        "criterion, copy the step unchanged and change only the criterion."
+        if revision
+        else "Produce a bounded, verifiable plan for the task."
+    ) + (
+        f"\nRegistered tool IDs are exactly: {tasks.canonical_json(allowed_tools)}."
+        " Use an empty tools array for steps that need no tool. Never invent a tool ID."
         + _SIDE_EFFECT_GUIDANCE
         + _OBSERVATION_GUIDANCE
         + _VALIDATOR_GUIDANCE
@@ -657,6 +666,11 @@ async def produce(
             retrieved_memories=retrieved_memories,
             prior_tasks=prior_tasks,
             observations=tasks.recent_observations(database, task_id),
+            # Planning is where evidence paths are written, so this is the only
+            # call that needs them; the decision loop reads receipts it already
+            # has. Confining it here also keeps it out of every iteration's
+            # per-turn region.
+            observed_receipt_paths=validators.offered_tool_paths(database, allowed_tools),
             instruction=build_plan_instruction(
                 allowed_tools,
                 revision=revision,

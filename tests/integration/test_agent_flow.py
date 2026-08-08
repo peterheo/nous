@@ -20,7 +20,12 @@ import pytest
 from harness.agent import plan, validators
 from harness.agent.execution import write_preconditions
 from harness.agent.loop import run_iteration
-from harness.agent.schema import DECISION_SCHEMA_NAME, EXECUTION_CONTRACT, PLAN_SCHEMA_NAME
+from harness.agent.schema import (
+    DECISION_SCHEMA_NAME,
+    EXECUTION_CONTRACT,
+    PLAN_SCHEMA,
+    PLAN_SCHEMA_NAME,
+)
 from harness.config import AgentSettings, ContextSettings
 from harness.llm.client import StructuredOutputError
 from harness.llm.fake import FakeLLM
@@ -682,22 +687,121 @@ async def test_an_unregistered_validator_is_rejected_with_the_set_it_could_have_
     assert committed is not None
 
 
-def test_the_planner_is_told_which_validators_exist():
-    """Prevention, not just recovery: the closed set belongs in the prompt."""
-    instruction = plan.build_plan_instruction(["read_file"])
+def test_every_criterion_the_plan_schema_permits_is_one_the_validator_accepts(runtime):
+    """The grammar and `validate_plan` must agree on what a criterion is.
 
-    assert "observation_field_true(target, path)" in instruction
+    `evidence` and `validator` were optional in the plan schema while
+    `validate_plan` required each of them for its verification class, so the
+    minimal observational criterion the grammar allowed — text and
+    verification, no evidence — was a shape the model could emit and commit
+    could only reject. It was the single most common rejection on the live
+    deployment: 16 of 35 between 2026-07-25 and 08-08, each one spending a
+    whole extra planning call to say what the grammar could have refused to
+    generate.
+
+    Stated as closure rather than as one bad example, so the two artifacts
+    cannot drift apart again: build the minimal criterion each schema branch
+    permits and require that commit accepts every one of them.
+    """
+    database, registry, _ = runtime
+    task = new_task(database)
+
+    for criterion in _minimal_criteria_the_schema_permits():
+        steps = [
+            {
+                "description": "Read the note",
+                "tools": ["read_file"],
+                "completion_criteria": [criterion],
+            }
+        ]
+        # No rejection: a shape the grammar can produce is a shape commit takes.
+        plan.validate_plan(steps, task=task, registry=registry)
+
+
+def _minimal_criteria_the_schema_permits() -> list[dict[str, str]]:
+    """Every criterion the plan grammar can emit, carrying only required fields.
+
+    Reads the branches out of the schema rather than restating them, so a
+    branch added later is covered without touching the test.
+    """
+    item = PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]["completion_criteria"]["items"]
+    filler = {
+        "text": "The note was read",
+        "validator": "file_exists('note.txt')",
+        "evidence": "latest.ok",
+    }
+    minimal: list[dict[str, str]] = []
+    for branch in item.get("oneOf", [item]):
+        verification = branch["properties"]["verification"]
+        for value in verification.get("enum") or [verification["const"]]:
+            minimal.append(
+                {
+                    field: value if field == "verification" else filler[field]
+                    for field in branch["required"]
+                }
+            )
+    return minimal
+
+
+def test_the_planner_is_told_which_validators_exist():
+    """Prevention, not just recovery: the closed set belongs in the prompt.
+
+    Asserted against the whole assembled prompt rather than one message, so
+    that where the rules ride stays an implementation choice. Hoisting them
+    into the cached system block was tried and reverted on 2026-08-08; this
+    test would not have had to change either way.
+    """
+    prompt = _planner_prompt(["read_file"])
+
+    assert "observation_field_true(target, path)" in prompt
     for name in validators.REGISTERED:
-        assert name in instruction
+        assert name in prompt
 
 
 def test_http_observation_guidance_keeps_status_outside_the_body():
-    instruction = plan.build_plan_instruction(["web_search"])
+    prompt = _planner_prompt(["web_search"])
 
-    assert "latest.output.status_code" in instruction
-    assert "latest.output.body.<field>" in instruction
-    assert "latest.output.body.results" in instruction
-    assert "latest.output.body.status_code" not in instruction
+    assert "latest.output.status_code" in prompt
+    assert "latest.output.body.<field>" in prompt
+    assert "latest.output.body.results" in prompt
+    assert "latest.output.body.status_code" not in prompt
+
+
+def _planner_prompt(allowed_tools, **kwargs) -> str:
+    """Everything a planning call puts in front of the model, concatenated."""
+    from harness.agent.context import assemble_agent_context
+
+    messages = assemble_agent_context(
+        settings=ContextSettings(),
+        task=_planner_prompt_task(),
+        steps=[],
+        tool_schemas=[],
+        capability_catalog=[],
+        core_memory=None,
+        retrieved_memories=None,
+        observations=[],
+        instruction=plan.build_plan_instruction(allowed_tools, **kwargs),
+    )
+    return "\n\n".join(message["content"] for message in messages)
+
+
+def _planner_prompt_task():
+    return tasks.Task(
+        task_id="task_1",
+        goal="goal",
+        status="planning",
+        session_id=None,
+        plan_id="plan_1",
+        pending_action_id=None,
+        budgets={"max_steps": 20, "max_tool_calls": 30, "max_plan_revisions": 3},
+        spent={},
+        result=None,
+        deadline_at="2026-08-08T23:00:00Z",
+        created_at="2026-08-08T22:00:00Z",
+        updated_at="2026-08-08T22:00:00Z",
+        version=1,
+        origin="api",
+    )
 
 
 @pytest.mark.parametrize(

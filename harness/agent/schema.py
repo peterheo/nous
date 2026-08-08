@@ -43,19 +43,50 @@ PLAN_SCHEMA: dict[str, Any] = {
                     "completion_criteria": {
                         "type": "array",
                         "minItems": 1,
+                        # One branch per verification class, so the field that
+                        # class needs is required by the grammar rather than
+                        # only by `validate_plan`. While `validator` and
+                        # `evidence` were optional here, the minimal
+                        # observational criterion the model could emit — text
+                        # and verification, no evidence — was a shape commit
+                        # could only reject, and it was the most common live
+                        # rejection: 16 of 35 between 2026-07-25 and 08-08,
+                        # each spending a whole extra planning call. Commit
+                        # still checks all three classes; a grammar we do not
+                        # own is prevention, not the enforcement boundary.
                         "items": {
                             "type": "object",
-                            "additionalProperties": False,
-                            "properties": {
-                                "text": {"type": "string"},
-                                "verification": {
-                                    "type": "string",
-                                    "enum": ["deterministic", "observational", "asserted"],
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "properties": {
+                                        "text": {"type": "string"},
+                                        "verification": {"const": "deterministic"},
+                                        "validator": {"type": "string"},
+                                    },
+                                    "required": ["text", "verification", "validator"],
                                 },
-                                "validator": {"type": "string"},
-                                "evidence": {"type": "string"},
-                            },
-                            "required": ["text", "verification"],
+                                {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "properties": {
+                                        "text": {"type": "string"},
+                                        "verification": {"const": "observational"},
+                                        "evidence": {"type": "string"},
+                                    },
+                                    "required": ["text", "verification", "evidence"],
+                                },
+                                {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "properties": {
+                                        "text": {"type": "string"},
+                                        "verification": {"const": "asserted"},
+                                    },
+                                    "required": ["text", "verification"],
+                                },
+                            ],
                         },
                     },
                 },

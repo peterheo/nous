@@ -1,0 +1,12 @@
+-- Planning reads the newest successful receipts per tool, to tell the planner
+-- which evidence paths that tool actually produces (DECISIONS.md 2026-08-08).
+-- `idx_actions_task` is keyed on task_id, so that lookup fell through to a
+-- full SCAN plus a temp B-tree sort, once per tool in the goal allowlist, on
+-- every planning call. `actions` is the durable action log and only grows, so
+-- this would have degraded silently inside a change made to cut latency.
+--
+-- Column order matches the query: equality on tool_id, then updated_at
+-- descending for the ORDER BY. status is deliberately absent -- it has two
+-- live values in practice, so leading columns do the selecting and the index
+-- stays narrow.
+CREATE INDEX idx_actions_tool ON actions(tool_id, updated_at DESC);

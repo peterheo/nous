@@ -944,6 +944,29 @@ def list_actions(database: Database, task_id: str) -> list[Action]:
     return [_action(row) for row in rows]
 
 
+def recent_tool_receipts(database: Database, tool_id: str, *, limit: int = 3) -> list[Json]:
+    """The newest successful receipts this tool has produced, across all tasks.
+
+    Read to tell the planner what shape a tool's output actually has. Scoped to
+    `completed` because a failed call's envelope describes the failure, not the
+    tool. Ordered newest-first so a tool whose payload changed offers its
+    current shape before its old one.
+    """
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT receipt FROM actions WHERE tool_id = ? AND status = 'completed' "
+            "AND receipt IS NOT NULL ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+            (tool_id, limit),
+        ).fetchall()
+    receipts: list[Json] = []
+    for row in rows:
+        try:
+            receipts.append(json.loads(row["receipt"]))
+        except (TypeError, json.JSONDecodeError):
+            continue
+    return receipts
+
+
 def identical_observation_run(actions: list[Action]) -> int:
     """Return the trailing run length of identical durable receipts."""
     with_receipts = [action for action in actions if action.receipt is not None]

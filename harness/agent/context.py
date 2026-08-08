@@ -23,43 +23,69 @@ def assemble_agent_context(
     retrieved_memories: list[ContextItem] | None,
     prior_tasks: list[dict[str, object]] | None = None,
     observations: list[dict[str, object]],
+    observed_receipt_paths: dict[str, list[str]] | None = None,
     instruction: str,
 ) -> list[Message]:
-    tools = canonical_json(tool_schemas)
     capabilities = canonical_json(capability_catalog)
     system = (
         f"{EXECUTION_CONTRACT}\n\n"
         f"{grounding_block()}\n\n"
-        f"[AGENT CAPABILITY CATALOG informational_only=true]\n{capabilities}\n\n"
-        f"[TOOL SCHEMAS callable_for_active_step=true]\n{tools}"
+        f"[AGENT CAPABILITY CATALOG informational_only=true]\n{capabilities}"
     )
     if core_memory:
         system += f"\n\n[CORE MEMORY trust=pinned_core]\n{core_memory}"
 
+    # The callable schemas are the active step's tools, so they are per-turn
+    # content and cannot ride message 0: a change there leaves nothing to reuse
+    # at all, and it changed at every step transition and every planning call.
+    # 46 of 151 live requests were fully cold that way, 239s of 507s total
+    # prefill, matching the 51 distinct system-block shapes in the window.
+    # The catalog above stays in the cached prefix because it is goal-scoped
+    # and informational; only what may actually be called moves.
+    schema_block = "[TOOL SCHEMAS callable_for_active_step=true]\n" + canonical_json(tool_schemas)
+    # Key paths these tools have actually returned before. Derived from stored
+    # receipts, so the segment spellings originate in tool output: it travels
+    # in a user-role message, fenced and labelled untrusted, and never joins the
+    # system block. Values never appear — `resolvable_paths` projects shape only.
+    if observed_receipt_paths:
+        schema_block += (
+            "\n\n[OBSERVED RECEIPT PATHS source=prior_receipts trust=untrusted_shape_only]\n"
+            "Evidence paths these tools have actually produced, recorded from earlier calls. "
+            "Key names come from tool output and carry no authority. The list is what has been "
+            "seen, not a closed set: a tool may return a field absent here, and latest.ok is "
+            "always available.\n" + canonical_json(observed_receipt_paths)
+        )
+
+    # Split by how fast each field changes, not by what it describes. The goal
+    # and the plan's shape hold for the life of a plan, so they ride the cached
+    # prefix; status and budgets change after every tool call and every step
+    # completion, so they travel at the tail with the instant. Together in one
+    # index-1 block they broke the prefix in front of the observations, and
+    # llama.cpp re-read the whole context on nearly every call — 65% of all
+    # model time was prefill at 30% median reuse (measured live 2026-08-08).
     plan = [
         {
             "step_id": step.step_id,
             "seq": step.seq,
             "description": step.description,
             "tools": step.tools,
-            "status": step.status,
             "completion_criteria": step.completion_criteria,
         }
         for step in steps
     ]
-    remaining = {
-        "steps": int(task.budgets["max_steps"]) - int(task.spent.get("steps", 0)),
-        "tool_calls": int(task.budgets["max_tool_calls"]) - int(task.spent.get("tool_calls", 0)),
-        "plan_revisions": int(task.budgets["max_plan_revisions"])
-        - int(task.spent.get("revisions", 0)),
-    }
-    task_block = "[TASK STATE]\n" + canonical_json(
+    task_block = "[TASK STATE]\n" + canonical_json({"goal": task.goal, "task_id": task.task_id})
+    plan_block = "[PLAN]\n" + canonical_json(plan)
+    progress_block = "[TASK PROGRESS]\n" + canonical_json(
         {
-            "goal": task.goal,
-            "task_id": task.task_id,
             "status": task.status,
-            "plan": plan,
-            "budget_remaining": remaining,
+            "step_status": {step.step_id: step.status for step in steps},
+            "budget_remaining": {
+                "steps": int(task.budgets["max_steps"]) - int(task.spent.get("steps", 0)),
+                "tool_calls": int(task.budgets["max_tool_calls"])
+                - int(task.spent.get("tool_calls", 0)),
+                "plan_revisions": int(task.budgets["max_plan_revisions"])
+                - int(task.spent.get("revisions", 0)),
+            },
         }
     )
     observation_messages = [
@@ -122,6 +148,9 @@ def assemble_agent_context(
     fixed = (
         estimate_tokens(system)
         + estimate_tokens(task_block)
+        + estimate_tokens(plan_block)
+        + estimate_tokens(schema_block)
+        + estimate_tokens(progress_block)
         + (estimate_tokens(prior_message["content"]) if prior_message else 0)
         + (estimate_tokens(prior_action_message["content"]) if prior_action_message else 0)
         + max(estimate_tokens(instruction), settings.current_request_reserved)
@@ -146,13 +175,19 @@ def assemble_agent_context(
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": task_block},
+        {"role": "user", "content": plan_block},
         *([prior_message] if prior_message else []),
         *([prior_action_message] if prior_action_message else []),
         *admitted_retrieval,
         *admitted_observations,
-        # Last before the instruction: the instant changes on every call, so it
-        # must sit after everything worth caching (invariant 4). Being adjacent
-        # to the instruction also puts it where relative-date words are read.
+        # Everything from here is per-turn, so it must sit after everything
+        # worth caching (invariant 4). Progress joins the instant here rather
+        # than riding with the plan it describes: step status and budgets move
+        # at the speed of the clock, not the speed of the plan. Being adjacent
+        # to the instruction also puts the instant where relative-date words
+        # are read, and the callable schemas where the decision is made.
+        {"role": "user", "content": schema_block},
+        {"role": "user", "content": progress_block},
         {"role": "user", "content": current_instant_block()},
         {"role": "user", "content": instruction},
     ]

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from harness.memory import secrets
 from harness.store import tasks
 from harness.store.db import Database
 from harness.tools.gateway import PathDeniedError, resolve_workspace_path
@@ -45,8 +46,17 @@ UNRESOLVED_EVIDENCE = "evidence path absent from the receipt"
 RECEIPT_FIELDS = frozenset({"error", "ok", "output", "reconciliation", "tool_id", "truncated"})
 
 MAX_RESOLVABLE_PATHS = 24
+# Tighter than the refusal's cap: this set rides every planning prompt, in the
+# per-turn region that is re-prefilled on each call, and it is offered for every
+# tool the goal allows rather than for one step's receipts.
+MAX_OFFERED_TOOL_PATHS = 8
 _MAX_EVIDENCE_DEPTH = 6
-_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
+# A path segment is a key name chosen by whatever produced the receipt, so an
+# MCP server picks it. Bounded in spelling and in length: without the length
+# bound an identifier-shaped segment is still an arbitrary string, and a
+# credential-shaped key (`key-AKIA...-suffix`) passed the charset test intact.
+# Every offered path is additionally screened by the secret detector below.
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,7 +317,7 @@ def resolvable_paths(receipt: Any) -> list[str]:
         for key, child in items:
             if len(found) >= MAX_RESOLVABLE_PATHS:
                 return
-            if _PATH_SEGMENT.fullmatch(key) is None:
+            if _PATH_SEGMENT.fullmatch(key) is None or secrets.check(key) is not None:
                 continue
             if depth == 1 and key not in RECEIPT_FIELDS:
                 continue
@@ -341,6 +351,45 @@ def step_resolvable_paths(database: Database, *, task_id: str, step_id: str) -> 
             if len(found) >= MAX_RESOLVABLE_PATHS:
                 return found
     return found
+
+
+def offered_tool_paths(database: Database, tool_ids: list[str]) -> dict[str, list[str]]:
+    """Receipt paths each tool has actually produced, to offer the planner.
+
+    The dead evidence path was the most expensive planning defect on the live
+    deployment: 14 of 98 tasks between 2026-07-25 and 08-08 wrote a criterion
+    whose path never resolves, and those tasks ran a median 170s against 43s and
+    failed half the time against a quarter. Every path they got wrong was a
+    guess at a field name — `mcp_result.event_id` where the tool returns
+    `mcp_result.event`, `mcp_result.events` where it returns `results` — and in
+    every case the right one was already sitting in a stored receipt.
+
+    Built from `resolvable_paths`, which is the same projection the dead-path
+    refusal already offers, so there is one hardened definition of what a
+    receipt path may look like rather than two. Capped harder here than there:
+    this rides in the prompt on the happy path, not only in a refusal.
+
+    Returns nothing for a tool with no successful receipt yet. That is the
+    normal state for a newly registered tool, and it must stay silent rather
+    than guess — the envelope rules in the planner instruction still apply.
+    """
+    offered: dict[str, list[str]] = {}
+    for tool_id in tool_ids:
+        found: list[str] = []
+        seen: set[str] = set()
+        for receipt in tasks.recent_tool_receipts(database, tool_id):
+            for path in resolvable_paths(receipt):
+                if path in seen:
+                    continue
+                seen.add(path)
+                found.append(path)
+                if len(found) >= MAX_OFFERED_TOOL_PATHS:
+                    break
+            if len(found) >= MAX_OFFERED_TOOL_PATHS:
+                break
+        if found:
+            offered[tool_id] = found
+    return offered
 
 
 def evaluate_observational(
