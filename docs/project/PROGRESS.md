@@ -1,5 +1,34 @@
 # Progress
 
+## A step may no longer re-decide one tool without end (2026-08-08)
+
+The fingerprint rule compares arguments and the receipt rule compares results,
+so both are blind to the same intent reworded — which is what actually happens.
+Nine of the ten step-tool pairs with three or more calls varied their
+arguments; the two worst reached nine and eight `web_search` decisions on one
+step, ending in a failed task and a 100-second one.
+
+A step that dispatches one tool past `max_step_tool_dispatches` withdraws that
+tool for the rest of the step. Per tool rather than per step, so a search step
+that has exhausted `web_search` keeps the fetch fallback it should have used;
+only when nothing callable is left is the next decision forced to
+`complete_step` or `revise_plan`. Both refusals name the legal move.
+
+Counted as dispatch decisions, not actions — a `call_tools` batch counts once
+however wide it is. The first draft counted actions, which a parallel batch
+inflates, and recounting also re-read the data: the six-path case is four
+decisions, not excessive, while the two search loops are eight and nine against
+a legitimate maximum of five. Two suite regressions caught a second error, that
+tools the step never held were being intercepted here instead of reaching
+`action_denied` with their strike.
+
+Verified live on the case that could have broken: a two-restaurant menu task
+completed with `exa.search` running two actions from one dispatch decision and
+`get_contents` three actions across two, no misfire. What is not verified is the
+mechanism firing against real traffic — its trigger fired three times in a
+fortnight — nor that six is the right number. It is fitted to ten samples and
+lives in `AgentSettings`.
+
 ## Events no longer evict the receipts they sit beside (2026-08-08)
 
 From decomposing a 100.2s live task: 63% of it was prefill, and two calls in it
