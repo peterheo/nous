@@ -1,5 +1,26 @@
 # Progress
 
+## Acknowledging a snapshot refreshes the registry (2026-08-08)
+
+A defect in the same day's parallel ratification, found while ratifying
+`mcp.exa.search` and `mcp.exa.get_contents` on the live deployment. `_specs`
+computes `parallel_safe` from whether the acknowledged snapshot is the current
+one, and registration happens on connect — so the acknowledgment is the moment
+a ratification becomes true. `PUT /mcp/servers/{name}/policy/{tool}` reconnects;
+`POST /mcp/servers/{name}/ack/{tool}` did not. Setting the policy therefore
+registered the tool while it was still unacknowledged, the acknowledgment
+changed only the database, and both exa tools sat ratified in
+`mcp_tool_policies` and ineligible in the running registry — a permission that
+read as granted in one place and absent in the other.
+
+Repaired rather than worked around: the ack route now refreshes on the same
+terms as the policy write, `server.enabled and hasattr(manager, "reconnect")`,
+with the same 502 on failure. The acknowledgment was harmless to skip before
+today because no `ToolSpec` field depended on it; making it load-bearing
+without making its route refresh was the fault. No test covered the policy
+route's refresh either, which is how the missing half went unnoticed — one now
+covers both, asserting the operator surface never leaves the registry stale.
+
 ## The stdio bridges serve calls concurrently, and exa is ratified (2026-08-08)
 
 The parallel ratification landed earlier today could not have paid: every one

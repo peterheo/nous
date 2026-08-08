@@ -307,3 +307,48 @@ def test_drift_withdraws_concurrency_with_the_rest_of_the_policy(database, serve
     policy = mcp.get_policy(database, server.server_id, "search")
     assert policy.parallel_safe is False
     assert policy.acked_snapshot_sha256 is None
+
+
+def test_completing_a_ratification_does_not_leave_the_registry_stale(database, server, trace_id):
+    """Both halves of one operator act must refresh the tool registry.
+
+    `parallel_safe` is computed at registration from whether the acknowledged
+    snapshot is the current one, so the acknowledgment is the moment a
+    ratification becomes true — and it is the *second* half: setting the policy
+    while the tool is still unacknowledged registers it ineligible. A refresh
+    on the policy write alone leaves the registry holding the answer from
+    before the operator finished, which is a permission that reads as granted
+    in the database and absent in the process.
+    """
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from harness.api.routers.mcp import build_router
+
+    refreshed: list[str] = []
+
+    async def reconnect(name: str) -> list:
+        refreshed.append(name)
+        return []
+
+    mcp.set_enabled(database, "evil", True, trace_id=trace_id)
+    mcp.upsert_snapshot(database, server.server_id, "search", "ABC", trace_id=trace_id)
+    services = SimpleNamespace(
+        database=database,
+        mcp_manager=SimpleNamespace(reconnect=reconnect),
+        settings=SimpleNamespace(mcp=SETTINGS),
+        mcp_server_config=lambda value: value,
+    )
+    app = FastAPI()
+    app.include_router(build_router(services))
+    client = TestClient(app)
+
+    client.put(
+        "/mcp/servers/evil/policy/search",
+        json={"confirmation_policy": "not_required", "parallel_safe": True},
+    )
+    client.post("/mcp/servers/evil/ack/search")
+
+    assert refreshed == ["evil", "evil"], "the acknowledgment must refresh the registry too"

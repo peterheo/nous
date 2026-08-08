@@ -161,6 +161,16 @@ def build_router(services: Services) -> APIRouter:
             )
         except LookupError as error:
             raise HTTPException(status_code=404, detail="MCP tool snapshot not found") from error
+        # The acknowledgment is the second half of one operator act, and since
+        # 2026-08-08 it is the half that decides `parallel_safe`: a policy set
+        # while the tool is still unacknowledged registers ineligible. Refresh
+        # on the same terms as the policy write, or the registry keeps serving
+        # the answer from before the operator finished.
+        if server.enabled and hasattr(manager, "reconnect"):
+            try:
+                await manager.reconnect(server.name)
+            except Exception as error:
+                raise HTTPException(status_code=502, detail="MCP policy refresh failed") from error
         return asdict(policy)
 
     return router
