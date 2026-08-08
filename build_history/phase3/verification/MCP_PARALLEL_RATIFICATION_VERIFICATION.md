@@ -32,9 +32,24 @@ then by the container's startup runner. `mcp.exa.search` and
 | Completing a ratification refreshes the registry | `test_completing_a_ratification_does_not_leave_the_registry_stale` |
 | Live ratification durable | both exa tools `parallel_safe=True` with `acked_snapshot_sha256` equal to the current snapshot |
 
-## What is not yet proven
+## Observed executing (2026-08-08, updated)
 
-**No parallel batch has been observed executing.** Everything above is offline
+`task_9c6e0837` dispatched two real batches: `batch_c3a04a9a`
+(`exa.search` + two `exa.get_contents`, 04:43:50, all three settled 04:43:52)
+and `batch_3b7a5466` (three `exa.get_contents`, 04:47:24, settled 04:47:25).
+Admission, concurrent execution, declared-order completion, and the
+`parallel_actions_dispatched` audit event all behaved. Three calls in one to
+two seconds against roughly nine seconds each sequentially.
+
+The same task surfaced a defect the batches made reachable: `latest` resolved
+to a single receipt in the deterministic validators while
+`evaluate_observational` searched the whole step, so a criterion naming a field
+carried by the batch's *first* member could never pass. Repaired the same day —
+see the PROGRESS entry and `tests/unit/test_validators.py`.
+
+## What is still not proven
+
+**The repaired criterion path has not been observed completing a live task.** Everything above is offline
 plus a clean deploy and correct durable state. Registration is deterministic
 from that state and the container restarted after it was correct, so the
 registry should now carry `parallel_safe=True` for both exa tools — but that is

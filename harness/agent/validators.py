@@ -124,6 +124,44 @@ def _field(value: Any, path: str) -> tuple[bool, Any]:
     return True, current
 
 
+def _latest_dispatch(
+    database: Database,
+    task_id: str,
+    *,
+    step_id: str | None,
+) -> list[dict[str, Any]]:
+    """Every receipt the newest dispatch produced, in declared order.
+
+    A parallel batch is one dispatch, so its members are one observation: the
+    step issued them together and no member is newer than another. Resolving
+    only the last of them is what stalled `task_9c6e0837` (2026-08-08), whose
+    criteria named a field carried by the batch's search member while `latest`
+    saw its third member, a fetch.
+
+    Deliberately narrower than `evaluate_observational`, which searches the
+    whole step lineage: a deterministic gate judges the most recent dispatch,
+    so a retry that failed cannot pass on a receipt an earlier attempt earned.
+    """
+    scope = None if step_id is None else set(tasks.equivalent_step_ids(database, step_id))
+    settled = [
+        action
+        for action in tasks.list_actions(database, task_id)
+        if action.receipt is not None and (scope is None or action.step_id in scope)
+    ]
+    if not settled:
+        return []
+    newest = settled[-1]
+    if newest.batch_id is None:
+        return [newest.receipt]
+    return [
+        action.receipt
+        for action in sorted(
+            (value for value in settled if value.batch_id == newest.batch_id),
+            key=lambda value: value.batch_seq or 0,
+        )
+    ]
+
+
 def _observation(
     database: Database,
     task_id: str,
@@ -132,7 +170,7 @@ def _observation(
     step_id: str | None = None,
 ) -> dict[str, Any] | None:
     if action_id == "latest":
-        receipts = _observations(database, task_id, step_id=step_id)
+        receipts = _latest_dispatch(database, task_id, step_id=step_id)
         return receipts[-1] if receipts else None
     try:
         action = tasks.get_action(database, action_id)
@@ -191,12 +229,27 @@ def evaluate(
             if len(arguments) != expected_count:
                 return ValidationResult(False, "invalid validator arguments")
             target = str(_literal(arguments[0]))
-            receipt = _observation(database, task_id, target, step_id=step_id)
-            if receipt is None:
+            candidates = (
+                _latest_dispatch(database, task_id, step_id=step_id)
+                if target == "latest"
+                else [
+                    receipt
+                    for receipt in [_observation(database, task_id, target, step_id=step_id)]
+                    if receipt is not None
+                ]
+            )
+            if not candidates:
                 return ValidationResult(
                     False, NO_STEP_OBSERVATION if target == "latest" else "observation not found"
                 )
-            found, value = _field(receipt, str(_literal(arguments[1])))
+            path = str(_literal(arguments[1]))
+            # Members of one batch are concurrent, so declared order is the only
+            # order there is; a later member still wins a path two of them carry.
+            found, value = False, None
+            for receipt in reversed(candidates):
+                found, value = _field(receipt, path)
+                if found:
+                    break
             if name == "observation_equals":
                 return ValidationResult(
                     found and value == _literal(arguments[2]), "field comparison"

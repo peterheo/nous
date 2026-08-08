@@ -1,5 +1,36 @@
 # Progress
 
+## A parallel batch is one observation for a criterion (2026-08-08)
+
+The first live parallel batches ran today and `task_9c6e0837` died on
+`max_steps` with nothing completed. The batches themselves were correct —
+three `exa` calls admitted, executed concurrently, and settled in declared
+order in under two seconds. What failed was the gate after them.
+
+`latest` meant two things. `evaluate_observational` resolves it against every
+receipt in the step's lineage, newest first, with a comment saying why: a step
+may mix tools with different envelopes, and a later MCP fetch must not erase an
+earlier search observation. The deterministic validators —
+`observation_field_true` and `observation_equals` — resolved it through
+`_observation`, which returned `receipts[-1]`, the newest receipt alone. A
+parallel batch put three mixed-envelope receipts on one step, `latest` was the
+third, and all three criteria named `output.mcp_result.results`, a field only
+the first member's search receipt carried. Every retry failed identically:
+three refusals, `repeated_completion_refusal`, a revision, the same shape
+again, until the step budget went.
+
+`latest` now resolves across the newest *dispatch* for the deterministic
+validators — every member of a batch, in declared order, since the members are
+concurrent and no one of them is newer. Deliberately narrower than the
+observational search: a deterministic gate judges the most recent dispatch, so
+a retry that failed cannot pass on a receipt an earlier attempt earned. Both
+halves have a test, the second one guarding exactly that.
+
+Not repaired, and not this mechanism's fault: the planner wrote three
+differently-worded criteria that compiled to the same validator expression, so
+the step now completes on the search member alone. And two `finish` decisions
+were truncated at `max_output_tokens_finish = 2048` trying to emit three menus.
+
 ## Acknowledging a snapshot refreshes the registry (2026-08-08)
 
 A defect in the same day's parallel ratification, found while ratifying
