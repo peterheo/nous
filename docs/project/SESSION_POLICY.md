@@ -25,12 +25,18 @@ unless a human is waiting. Haiku 4.5 takes no effort setting.
 | Cross-layer or intermittent debugging: task death, worker crashes, live-verification failures | Opus 5 | `xhigh` |
 | Ordinary fix or refactor plus its scoped tests; focused review of a bounded diff | Opus 5 | `medium` |
 | Records and docs: PROGRESS.md paragraphs, `build_history/` records, RISKS.md rows | Sonnet 5 | `medium` |
-| Read-only orientation: locating code, test inventory, dependency mapping | Sonnet 5 | `low`–`medium` |
+| Read-only *locating*: finding code, test inventory, dependency mapping | Sonnet 5 | `low`–`medium` |
+| Read-only *explaining*: how a mechanism works, tracing either flow across layers, which sites enforce an invariant | Opus 5 | `high` |
 | Mechanical work: `ruff format`, lockfile regeneration, exact renames, log extraction | Haiku 4.5 | n/a |
 
 - Start at `high` when classification is uncertain; escalate to `xhigh` only on
   a matching row or after a focused pass leaves constraints unresolved. `max`
   only by explicit request, for one hard problem after `xhigh` fell short.
+- Locating and explaining get asked in the same read-only register and are not
+  the same job. "Where is X" is cheap; "how does X work", "why did this break",
+  and "does this violate a stop line" are the cross-layer and spec-reconciliation
+  rows wearing a question mark. Classify on what answering costs, not on whether
+  the session will write code.
 - Never let Haiku or a cheap pass own verification for a milestone, a stop-line
   judgment, or a durable-contract change. Whoever owns the change owns its
   verification — a cheaper model is not a saving if its output needs a second

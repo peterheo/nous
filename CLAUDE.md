@@ -52,9 +52,6 @@ harness/
 non-phase work and is **not** normative — no MUST/MUST NOT authority, no
 stop-line amendments.
 
-Module docstrings are load-bearing here and generally accurate — reading the
-first paragraph of a module is usually faster than grepping it.
-
 ## The two flows
 
 **Chat turn** (`api/routers/chat.py`, synchronous):
@@ -73,6 +70,30 @@ through `store/tasks.py:LEGAL_TRANSITIONS`; terminal statuses are
 `completed/failed/cancelled/expired`.
 
 Startup reconciliation for non-terminal tasks lives in `agent/recover.py`.
+
+## Answering questions about this codebase
+
+Analysis carries the same evidence burden as repair. A claim about runtime
+behavior is a diagnosis, and an undefended one is a guess with confidence
+attached.
+
+- **Never assert from the module map alone.** If the deciding code hasn't been
+  read *in this session*, read it before stating what it does — but don't
+  re-read what is already in context to perform diligence.
+- **Read the code that decides, not the code that mentions.** Grep locates
+  candidates; it never establishes behavior. Module docstrings are load-bearing
+  here and generally accurate, so the first paragraph of a module beats grepping
+  it — but that is where a hypothesis starts, not where an answer ends.
+- **Keep read and inferred in different voices.** "I read
+  `tools/gateway.py:_admit`" and "I haven't opened it, inferring from the
+  invariant table" are different claims and must not sound alike. Cite
+  `file.py:line` for anything asserted about behavior.
+- **Two sites before answering, for anything cross-layer.** Any invariant with
+  more than one enforcement site (see *Traps*), either of the two flows, or a
+  stop-line judgment: find the second site first. A single-site answer to a
+  two-site question is wrong even when the first site is read correctly.
+- **When the read budget isn't there, say what would settle it** rather than
+  picking the likely branch. A slow answer is cheaper than a retraction.
 
 ## Invariants and the code that owns them
 
