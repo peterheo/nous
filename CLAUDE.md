@@ -43,7 +43,8 @@ harness/
   initiative/   Phase 11 message classes and composition (dormant)
   ingest/       passive ingestion pipeline + deterministic containment
   schedule/     cron subset parser + firing decision
-  eval/         gate report generators (offline), golden set, latency replay
+  eval/         golden set, latency replay, corpus/review/relevance operator
+                tools; the retired phase-gate generators are in git history
   cli/          one module per operator surface; chat.py is the REPL
 ```
 

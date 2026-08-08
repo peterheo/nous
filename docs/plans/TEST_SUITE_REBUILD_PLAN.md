@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-27
 **Status:** EXECUTED 2026-07-28. Suite green at 430 nodes / 6 live deselected;
-Ruff check and format clean. Records: `TEST_SUITE_MAINTENANCE.md`,
+Ruff check and format clean. Records: `docs/project/TEST_SUITE_MAINTENANCE.md`,
 `docs/project/PROGRESS.md`, `docs/project/DECISIONS.md`.
 
 This is a plan, not a spec. It carries no MUST/MUST NOT authority, amends no
@@ -190,7 +190,7 @@ next begins.
 - **`.claude/skills/run-tests/SKILL.md`** — the "where the coverage lives"
   table maps behavior → `tests/m<n>/`. Rewrite for the new layout, including
   the gate-generator and golden-runner invocations.
-- **`TEST_SUITE_MAINTENANCE.md`** — rewrite for the new structure, retaining
+- **`docs/project/TEST_SUITE_MAINTENANCE.md`** — rewrite for the new structure, retaining
   the measured-runtime findings and the two historical cost fixes
   (`ThreadingHTTPServer` poll interval; the schema template).
 - **Root `CLAUDE.md`** Commands section, and **`README.md`** — update test

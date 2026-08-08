@@ -117,7 +117,6 @@ def drive_every_audited_path(database):
         "action_completed",
         "action_denied",
         "mcp_drift_detected",
-        "checkpoint_written",
     ],
 )
 def test_every_required_event_type_is_produced_by_a_real_path(database, required):

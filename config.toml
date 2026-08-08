@@ -94,7 +94,6 @@ max_output_tokens_decision = 400
 # The finish decision carries the user-facing answer, so it is budgeted like
 # chat rather than like a control object.
 max_output_tokens_finish = 2048
-checkpoint_every_read_steps = 5
 write_file_max_bytes = 262144
 
 [egress]

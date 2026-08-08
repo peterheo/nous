@@ -246,6 +246,96 @@ def test_dispatch_records_the_action_and_points_the_task_at_it(
     assert "action_dispatched" in [event.type for event in events.list_events(database)]
 
 
+@pytest.mark.parametrize("size", [1, 2, 4])
+def test_one_dispatch_contract_covers_a_single_call_and_a_batch(
+    database, running, trace_id, step_id, size
+):
+    """A single action is a batch of one, dispatched by the same contract.
+
+    Two dispatch paths were maintained side by side until 2026-08-07: one for
+    a lone action and one for a two-to-four call read batch, each with its own
+    replay check, spend arithmetic, and event sequence. They are one path now,
+    so the guarantee is stated once over the call count as data.
+    """
+    calls = [
+        {
+            "tool_id": "read_file",
+            "arguments": {"path": f"note_{index}.txt"},
+            "idempotency_key": f"idem_{index}",
+            "external_disclosure": None,
+        }
+        for index in range(size)
+    ]
+
+    actions = tasks.dispatch_action_batch(
+        database, task_id=running.task_id, step_id=step_id, calls=calls, trace_id=trace_id
+    )
+
+    task = tasks.get(database, running.task_id)
+    assert len(actions) == size
+    assert task.status == "waiting_for_tool"
+    assert task.pending_action_id == actions[0].action_id
+    assert task.spent["tool_calls"] == size
+    assert [action.status for action in actions] == ["pending"] * size
+    dispatched = [
+        event for event in events.list_events(database) if event.type == "action_dispatched"
+    ]
+    assert len(dispatched) == size, "every member owes its own dispatch event"
+
+
+def test_a_batch_of_one_keeps_the_confirmation_capability(database, running, trace_id, step_id):
+    """Generalizing must not cost the single path what only it could do.
+
+    The old batch contract refused confirmation outright, so folding the
+    single path into it would have silently dropped operator gating. The
+    restriction belongs to batches of more than one, not to the shape.
+    """
+    actions = tasks.dispatch_action_batch(
+        database,
+        task_id=running.task_id,
+        step_id=step_id,
+        calls=[
+            {
+                "tool_id": "web_fetch",
+                "arguments": {"url": "https://example.test/a"},
+                "idempotency_key": "idem_confirm",
+                "external_disclosure": None,
+                "requires_confirmation": True,
+            }
+        ],
+        trace_id=trace_id,
+    )
+
+    task = tasks.get(database, running.task_id)
+    assert task.status == "waiting_for_user"
+    assert actions[0].requires_confirmation is True
+    assert actions[0].confirmed_at is None
+
+    with pytest.raises(ValueError, match="cannot require confirmation"):
+        tasks.dispatch_action_batch(
+            database,
+            task_id=running.task_id,
+            step_id=step_id,
+            calls=[
+                {
+                    "tool_id": "web_fetch",
+                    "arguments": {"url": "https://example.test/b"},
+                    "idempotency_key": "idem_b",
+                    "external_disclosure": None,
+                    "requires_confirmation": True,
+                },
+                {
+                    "tool_id": "web_fetch",
+                    "arguments": {"url": "https://example.test/c"},
+                    "idempotency_key": "idem_c",
+                    "external_disclosure": None,
+                    "requires_confirmation": True,
+                },
+            ],
+            trace_id=trace_id,
+        )
+
+
 def test_at_most_one_action_is_in_flight_and_none_unless_running(
     database, running, trace_id, step_id
 ):
@@ -395,7 +485,9 @@ def test_confirmation_parks_the_task_then_releases_it_exactly_once(
     parked = tasks.get(database, running.task_id)
     assert parked.status == "waiting_for_user"
     assert parked.pending_action_id == action.action_id
-    assert parked.checkpoint_id is not None
+    assert "confirmation_requested" in {event.type for event in events.list_events(database)}, (
+        "parking must leave the durable record the operator is answering"
+    )
 
     confirmed = tasks.confirm_action(database, running.task_id, action.action_id, trace_id=trace_id)
     assert confirmed.confirmed_at is not None
@@ -696,3 +788,111 @@ def test_planning_feedback_a_revision_resolved_leaves_model_context(
     assert [value["payload"] for value in observed if value["kind"] == "event"] == (
         [payload] if survives else []
     )
+
+
+# --------------------------------------------------------------------------
+# One dispatch contract
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("width", [1, 3])
+def test_a_dispatch_settles_the_same_way_whatever_its_width(
+    database, running, trace_id, step_id, width
+):
+    """One action and a parallel batch are the same contract at two widths.
+
+    They were two implementations until 2026-08-07: `dispatch_action` beside
+    `dispatch_action_batch`, `complete_action` beside `complete_action_batch`,
+    each pair re-deriving the same spent-counter arithmetic, pending-action
+    pointer, and audit events. A second implementation of a §5.1 contract is a
+    second place for it to drift, so this asserts the settled shape at both
+    widths rather than either function's mechanics.
+    """
+    if width == 1:
+        actions = [dispatch(database, running.task_id, trace_id, step_id)]
+    else:
+        actions = tasks.dispatch_action_batch(
+            database,
+            task_id=running.task_id,
+            step_id=step_id,
+            calls=[
+                {
+                    "tool_id": "web_fetch",
+                    "arguments": {"url": f"https://example.test/{index}"},
+                    "idempotency_key": f"idem_{index}",
+                    "external_disclosure": None,
+                }
+                for index in range(width)
+            ],
+            trace_id=trace_id,
+        )
+
+    assert len(actions) == width
+    dispatched = tasks.get(database, running.task_id)
+    assert dispatched.status == "waiting_for_tool"
+    assert dispatched.pending_action_id == actions[0].action_id
+    assert dispatched.spent["tool_calls"] == width, "every call in flight is spent once"
+
+    if width == 1:
+        tasks.complete_action(
+            database,
+            actions[0].action_id,
+            receipt={"ok": True, "seq": 0},
+            ok=True,
+            trace_id=trace_id,
+        )
+    else:
+        tasks.complete_action_batch(
+            database,
+            actions[0].batch_id,
+            results={
+                action.action_id: {"receipt": {"ok": True, "seq": index}, "ok": True}
+                for index, action in enumerate(actions)
+            },
+            trace_id=trace_id,
+        )
+
+    settled = tasks.get(database, running.task_id)
+    assert settled.status == "running"
+    assert settled.pending_action_id is None
+    assert settled.spent["consecutive_failures"] == 0
+    stored = tasks.list_actions(database, running.task_id)
+    assert [value.status for value in stored] == ["completed"] * width
+    assert [value.receipt["seq"] for value in stored] == list(range(width)), "declared order"
+    completed_events = [
+        event.payload["action_id"]
+        for event in events.list_events(database)
+        if event.type == "action_completed"
+    ]
+    assert completed_events == [value.action_id for value in actions]
+
+
+def test_a_batch_wider_than_one_cannot_carry_confirmation_authority(
+    database, running, trace_id, step_id
+):
+    """Confirmation binds one operator answer to one set of arguments. A batch
+    dispatches every member before any executes, so there is no point at which
+    an operator could have answered for a member — the authority narrows to a
+    width-one dispatch rather than being reinterpreted for a group."""
+    with pytest.raises(ValueError, match="confirmation"):
+        tasks.dispatch_action_batch(
+            database,
+            task_id=running.task_id,
+            step_id=step_id,
+            calls=[
+                {
+                    "tool_id": "web_fetch",
+                    "arguments": {"url": "https://example.test/a"},
+                    "idempotency_key": "idem_a",
+                    "external_disclosure": dict(DISCLOSURE, opt_in_source="confirmation"),
+                },
+                {
+                    "tool_id": "web_fetch",
+                    "arguments": {"url": "https://example.test/b"},
+                    "idempotency_key": "idem_b",
+                    "external_disclosure": None,
+                },
+            ],
+            trace_id=trace_id,
+        )
+    assert tasks.list_actions(database, running.task_id) == [], "a refused batch writes no rows"

@@ -1,9 +1,9 @@
 # CLAUDE.md — `tests/unit/`
 
 Deterministic components with no I/O: context assembly, routing rules, tool
-registration policy, the secret detector, the receipt envelope, and the model
-boundary. Fast, numerous, and the place where a guarantee is stated *once* so
-higher layers do not have to restate it.
+registration policy, the secret detector, the observation normalizer, the
+receipt envelope, and the model boundary. Fast, numerous, and the place where a
+guarantee is stated *once* so higher layers do not have to restate it.
 
 ## Invariants
 
@@ -40,6 +40,13 @@ higher layers do not have to restate it.
     verifier ran; because stored receipts keep the shape they were written
     with, one reader must reach the tool payload and the evidence in both
     generations.
+11. **Observations: the cap bounds size without destroying shape.** An
+    over-limit body sheds whole results — survivors unaltered, the loss stated
+    as `items_omitted` — and only falls back to a text preview when no single
+    item fits. Whatever the path, the result is under the limit and marked
+    truncated. Redaction runs first, so the density cutoff counts the hits in
+    results the cap is about to drop and a mostly-secret body still fails
+    closed.
 
 ## What to test
 
@@ -77,7 +84,11 @@ unknown tool, loud exhaustion.
 ## Budget
 
 **~45 test functions.** Roughly: context 13, registry policy 12, secrets 7
-(each parametrized over its corpus), router 6, model boundary 4, receipts 3.
+(each parametrized over its corpus), router 6, model boundary 4, receipts 3,
+observation 3. The observation set was added on 2026-08-07 with invariant 11:
+`cap_output` and `normalize` had no test anywhere, and the cap is one of the
+six paths `tests/CLAUDE.md` holds to near-exhaustive branch coverage by way of
+secret handling.
 
 Fake only the network (a recording `httpx` transport) and the model. The
 context assembler, router, and registry all run for real.

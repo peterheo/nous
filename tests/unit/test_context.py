@@ -322,7 +322,6 @@ def _agent_task():
         session_id="sess_1",
         plan_id="plan_1",
         pending_action_id=None,
-        checkpoint_id=None,
         budgets={"max_steps": 20, "max_tool_calls": 30, "max_plan_revisions": 3},
         spent={"steps": 3, "tool_calls": 2, "revisions": 0},
         result=None,

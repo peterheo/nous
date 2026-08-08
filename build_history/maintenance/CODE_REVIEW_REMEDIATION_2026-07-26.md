@@ -1,7 +1,7 @@
 # Code-review remediation — 2026-07-26
 
 Implemented the concrete correctness, bounded-resource, durability, and
-low-risk duplication fixes recorded in `CODE_REVIEW_2026-07-26.md` and
+low-risk duplication fixes recorded in `docs/project/CODE_REVIEW_2026-07-26.md` and
 `docs/project/CODEBASE_REVIEW_2026-07-26.md`.
 
 The repair covers stale chat concurrency and partition versioning; bounded and

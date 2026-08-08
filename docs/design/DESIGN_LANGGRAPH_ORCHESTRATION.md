@@ -5,7 +5,7 @@
 Ratified as rationale, 2026-07-26 (`DECISIONS.md`). Rationale only — this
 document is never normative. The binding texts are `BUILD_SPEC_PHASE4.md` §9 as
 amended and the `CLAUDE.md` dependency-allowlist hard rule; the buildable form
-is `LANGGRAPH_INTEGRATION_PLAN.md`.
+is `docs/plans/LANGGRAPH_INTEGRATION_PLAN.md`.
 
 Three sections below are ratified with their scope narrowed, and the narrowing
 governs:

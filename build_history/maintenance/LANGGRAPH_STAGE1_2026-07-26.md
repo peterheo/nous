@@ -2,7 +2,7 @@
 
 ## Scope
 
-Implemented only Stage 1 of `LANGGRAPH_INTEGRATION_PLAN.md`: LangGraph now
+Implemented only Stage 1 of `docs/plans/LANGGRAPH_INTEGRATION_PLAN.md`: LangGraph now
 orchestrates one agent iteration while Nous continues to own persistence,
 memory, tools, safety, receipts, provenance, scheduling, and recovery. Stage 2
 checkpoint persistence and confirmation interrupts remain unbuilt.

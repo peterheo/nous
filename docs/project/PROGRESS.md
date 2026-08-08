@@ -1,5 +1,62 @@
 # Progress
 
+## Two duplicated mechanisms retired from the agent store (2026-08-07)
+
+Not a milestone; an overengineering review of the tree, measured against the
+live database rather than the source alone. The `checkpoints` table is gone
+(migration `0019`): it was the pre-LangGraph resumption record, superseded by
+`graph_checkpoints` at migration `0014`, and it had kept being written from
+about a dozen sites inside the §5.1 contracts while nothing read it — 886 rows
+and 886 `checkpoint_written` events on peter-sys, reachable only through a
+`task_detail` key no client consumed. Removed with it: `tasks.checkpoint_id`,
+the `checkpoint_written` event type, the `checkpoint_every_read_steps` budget,
+and the `side_effect` flag that existed only to decide whether to write a
+checkpoint. Historical `checkpoint_written` rows stay in `events`, which is
+append-only. Separately, the 2026-07-27 parallel-read amendment had left two
+implementations of one guarantee — `dispatch_action_batch` beside
+`dispatch_action`, `complete_action_batch` beside `complete_action`, each
+re-deriving the same spend arithmetic, pointer, replay check, and events, for
+a path that ran five times in three weeks. They are now `_dispatch` and
+`_settle_actions` with the public names as width adapters; width governs what
+a dispatch may carry, never how it settles, and a width-one batch keeps the
+confirmation gate the batch contract used to refuse. Both changes amend
+`BUILD_SPEC_PHASE3.md` §5 and §5.1 at MUST level, ratified before any code was
+written. Also retired: seven phase-gate report generators whose reports are
+already archived in `docs/gates/` and which no test imported (~1,200 lines);
+`external_gates` and `initiative_gates` stay because tests import from them.
+Migration `0019` was verified against a copy of the live database — 886
+checkpoint rows and the column dropped, 169 tasks, 365 actions, and 8,890
+events intact, integrity clean, no foreign-key violations. Full suite 615
+passed, ruff check and format clean.
+
+## A large tool result stays citable (2026-08-07)
+
+Not a milestone; the second of two repairs taken from the Prime Agent
+write-up, whose portable claim is that an agent should compute over a large
+result rather than read a prefix of one. Their persistent-kernel version of
+that is unadoptable here — a REPL is a universal tool and would bypass the
+gateway entirely — but the observation cap is the same economics without
+touching the execution boundary. `cap_output` replaced any over-limit output
+with a text preview of its JSON, and because `normalized.output` is the
+receipt's `output`, that was the last gate before a result became both
+model-visible and citable: the body parsed as nothing, the last item was cut
+mid-token, and every `latest.output.<field>` path into it died — the same
+dead-evidence failure the P2 rules exist to answer, reached this time by a
+result that was merely large. The cap now sheds whole results first, leaves
+survivors unaltered, states the loss as `items_omitted`, and keeps the text
+preview only as the fallback for a shape with no item small enough to keep.
+Width is chosen by measuring each candidate, so the output is bounded
+regardless of monotonicity. `drop_redacted_results` and `cap_output` now share
+`_results_container`, since one drops items that hit the detector and the other
+drops items that do not fit, and a shape only one recognized would be scrubbed
+but not projected. Fixing this made the scrub-before-cap order genuinely
+load-bearing: the density cutoff is what fails a mostly-secret body closed, and
+it can only count the tail if it runs first. The module docstring always
+claimed that order and nothing asserted it — `cap_output` and `normalize` had
+no test anywhere — so `tests/unit/test_observation.py` now does, and was
+verified to fail with the two swapped. Nothing was removed. Added `tests/unit/`
+invariant 11. 609 passed, 6 deselected; ruff check and format clean.
+
 ## The revision budget is spent on repairs again (2026-08-07)
 
 Not a milestone; a repair on `flow-repair-2026-07-29`. `max_plan_revisions`
@@ -1107,7 +1164,7 @@ re-raiser; the procedural `_call_tool` body is gone. Runtime dependencies stay
 in configurable invocation data rather than serializable state, task staleness
 is preserved deliberately, `select_step` remains the only step-spend boundary,
 and durable effects remain split into the nodes named by
-`LANGGRAPH_INTEGRATION_PLAN.md`.
+`docs/plans/LANGGRAPH_INTEGRATION_PLAN.md`.
 
 The governance prerequisites landed with the dependency: LangGraph 1.2.9 and
 its transitive set are hash-locked; both LangSmith tracing variables are
@@ -1147,7 +1204,7 @@ explicit `LANGSMITH_TRACING`/`LANGCHAIN_TRACING_V2` disabling, a no-egress test
 covering the `requests` stack that `langsmith` brings and that does not route
 through `harness/tools/egress`, exact lock pins, and the `tests/m18` AST
 import-scan generalized to confine `langgraph`/`langchain_core` to
-`harness/agent/`. Plan: `LANGGRAPH_INTEGRATION_PLAN.md`. No version bump — Stage 1
+`harness/agent/`. Plan: `docs/plans/LANGGRAPH_INTEGRATION_PLAN.md`. No version bump — Stage 1
 is PATCH-level and unbuilt, Stage 2 lands as MINOR.
 
 ## Codebase health and resiliency plan (2026-07-25)

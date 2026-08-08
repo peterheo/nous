@@ -1,5 +1,112 @@
 # Decisions
 
+## Two duplicated mechanisms retired from the agent store (2026-08-07)
+
+An overengineering review of the tree, measured against the live database on
+peter-sys rather than against the source alone. Two findings were mechanisms
+that should not exist, not mechanisms that were wrong; both are removed rather
+than corrected, and both amend `BUILD_SPEC_PHASE3.md` at MUST level, ratified
+by the operator before any code was written.
+
+**The `checkpoints` table is gone (migration `0019`).** It was the
+pre-LangGraph resumption record. Migration `0014` made `graph_checkpoints` the
+durable orchestration snapshot and `agent/recover.py` has reconciled from
+`tasks.pending_action_id` and the action rows ever since — but the old table
+kept being written from about a dozen sites *inside* the §5.1 transaction
+contracts. On peter-sys it had reached 886 rows and 886 `checkpoint_written`
+events, the third-largest event class in the audit log, and nothing had ever
+read one: `get_checkpoint` was reachable only from `task_detail`, whose
+`checkpoint` key no client consumed. `0014`'s own comment had already named it
+"the write-only task audit trail" without drawing the conclusion. Removed with
+it: `tasks.checkpoint_id`, the `checkpoint_written` event type, the
+`checkpoint_every_read_steps` budget, and the `side_effect` flag threaded
+through `complete_action`/`complete_action_batch`, which existed only to
+decide whether to write a checkpoint. Historical `checkpoint_written` rows stay
+in `events`: it is an append-only audit record, and rewriting history to match
+a schema change would be the larger fault.
+
+**One dispatch contract and one completion contract, over width.** The
+2026-07-27 parallel-read amendment added `dispatch_action_batch` and
+`complete_action_batch` beside `dispatch_action` and `complete_action` — two
+implementations of one guarantee, each re-deriving the same spend arithmetic,
+pending-action pointer, replay check, and audit events. In three weeks of live
+use the batch path ran five times, ten member actions, none in the last week,
+against roughly 800 lines carrying its own migration and recovery branch. They
+are now `_dispatch` and `_settle_actions`, with the public names as width
+adapters. Width governs what a dispatch may *carry* — confirmation authority,
+a write's prior-state capture, the standing-grant path — never how it settles,
+and a width-one batch keeps the confirmation gate the old batch contract
+refused outright. Two behaviors were unified rather than preserved: the
+tool-call budget check now applies at every width (a no-op at width one, where
+`budget_failure` already prevents the overrun it guards), and the
+`action_completed` payload carries batch identity whenever the row has one.
+
+**What this does not change.** The three Phase 1–2 transaction contracts, the
+crash-at-every-boundary requirement, and "resumption produces no duplicate
+actions" — still proven by the idempotency-key audit, which never depended on
+a checkpoint row. `graph_checkpoints` is untouched and remains the resumption
+mechanism; its zero row count on peter-sys is correct, since threads are
+deleted at completion.
+
+**Also retired: seven phase-gate report generators** (`agent_gates`, `gates`,
+`ingest_gates`, `lifecycle_gates`, `mcp_gates`, `schedule_gates`,
+`grant_gates`, ~1,200 lines). Each produced its gate's report once; those
+reports are the archived posture records in `docs/gates/`, and no test
+imported any of the modules. `external_gates` and `initiative_gates` stay
+because `tests/observability/` and `tests/store/` import functions from them.
+The cost is accepted deliberately: an archived gate report can no longer be
+regenerated in place. That is the right trade for a gate that has already been
+decided, and a future phase gate writes its generator against its own
+criteria. Their scenario fixtures under `tests/fixtures/` are left in place —
+`build_history` records cite them as the inputs that were measured.
+
+## The observation cap sheds whole results before it cuts text (2026-08-07)
+
+Prompted by Prime Intellect's Prime Agent write-up, whose one portable claim
+for us is that an agent should compute over a large result rather than read a
+prefix of it. Their mechanism — a persistent IPython kernel as the only tool —
+is not adoptable here at any size: a REPL is a universal tool, and the moment
+one exists `tools/gateway.py`'s `_admit`, confirmation, idempotency, receipts,
+and deny-by-default egress all have a bypass. The observation cap is where the
+same economics apply without touching the execution boundary.
+
+`cap_output` replaced any over-limit output with `{"preview": "<the first N
+characters of the JSON text>"}`. Since `normalized.output` *is* the receipt's
+`output`, that is the last gate before a tool result becomes both
+model-visible and citable, and the preview destroyed the shape both need: the
+body parses as nothing, the final item is severed mid-token, and every
+`latest.output.<field>` path into it goes dead — the dead-evidence failure
+`P2_EVIDENCE_PATH` and `_unresolved_evidence_detail` exist to answer, arriving
+by way of a result that was merely large.
+
+**The cap now drops whole results first.** Survivors are unaltered, the loss is
+stated as `items_omitted` rather than left for `truncated` to imply, and the
+text preview remains the fallback for a shape with no item small enough to
+keep. The width is chosen by measuring each candidate, so the output is bounded
+whether or not size rises monotonically with the item count; zero items fitting
+falls through to the preview. This is deterministic and closed — it only ever
+drops whole items and adds a count, never reshapes, summarizes, or consults a
+model — so it is not the LLM-backed projector the artifact-memory rule reserves
+for a decision of its own.
+
+Both readers of a results list now share `_results_container`. `cap_output`
+drops the items that do not fit and `drop_redacted_results` drops the items
+that hit the detector; a shape only one of them recognized would be scrubbed
+but not projected, or the reverse, which is the two-allowlist drift the repo
+already warns about one file over.
+
+**The scrub-before-cap order is now load-bearing, and asserted.** The cap used
+to cut its input to a text prefix, so content past the cutoff fell away
+whatever it was — incidentally, never by design. Keeping whole items means the
+density cutoff is the only thing that still sees the tail, and it is what fails
+a mostly-secret body closed. Scrub second and the hits living past the cutoff
+go uncounted, so such a body arrives mostly-scrubbed and looks clean. The
+module docstring has always claimed this ordering; nothing asserted it, because
+`cap_output` and `normalize` had no test anywhere. The new test fails when the
+two are swapped, which was verified by swapping them.
+
+Nothing was removed. Tests: `tests/unit/` invariant 11, added with this change.
+
 ## A revision that changes nothing is refused, not charged (2026-08-07)
 
 `commit_plan(revision=True)` incremented `spent["revisions"]` for whatever it
@@ -1179,7 +1286,7 @@ Budgets count test *functions* (parametrized cases are data) and are ceilings
 with a reason attached: exceeding one requires a sentence in the module
 docstring naming the invariant that needed it. The envelope totals ~266
 functions; the built suite is 257 functions / 430 nodes, against the previous
-suite's 835 nodes, at comparable wall time. `TEST_SUITE_MAINTENANCE.md` holds
+suite's 835 nodes, at comparable wall time. `docs/project/TEST_SUITE_MAINTENANCE.md` holds
 the per-directory table.
 
 The layout is the guideline's §30 set plus three directories it has no home
@@ -1585,7 +1692,7 @@ authority decision by the spec's author, taken after the recommendation against
 it was stated twice and after the contrary evidence below was on the table. It is
 the M17 pattern: `BUILD_SPEC_PHASE4.md` §9 and the `CLAUDE.md` dependency-allowlist
 hard rule now carry the amended text; the design doc remains rationale. The
-buildable form is `LANGGRAPH_INTEGRATION_PLAN.md`, which is a plan and therefore
+buildable form is `docs/plans/LANGGRAPH_INTEGRATION_PLAN.md`, which is a plan and therefore
 carries no MUST/MUST NOT authority of its own.
 
 **Scope is control flow, and only inside one function.** The graph replaces the
@@ -1884,7 +1991,7 @@ updates. This is a run-frequency change only: it does not redefine what `pytest 
 collects (still the full offline suite), does not weaken the rule that a milestone
 is "done" only when its full acceptance suite passes, and does not move any
 acceptance scenario out of the full suite. `CLAUDE.md` (Workflow, Commands),
-`README.md`, and `TEST_SUITE_MAINTENANCE.md` were updated in the same change.
+`README.md`, and `docs/project/TEST_SUITE_MAINTENANCE.md` were updated in the same change.
 
 A **version update** is defined for the first time here: a bump to `version` in
 `pyproject.toml`, committed and tagged `vX.Y.Z`, marking a release boundary. It is

@@ -2,7 +2,7 @@
 
 Driven by scripted fake-model decisions against a real store, real registry,
 and real gateway. What is asserted is the machine's shape — the task's
-terminal state, the actions and observations recorded, the checkpoints
+terminal state, the actions and observations recorded, the events
 persisted — not the model's wording.
 
 Every budget must terminate the task in a legal state with a recorded
@@ -102,7 +102,7 @@ def scripted(plan=None, decisions=(), repeat=None):
 # --------------------------------------------------------------------------
 
 
-async def test_a_read_only_sequence_completes_with_its_actions_and_checkpoints(runtime):
+async def test_a_read_only_sequence_completes_with_its_actions_recorded(runtime):
     database, _, _ = runtime
     fake = scripted(
         decisions=[
@@ -120,7 +120,7 @@ async def test_a_read_only_sequence_completes_with_its_actions_and_checkpoints(r
     actions = tasks.list_actions(database, task.task_id)
     assert [action.status for action in actions] == ["completed"]
     assert actions[0].receipt["ok"] is True
-    assert {"plan_committed", "action_dispatched", "action_completed", "checkpoint_written"} <= {
+    assert {"plan_committed", "action_dispatched", "action_completed"} <= {
         event.type for event in events.list_events(database)
     }
 
@@ -520,7 +520,7 @@ async def test_a_cancelled_task_stops_at_its_next_boundary(runtime):
 # --------------------------------------------------------------------------
 
 
-async def test_an_interrupted_iteration_resumes_from_its_checkpoint(runtime):
+async def test_an_interrupted_iteration_resumes_without_repeating_work(runtime):
     """Re-entering the loop after the process stopped must continue the same
     task rather than restarting it or duplicating its work."""
     database, _, _ = runtime
@@ -545,7 +545,7 @@ async def test_an_interrupted_iteration_resumes_from_its_checkpoint(runtime):
     )
     mid = tasks.get(database, task.task_id)
     assert mid.status not in tasks.TERMINAL_STATUSES
-    assert mid.checkpoint_id is not None
+    assert mid.pending_action_id is None, "resumption must not inherit a stale in-flight action"
 
     final = await drive(runtime, fake, task.task_id)
 

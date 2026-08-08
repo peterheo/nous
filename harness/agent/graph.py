@@ -233,7 +233,6 @@ async def record_external_verdict(state: IterationState, deps: IterationDeps) ->
         ),
         ok=ok,
         trace_id=state["trace_id"],
-        side_effect=ok,
         distill_action=(spec.memory_distillation is not None),
     )
     return {"route": "ok"}
@@ -990,19 +989,6 @@ async def execute_dispatched_action(state: IterationState, deps: IterationDeps) 
         llm=deps.llm,
         ingest_settings=deps.ingest_settings,
     )
-    current = tasks.get(deps.database, state["task_id"])
-    if (
-        spec.side_effect_level == "none"
-        and int(current.spent.get("steps", 0)) % int(current.budgets["checkpoint_every_read_steps"])
-        == 0
-    ):
-        tasks.write_checkpoint(
-            deps.database,
-            state["task_id"],
-            reason="read_interval",
-            trace_id=state["trace_id"],
-            step_id=step.step_id,
-        )
     return {"route": "ok"}
 
 
@@ -1101,11 +1087,6 @@ async def finalize_parallel_actions(state: IterationState, deps: IterationDeps) 
         batch_id,
         results=results,
         trace_id=state["trace_id"],
-        side_effect=any(
-            deps.registry.get(action.tool_id) is not None
-            and deps.registry.get(action.tool_id).side_effect_level != "none"  # type: ignore[union-attr]
-            for action in actions
-        ),
     )
     # Source ingestion may call the resident model. Run it only after every
     # receipt is durable and in declared order, never inside fan-out branches.
@@ -1116,25 +1097,6 @@ async def finalize_parallel_actions(state: IterationState, deps: IterationDeps) 
             action,
             settings=deps.ingest_settings,
             trace_id=state["trace_id"],
-        )
-    current = tasks.get(deps.database, state["task_id"])
-    step = state["active_step"]
-    assert step is not None
-    if (
-        all(
-            deps.registry.get(action.tool_id) is not None
-            and deps.registry.get(action.tool_id).side_effect_level == "none"  # type: ignore[union-attr]
-            for action in actions
-        )
-        and int(current.spent.get("steps", 0)) % int(current.budgets["checkpoint_every_read_steps"])
-        == 0
-    ):
-        tasks.write_checkpoint(
-            deps.database,
-            state["task_id"],
-            reason="read_interval",
-            trace_id=state["trace_id"],
-            step_id=step.step_id,
         )
     observed = [
         value for value in tasks.list_actions(deps.database, state["task_id"]) if value.receipt
@@ -1281,9 +1243,6 @@ async def revise_plan_gate(state: IterationState, deps: IterationDeps) -> dict[s
     current = tasks.get(deps.database, state["task_id"])
     if int(current.spent.get("revisions", 0)) < int(current.budgets["max_plan_revisions"]):
         return {"route": "ok"}
-    tasks.write_checkpoint(
-        deps.database, state["task_id"], reason="read_interval", trace_id=state["trace_id"]
-    )
     tasks.record_event(
         deps.database,
         state["task_id"],
@@ -1303,7 +1262,6 @@ async def ask_user(state: IterationState, deps: IterationDeps) -> dict[str, Any]
         "waiting_for_user",
         trace_id=state["trace_id"],
         result=state["decision"]["message"],
-        checkpoint_reason="waiting_for_user",
     )
     return {"route": "ok"}
 

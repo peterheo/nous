@@ -105,7 +105,6 @@ class AgentSettings(_Config):
     # the decision cap it truncated real answers mid-string: a 37-event weekly
     # summary needed 856 completion tokens against 400 (live, 2026-07-25).
     max_output_tokens_finish: int = Field(default=2048, gt=0)
-    checkpoint_every_read_steps: int = Field(default=5, gt=0)
     write_file_max_bytes: int = Field(default=262144, gt=0)
 
     def budget_snapshot(self) -> dict[str, int]:
@@ -119,7 +118,6 @@ class AgentSettings(_Config):
             "max_output_tokens_plan": self.max_output_tokens_plan,
             "max_output_tokens_decision": self.max_output_tokens_decision,
             "max_output_tokens_finish": self.max_output_tokens_finish,
-            "checkpoint_every_read_steps": self.checkpoint_every_read_steps,
             "write_file_max_bytes": self.write_file_max_bytes,
         }
 

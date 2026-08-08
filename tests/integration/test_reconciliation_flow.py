@@ -319,9 +319,7 @@ def _completed_calendar_action(database, receipt):
         idempotency_key=f"idem_{receipt['ok']}_{len(str(receipt))}",
         trace_id=TRACE,
     )
-    tasks.complete_action(
-        database, action.action_id, receipt=receipt, ok=True, trace_id=TRACE, side_effect=True
-    )
+    tasks.complete_action(database, action.action_id, receipt=receipt, ok=True, trace_id=TRACE)
     completion = [
         event
         for event in events.list_events(database)

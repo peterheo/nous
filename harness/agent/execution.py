@@ -108,17 +108,16 @@ def active_step_hint(step: tasks.PlanStep | None) -> dict[str, Any]:
 def expire_with_partial_result(
     database: Database, task: tasks.Task, *, trace_id: str, summary: str
 ) -> None:
-    """Check-point what the task has, then expire it with a partial result.
+    """Expire a task with a partial result assembled from its durable rows.
 
-    Every caller must write the checkpoint before expiring, so the partial
-    result is assembled from durable state rather than from whatever the caller
-    happens to hold. Only the summary differs between them: the iteration's
+    `partial_result` reads the plan, its steps, and the confirmed-and-completed
+    actions directly, so the account is never assembled from whatever the caller
+    happens to hold. Only the summary differs between callers: the iteration's
     budget check, startup reconciliation, and a worker whose `agent_step` job
     has died. `force_expire` is the instrument because it is the one transition
     §6.1 allows from any non-terminal state, and a task can be orphaned from
     several.
     """
-    tasks.write_checkpoint(database, task.task_id, reason="read_interval", trace_id=trace_id)
     tasks.force_expire(
         database,
         task.task_id,
@@ -147,7 +146,6 @@ def budget_failure(database: Database, task: tasks.Task, *, trace_id: str) -> bo
             break
     if reason is None:
         return False
-    tasks.write_checkpoint(database, task.task_id, reason="read_interval", trace_id=trace_id)
     tasks.record_event(
         database,
         task.task_id,
@@ -432,7 +430,6 @@ async def execute_action(
         receipt=result.receipt(reconciliation=evidence),
         ok=result.ok,
         trace_id=trace_id,
-        side_effect=(spec is not None and spec.side_effect_level != "none"),
         distill_action=(spec is not None and spec.memory_distillation is not None),
     )
     await ingest_completed_action(

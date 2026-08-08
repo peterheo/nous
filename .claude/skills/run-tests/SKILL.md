@@ -124,13 +124,17 @@ and receipt reconciliation:
 Not part of `pytest`; run them at phase gates. Reports land in `docs/gates/`.
 
 ```sh
-.venv/bin/python -m harness.eval.agent_gates measurements.jsonl --output data/phase3_agent_report.json
 .venv/bin/python -m harness.eval.external_gates tests/fixtures/phase4_scenarios.jsonl --database harness.db --output PHASE4_GATES.md --json-report data/phase4_external_report.json
-.venv/bin/python -m harness.eval.mcp_gates      tests/fixtures/phase5_scenarios.jsonl --database harness.db --output PHASE5_GATES.md --json-report data/phase5_mcp_report.json
-.venv/bin/python -m harness.eval.schedule_gates tests/fixtures/phase6_scenarios.jsonl --output PHASE6_GATES.md --json-report data/phase6_schedule_report.json
-.venv/bin/python -m harness.eval.ingest_gates   tests/fixtures/phase7_scenarios.jsonl --database harness.db --output PHASE7_GATES.md --json-report data/phase7_ingest_report.json
-.venv/bin/python -m harness.eval.lifecycle_gates tests/fixtures/phase8_scenarios.jsonl --database harness.db
 ```
+
+The Phase 2, 3, 5, 6, 7, 8, and 9 generators were retired on 2026-08-07
+(DECISIONS.md): each had produced its gate's report once, those reports are the
+archived posture records in `docs/gates/`, and no test imported the modules.
+`external_gates` stays because `tests/observability/` imports its
+`credential_leak_scan`, and `initiative_gates` because `tests/store/` imports
+its `build_report`; neither is invoked as a gate generator any more. A future
+phase gate writes its own generator against that phase's scenarios — the
+retired ones measured criteria that no longer describe anything being decided.
 
 Golden retrieval evaluation (50 facts; the generated DB and report are local
 artifacts, do not commit them):

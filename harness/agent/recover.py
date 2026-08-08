@@ -91,7 +91,6 @@ def reconcile(
                         ),
                         ok=True,
                         trace_id=trace_id,
-                        side_effect=True,
                     )
                     decision = "write_completed_from_intent_hash"
                 else:

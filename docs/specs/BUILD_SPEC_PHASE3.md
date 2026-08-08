@@ -202,11 +202,33 @@ action has both NULL. A parallel batch has two to four members sharing one
 `tasks.pending_action_id` remains the compatibility pointer to member zero;
 the batch columns identify the full in-flight group.
 
+Amendment ratified 2026-08-07 (DECISIONS.md), migration `0019`: the
+`checkpoints` table, the `tasks.checkpoint_id` pointer, the
+`checkpoint_written` event type, and the `checkpoint_every_read_steps` budget
+are **removed**. Migration `0014` made `graph_checkpoints` the durable
+resumption record, and `agent/recover.py` reconciles from
+`tasks.pending_action_id` and the action rows; no code read a `checkpoints`
+row after that, while every §5.1 contract kept writing one. A dispatch is
+still resumable — the durable in-flight facts are the action row and the
+pointer, which the dispatch transaction already commits before any handler
+runs.
+
+This amendment is exhaustive by rule rather than by line: **every** reference
+in this spec to a checkpoint row, to `tasks.checkpoint_id`, to a
+`checkpoint_written` event, or to `checkpoint_every_read_steps` is inoperative
+— in §4 (config), §5 (schema), §6.1 (decision effects), §7 (the task detail
+response), §8 (recovery), §10 (milestones), and §11 (acceptance). Wherever
+that text says a checkpoint carries the resumption state, the durable facts
+are now the action row, `tasks.pending_action_id`, and `graph_checkpoints`.
+Nothing else in those sections changes: the crash-at-every-boundary
+requirement stands, and "resumes with no duplicate actions" is still proven by
+the idempotency-key audit.
+
 New event types: `task_created`, `task_transition`, `plan_committed`,
 `plan_rejected`, `plan_revised`, `action_dispatched`, `action_completed`,
 `action_denied`, `confirmation_requested`, `confirmation_granted`,
-`checkpoint_written`, `loop_detected`, `budget_exhausted`,
-`invalid_decision_output`, `task_reconciled`.
+`loop_detected`, `budget_exhausted`, `invalid_decision_output`,
+`task_reconciled`.
 
 ## 5.1 Transaction Contracts (MUST)
 
@@ -215,25 +237,32 @@ New event types: `task_created`, `task_transition`, `plan_committed`,
   changed (same discipline as the session update). Illegal transitions
   (Section 6.1) MUST be rejected before the write.
 - **Plan commit:** verifiability validation (6.3) → insert plan + all steps
-  + set `tasks.plan_id` + checkpoint (`plan_committed`) + event — ONE
-  transaction. A rejected plan writes NO plan rows, only `plan_rejected`.
-- **Action dispatch:** insert `actions` row (`pending`, idempotency key,
-  arguments hash, intent hash and prior-state capture for writes) + set
-  `tasks.pending_action_id` + `action_dispatched` event — ONE transaction,
-  committed BEFORE the tool executes.
-- **Action completion:** update action status/receipt + clear
-  `pending_action_id` + event (+ checkpoint when the action had a side
-  effect) — ONE transaction.
-- **Parallel read dispatch (2026-07-27 amendment):** insert every member of
-  one two-to-four-call batch, all external-disclosure rows, set
-  `pending_action_id` to member zero, increment `tool_calls` by the member
-  count, and append dispatch/transition events — ONE transaction committed
-  before any member executes. Partial replay is an error.
-- **Parallel read completion (2026-07-27 amendment):** after every LangGraph
-  branch settles, update every member status/receipt in declared `batch_seq`
-  order, clear `pending_action_id`, and append completion/transition events —
-  ONE transaction. A crash before this boundary leaves all members pending;
-  recovery fails the full read batch atomically so a later attempt may retry.
+  + set `tasks.plan_id` + event — ONE transaction. A rejected plan writes NO
+  plan rows, only `plan_rejected`.
+- **Action dispatch (width one to four):** insert every action row
+  (`pending`, idempotency key, arguments hash, and — at width one — intent
+  hash, prior-state capture, and confirmation posture), insert every
+  external-disclosure row, increment `tool_calls` by the call count, set
+  `tasks.pending_action_id` to member zero, and append one
+  `action_dispatched` event per member plus the transition event — ONE
+  transaction, committed BEFORE any handler executes. Partial replay is an
+  error. Width above one is a parallel read batch of at most four members
+  sharing a `batch_id` with contiguous `batch_seq` from zero; those members
+  carry no confirmation, no intent hash, and no prior state, because a batch
+  commits every member before any executes and so reaches no point at which
+  an operator could have answered for one.
+- **Action completion (width one to four):** update every member's
+  status/receipt in declared `batch_seq` order, adjust the spend counters,
+  clear `pending_action_id`, and append one completion event per member plus
+  the transition event — ONE transaction. A crash before this boundary leaves
+  all members pending; recovery fails a read batch atomically so a later
+  attempt may retry.
+
+Amendment ratified 2026-08-07 (DECISIONS.md): the four contracts above were
+two pairs — one for a lone action and one for the 2026-07-27 read batch —
+maintained as two implementations of the same guarantee. They are stated and
+implemented once, over width. Width governs what a dispatch may *carry*, never
+how it settles.
 
 Never split these. The three Phase 1–2 contracts remain inviolable.
 

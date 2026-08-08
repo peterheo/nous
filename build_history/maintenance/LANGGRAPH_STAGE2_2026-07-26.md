@@ -4,7 +4,7 @@ Date: 2026-07-26
 
 ## Outcome
 
-Stage 2 of `LANGGRAPH_INTEGRATION_PLAN.md` is implemented. The existing agent
+Stage 2 of `docs/plans/LANGGRAPH_INTEGRATION_PLAN.md` is implemented. The existing agent
 graph now persists its snapshots in Nous' SQLite database and confirmation-gated
 actions pause with LangGraph `interrupt()` and resume with `Command(resume=...)`.
 

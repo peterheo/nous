@@ -9,6 +9,11 @@ Order is the contract. Secrets are removed before the output is capped, so a
 cap can never be what hides a detector hit, and the density cutoff is applied
 to the post-redaction count so a body that needed many redactions fails closed
 rather than arriving mostly-scrubbed.
+
+The cap shrinks by dropping whole results before it falls back to cutting
+text. `normalized.output` becomes the receipt's `output`, so this is the last
+gate before a tool result is both read by the model and cited by a completion
+criterion, and a body cut mid-token serves neither.
 """
 
 from __future__ import annotations
@@ -43,10 +48,74 @@ class Normalized:
         return self.failure_reason is None
 
 
+def _encoded_size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _results_container(output: Any) -> tuple[str, dict[str, Any] | None, list[Any]] | None:
+    """The list-shaped results body, in the one vocabulary both readers use.
+
+    ``drop_redacted_results`` drops the items that hit the detector and
+    ``cap_output`` drops the items that do not fit; a shape only one of them
+    recognized would be scrubbed but not projected, or the reverse. Returns
+    ``(container, body, results)`` with ``body`` ``None`` when the container is
+    itself the list.
+    """
+    if not isinstance(output, dict):
+        return None
+    for container in ("body", "mcp_result"):
+        body = output.get(container)
+        if isinstance(body, list):
+            return container, None, body
+        if isinstance(body, dict) and isinstance(body.get("results"), list):
+            return container, body, body["results"]
+    return None
+
+
+def _project(
+    output: dict[str, Any],
+    container: str,
+    body: dict[str, Any] | None,
+    results: list[Any],
+    keep: int,
+) -> dict[str, Any]:
+    """``output`` with only its first ``keep`` results, and the arithmetic."""
+    omitted = len(results) - keep
+    if body is None:
+        return {**output, container: results[:keep], "items_omitted": omitted}
+    return {**output, container: {**body, "results": results[:keep], "items_omitted": omitted}}
+
+
 def cap_output(output: Any, limit: int) -> tuple[Any, bool]:
     encoded = json.dumps(output, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) <= limit:
         return output, False
+    # Shrink by dropping whole results before falling back to cutting text.
+    # `normalized.output` is the receipt's `output`, so this is the last gate
+    # before a tool result becomes both model-visible and citable, and the
+    # preview envelope below destroys the shape both of those need: a body cut
+    # mid-token parses as nothing and every `latest.output.<field>` path into
+    # it goes dead — the dead-evidence failure `P2_EVIDENCE_PATH` and
+    # `_unresolved_evidence_detail` exist to answer, arriving here instead by
+    # way of a result that was merely large. Survivors stay whole and
+    # unaltered, so what the model reads is a smaller true answer rather than
+    # a prefix of a bigger one, and `items_omitted` states the loss as a number
+    # instead of leaving `truncated` to be interpreted.
+    projected = _results_container(output)
+    if projected is not None:
+        container, body, results = projected
+        low, high = 0, len(results)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if _encoded_size(_project(output, container, body, results, middle)) <= limit:
+                low = middle
+            else:
+                high = middle - 1
+        # `low` is only ever assigned a width that measured within the limit,
+        # so the projection is bounded whether or not size rises monotonically
+        # with the item count. Zero means no single item fits: fall through.
+        if low > 0:
+            return _project(output, container, body, results, low), True
     # A normalized string envelope keeps arbitrary result shapes bounded and
     # leaves ample room for JSON escaping and gateway metadata.
     source = encoded.decode("utf-8", errors="ignore")
@@ -55,8 +124,7 @@ def cap_output(output: Any, limit: int) -> tuple[Any, bool]:
     while low < high:
         middle = (low + high + 1) // 2
         candidate = {"preview": source[:middle]}
-        size = len(json.dumps(candidate, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        if size <= target:
+        if _encoded_size(candidate) <= target:
             low = middle
         else:
             high = middle - 1
@@ -65,21 +133,11 @@ def cap_output(output: Any, limit: int) -> tuple[Any, bool]:
 
 def drop_redacted_results(output: Any) -> tuple[Any, int, list[str]]:
     """Split detector hits out of a results[] body: (filtered output, dropped, patterns)."""
-    if not isinstance(output, dict):
+    found = _results_container(output)
+    if found is None:
         return output, 0, []
-    body = output.get("body")
-    container = "body"
-    if not isinstance(body, dict) or not isinstance(body.get("results"), list):
-        body = output.get("mcp_result")
-        container = "mcp_result"
-    if isinstance(body, list):
-        results = body
-        direct_list = True
-    elif isinstance(body, dict) and isinstance(body.get("results"), list):
-        results = body["results"]
-        direct_list = False
-    else:
-        return output, 0, []
+    container, body, results = found
+    direct_list = body is None
     kept: list[Any] = []
     patterns: list[str] = []
     for item in results:

@@ -77,8 +77,8 @@ than only the status code.
 
 **Agent flow** — the loop as a state machine, driven by scripted fake-model
 decisions. The happy path (`CALL_TOOL → success → CALL_TOOL → success →
-FINISH` gives a completed task, two actions, two observations, checkpoints
-persisted), then the ways it must stop: repeated identical action, max steps,
+FINISH` gives a completed task, two actions, two observations, and the
+dispatch and completion events persisted), then the ways it must stop: repeated identical action, max steps,
 tool budget, wall-clock deadline, consecutive failures, malformed decision,
 unknown tool, cancellation mid-wait.
 
