@@ -1,5 +1,31 @@
 # Progress
 
+## The latency repairs, verified on the running deployment (2026-08-08)
+
+Deployed `668e08a` and measured it live. Median KV-cache reuse across eleven
+agent-sized calls is **78.2% against a 30.2% baseline**, and **one call of
+eleven was fully cold against 46 of 108** before — the one being the first call
+after the restart, when the cache is empty by construction. The clearest single
+number: an 11,550-token prompt re-prefilling 305 tokens in 0.79s, where before
+a prompt that size re-prefilled in full at every step transition.
+
+Two live tasks, both completed with zero revisions, zero failures and no dead
+path. The search step wrote `latest.output.body.results` — the exact HTTP
+envelope path historically got wrong as `latest.output.results` — which is the
+defect the observed-path offer exists to prevent.
+
+Migration `0021` adds `idx_actions_tool`. The new per-tool receipt lookup fell
+through to a full scan of `actions`, which only grows; it was found by checking
+the query plan before deploying, not after. Run against a copy of the live
+database first: version 20 → 21, integrity ok, 385 actions and 336 memories
+intact, idempotent on a second run.
+
+Two rows still sit near 33% reuse, and they are the planning calls: the
+1504-token instruction behind the volatile boundary is a known, deliberately
+unrepaired cost. What is not yet verified is the thing that actually matters —
+the effect on the 29% failure rate and the slow tail. That needs another
+fortnight of real use, and the verification record says how to re-measure it.
+
 ## The plan grammar refuses a criterion commit would reject (2026-08-08)
 
 From measuring planner latency rather than from a failed task. Across 98 tasks
