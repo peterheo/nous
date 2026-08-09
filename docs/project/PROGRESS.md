@@ -1,5 +1,45 @@
 # Progress
 
+## MB7: task origination from the device (2026-08-09)
+
+The phone can now ask Nous to work on something. `createTask` in
+`src/api/client.ts` posts a goal to `POST /task` — already companion-classed,
+so the harness gained no code, no route, and no dependency — and
+`app/new-task.tsx` composes it behind a `+` on the Tasks tab. The screen sends
+a goal string and nothing else: budgets, deadline, planning, and every
+confirmation gate stay server-side, and no partition is ever sent.
+
+This came out of a real dead end. Asked about the weather from the phone, Nous
+said it could not search, which was true and correctly reported: chat turns are
+offered tools only when the message names a file or path (`BUILD_SPEC.md:338`,
+`router/rules.py:92-104`), so with no candidates `chat.py:250` injects
+`NO_TOOLS_CLAUSE` and the model says plainly that it cannot act. `web_search`
+was never broken — 71 completions, last `2026-08-08T16:38` — but it lives in
+the agent loop, so only a task reaches it, and the app had no way to make one.
+The gap was not the tool, the router, or the model; it was that the one path to
+a tool was unreachable from the device.
+
+Nothing is queued and nothing is retried: a creation that never landed leaves
+the goal in the box with the reason shown (§6.6). No idempotency key was added,
+deliberately — it would be the first half of the retry machinery §9 forbids, so
+a response lost after commit leaves a task the list reconciles and the human
+cancels. Declined for now: offering `web_search` on chat turns, which
+contradicts `BUILD_SPEC.md:338` and needs the M17 pattern rather than a
+convenience edit. One deviation recorded — §1's app enumeration says "task
+list/detail/cancel" while §5.1's normative table and §0's ground rules both
+have the app creating tasks; the table governs and §0.2 is untouched.
+
+Tests were written first and observed failing: five client tests (goal-only
+body, optional session link, no partition, a 403 carrying its reason, no retry)
+and four screen tests (creates and navigates, refuses an empty goal, shows the
+failure without queuing or navigating, surfaces the refusal text). App suite
+103/103, typecheck, lint, and format clean. Live over the phone's own path, a
+companion `POST /task` with an empty goal returns 422 from
+`store/tasks.py:274` — reach and validation proven while creating nothing —
+and `GET /memory` still 404s on the same token. No device build has run the
+screen yet; the open MB5/MB6 ceremonies gain one item, creating a task from the
+phone and watching it reach `web_search`.
+
 ## MB6: pairing removed, conversation sessions, interface rebuilt (2026-08-09)
 
 Three operator-directed changes to the mobile interface, two of which crossed

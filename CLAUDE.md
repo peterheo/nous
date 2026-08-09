@@ -158,6 +158,7 @@ attached.
 | 12 | unbuilt — amendments inoperative | do not build |
 | Mobile MB1–MB4 | built 2026-08-08; MB5 voice + hardening implemented, physical ceremonies pending | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 | Mobile MB6 | built 2026-08-09 — no pairing (build-time credential), conversation sessions, interface rebuild; ceremonies pending | `BUILD_SPEC_MOBILE.md` §0.2, §6.5a, §9 |
+| Mobile MB7 | built 2026-08-09 — app creates tasks (`POST /task`, already companion-classed); no harness change, §0.2 untouched | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 | Voice I/O | harness + mobile implementation in working trees; app offline green, harness contract/live gates pending | `BUILD_SPEC_MOBILE.md` §5.4, §9 |
 
 Before writing or enabling anything in a phase's scope, load the
@@ -213,6 +214,10 @@ skill has each registration point and what it rejects.
   calendar writes.
 - Session continuity is opt-in. A shell that mints a new session per launch
   starves `[PRIOR TASK CONTEXT]` and looks exactly like a loop defect.
+- A chat turn reaches a tool only when the message names a file or path
+  (`router/rules.py`, `BUILD_SPEC.md:338`); otherwise `NO_TOOLS_CLAUSE` lands
+  and the model correctly says it cannot act. "Nous can't search" is nearly
+  always this, not a broken `web_search` — tools live in the task loop.
 - Before agreeing an external provider is at fault, measure our own layer — the
   secret detector once scored ordinary markdown links as credentials.
 

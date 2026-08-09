@@ -1,5 +1,44 @@
 # Decisions
 
+## MB7: the app may originate tasks (2026-08-09)
+
+Peter asked Nous about the weather from the phone and was told it could not
+search. The answer was correct: chat turns are offered tools only when the
+message references a file or path (`BUILD_SPEC.md:338`,
+`harness/router/rules.py:92-104`), so `web_search` — registered, healthy, 71
+completions — is reachable only from the agent loop, and therefore only from a
+durable task. The phone could list, open, confirm, and cancel tasks but not
+create one, so the only path to any tool was unreachable from the device.
+
+**This is not a stop-line amendment and §0.2 is untouched.** `POST /task` is
+already companion-yes in §5.1's normative table and already in
+`COMPANION_ROUTES`; the harness gains no code, no route, and no config change.
+Design-doc v6 §3's threefold origination rule is unchanged — this is the
+existing operator/API path reached from a different client, which is what §0's
+ground rules already say ("app task creation is the existing operator/API
+path").
+
+**One deviation, from §1 rather than from §5.1.** §1's enumeration of the app
+reads "task list/detail/cancel" and omits creation, while §5.1 classes the
+route companion-yes and §0 presupposes the app creates tasks. Read together,
+§1's list is the incomplete text and the normative table governs. Recorded
+here rather than amended into the spec: the enumeration is descriptive, and no
+MUST changes either way.
+
+**What was declined.** Offering `web_search` on chat turns — it contradicts
+`BUILD_SPEC.md:338` and would put a `side_effect_level: "external"`,
+`credential_required` tool on a path that today offers read-only tools only.
+That needs the M17 pattern and evidence, not a convenience edit. Also declined:
+a client-generated idempotency key on creation, which would be the first half
+of the retry machinery §9 forbids. A creation whose response is lost leaves a
+task the phone did not see; the list reconciles it and the duplicate is
+cancellable.
+
+Still open, and separate: the refusal itself does not name the legal
+alternative — `NO_TOOLS_CLAUSE` tells the model to say plainly that it cannot
+act, but not that a task can. That is a change to spec-verbatim prompt text
+(`BUILD_SPEC` §6.2) and is not taken here.
+
 ## MB6: pairing removed, conversation sessions permitted, interface rebuilt (2026-08-09)
 
 Peter directed three changes to the mobile interface: remove the pairing
