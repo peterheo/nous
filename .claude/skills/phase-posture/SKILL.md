@@ -17,7 +17,7 @@ unamended.
 | 10 | unbuilt — do not build | `BUILD_SPEC_PHASE10.md` §9 |
 | 11 initiative | live 2026-08-07, one class ratified; gate waived 2026-08-06 | `BUILD_SPEC_PHASE11.md` §9 |
 | 12 | unbuilt — do not build | `BUILD_SPEC_PHASE12.md` §9 |
-| Mobile MB1–MB3 | built 2026-08-07; MB4–MB5 not started | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
+| Mobile MB1–MB4 | built; MB5 voice + hardening implemented, physical ceremonies pending | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 
 Phases 7, 8, and 12 amend zero stop lines.
 
@@ -97,8 +97,12 @@ schedule, within budgets. Everything outside a live grant's exact match keeps
 
 ## Mobile
 
-Ratified 2026-08-07; MB1–MB3 built, MB4–MB5 not started. The app lives in the
-separate `nous-mobile` repository and no device build has been verified.
+Ratified 2026-08-07; MB1–MB4 are built. MB5's voice UI, app-switcher privacy
+cover, and release-console hardening are implemented, but the mobile and voice
+physical-phone ceremonies have not run, so neither MB5 nor mobile v1 is green.
+The app lives in the separate `nous-mobile` repository and no device build has
+been verified. The harness and mobile voice implementations are present in the
+working trees; harness contract tests and both live gates remain open.
 
 Two token classes only. The operator token reaches everything; the companion
 token reaches exactly the routes in `BUILD_SPEC_MOBILE.md` §5.1, and every route

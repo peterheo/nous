@@ -1,0 +1,13 @@
+[Unit]
+Description=Nous local Piper text-to-speech bridge
+After=network.target
+
+[Service]
+Type=simple
+Environment=PIPER_VOICE_MODEL=/opt/nous-voice/voices/en_US-lessac-medium.onnx
+ExecStart=/opt/nous-voice/venv/bin/python /root/nous/deploy/voice/piper_bridge.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

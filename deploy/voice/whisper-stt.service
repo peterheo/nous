@@ -1,0 +1,12 @@
+[Unit]
+Description=Nous local Whisper speech-to-text server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/root/.voicemode/services/whisper/build-cpu/bin/whisper-server --host 127.0.0.1 --port 8892 --model /root/.voicemode/services/whisper/models/ggml-small.bin --no-gpu
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

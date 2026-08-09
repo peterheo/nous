@@ -33,6 +33,17 @@ timeout_s = 30
 query_prefix = "Instruct: Given a question about the user, retrieve the stored personal fact that answers it\nQuery: "
 document_prefix = ""
 
+[voice]
+# Enabled for the operator-directed mobile integration. Setting this false
+# makes both routes return 409 and keeps every mobile voice control hidden.
+enabled = true
+stt_base_url = "http://127.0.0.1:8892"
+tts_base_url = "http://127.0.0.1:8893"
+max_audio_seconds = 120
+max_audio_bytes = 8000000
+max_tts_chars = 4000
+timeout_s = 60
+
 [context]
 # Must stay inside the generation server's window, which is what actually
 # rejects an oversized prompt: the completion shares that window, so the

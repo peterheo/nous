@@ -31,6 +31,10 @@ class ChatResponse(BaseModel):
     trace_id: str
 
 
+class VoiceSpeakRequest(BaseModel):
+    text: str = Field(min_length=1)
+
+
 class MemoryCreate(BaseModel):
     subject_key: str
     value: str

@@ -47,6 +47,18 @@ class EmbeddingSettings(_Config):
     document_prefix: str = ""
 
 
+class VoiceSettings(_Config):
+    """Local speech-engine boundary; disabled deployments need no engines."""
+
+    enabled: bool = False
+    stt_base_url: str = "http://peter-sys:8892"
+    tts_base_url: str = "http://peter-sys:8893"
+    max_audio_seconds: int = Field(default=120, gt=0)
+    max_audio_bytes: int = Field(default=8_000_000, gt=0)
+    max_tts_chars: int = Field(default=4_000, gt=0)
+    timeout_s: float = Field(default=60, gt=0)
+
+
 class ContextSettings(_Config):
     total_budget: int = Field(default=24000, gt=0)
     core_memory: int = Field(default=1500, ge=0)
@@ -264,6 +276,7 @@ class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
     embeddings: EmbeddingSettings = EmbeddingSettings()
+    voice: VoiceSettings = VoiceSettings()
     context: ContextSettings = ContextSettings()
     memory: MemorySettings = MemorySettings()
     jobs: JobSettings = JobSettings()

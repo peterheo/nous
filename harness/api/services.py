@@ -21,6 +21,7 @@ from harness.tools.builtin import build_registry
 from harness.tools.external import register_external_tools
 from harness.tools.gateway import ToolGateway
 from harness.tools.registry import ToolRegistry
+from harness.voice import VoiceClient
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Services:
     mcp_manager: MCPManager
     worker: Worker
     activity: ActivityTracker
+    voice: VoiceClient
 
     def mcp_server_config(self, server: mcp_store.MCPServer) -> ServerConfig:
         """Describe a stored MCP server to the manager using live settings."""
@@ -62,6 +64,7 @@ def build_services(
     database: Database,
     llm: LLMProvider,
     mcp_manager: MCPManager | None = None,
+    voice_transport=None,
 ) -> Services:
     """Construct the runtime graph: registry, gateway, MCP manager, worker.
 
@@ -160,4 +163,5 @@ def build_services(
         mcp_manager=mcp_manager,
         worker=worker,
         activity=activity,
+        voice=VoiceClient(settings.voice, transport=voice_transport),
     )

@@ -24,6 +24,7 @@ from harness.api.routers import operator as operator_router
 from harness.api.routers import schedules as schedules_router
 from harness.api.routers import sessions as sessions_router
 from harness.api.routers import tasks as tasks_router
+from harness.api.routers import voice as voice_router
 
 # Re-exported: these are the chat and health contracts callers already import
 # from this module, and the split must not move them out from under anyone.
@@ -74,6 +75,7 @@ _ROUTER_MODULES = (
     operator_router,
     chat_router,
     sessions_router,
+    voice_router,
 )
 
 
@@ -129,7 +131,7 @@ def _build_lifespan(services: Services):
             await services.mcp_manager.shutdown()
             # The long-lived HTTP clients outlive individual requests, so the
             # lifespan is what closes their pools.
-            for closable in (services.llm, services.gateway.egress):
+            for closable in (services.llm, services.gateway.egress, services.voice):
                 aclose = getattr(closable, "aclose", None)
                 if aclose is not None:
                     await aclose()
@@ -143,9 +145,14 @@ def create_app(
     database: Database,
     llm: LLMProvider,
     mcp_manager: MCPManager | None = None,
+    voice_transport=None,
 ) -> FastAPI:
     services = build_services(
-        settings=settings, database=database, llm=llm, mcp_manager=mcp_manager
+        settings=settings,
+        database=database,
+        llm=llm,
+        mcp_manager=mcp_manager,
+        voice_transport=voice_transport,
     )
 
     app = FastAPI(

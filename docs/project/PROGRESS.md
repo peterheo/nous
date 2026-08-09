@@ -1,5 +1,57 @@
 # Progress
 
+## Mobile voice UI is implemented; physical voice and MB5 gates remain open (2026-08-08)
+
+The activated MB5 voice UI is built in `nous-mobile`. A launch validation probe
+hides all audio controls on 404/409 and exposes them only against the enabled
+voice contract. Press-in starts one 16 kHz mono PCM utterance; release, the
+120-second client bound, app inactivity, or unmount stops it. STT returns only
+to the editable composer and cannot call `/chat`; the existing Send tap remains
+the sole commit. TTS is an explicit `Listen` action on assistant turns only,
+never autoplay, and voice is absent from every task/confirmation screen.
+
+Expo AV's native API necessarily uses operation-scoped cache files rather than
+in-memory recording/playback. The app decision log records the narrow direct
+`expo-file-system` addition and the retention interpretation: every capture and
+synthesized WAV is deleted on success, error, cancellation, replacement,
+backgrounding, and disposal. No audio enters React state, preferences,
+SecureStore, logs, events, or another network path.
+
+Tests were red first. The complete app gate now passes 77 tests / 13 suites,
+strict TypeScript, ESLint, and Prettier; a telemetry-disabled iOS export bundles
+1,161 modules into 2.5 MB Hermes. This closes the app implementation only.
+Real microphone permission, PCM compatibility, cache inspection, tailnet
+STT/review/chat/TTS, latency, and the wider MB5 physical-phone ceremony remain
+pending in `LIVE_VOICE_IO.md` and `LIVE_MOBILE_V1.md`.
+
+## MB5 hardening is implemented; its physical-phone gate remains open (2026-08-08)
+
+The active MB5 app scope is built in `nous-mobile`: an opaque top-level cover
+now replaces every inactive/background app-switcher snapshot without
+unmounting the route underneath, and release builds discard all five console
+levels so request bodies, response bodies, origins, and credentials cannot
+reach an app console. Four tests were red first and now cover the state
+transitions, mounted-content guarantee, release suppression, and unchanged
+development console; focused TypeScript and lint checks are clean.
+
+The full offline gates are green: app 57 tests / 9 suites, strict TypeScript,
+ESLint, and Prettier; a telemetry-disabled local iOS export bundled 1,126
+modules into a 2.4 MB Hermes artifact; harness 646 tests with 6 live tests
+deselected, Ruff check, and Ruff format. The export is not an Xcode-signed
+device build and is recorded as such.
+
+One pre-existing scaffold dependency keeps the exact-list check open:
+`expo-status-bar` is unused and neither named in §2 nor covered by the router
+peer decision. Removal is the proposed disposition and awaits the required
+operator approval; no MB5 dependency was added.
+
+The voice disposition in this earlier same-day entry was superseded when the
+harness endpoints and mobile UI were implemented; see the entry above. The
+physical ceremony remains truthfully pending: no physical iPhone, Mac/Xcode
+signing environment, Face ID prompt, switcher snapshot, microphone path, or
+phone-side tailnet/revocation drill exists in this Linux workspace. MB5 and
+mobile v1 are therefore not yet green.
+
 ## Parked actions can be confirmed from the phone (2026-08-08)
 
 MB4 in `nous-mobile`, and zero harness changes — every route it uses was

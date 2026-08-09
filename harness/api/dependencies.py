@@ -36,6 +36,8 @@ COMPANION_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/task/{task_id}/confirm"),
         ("POST", "/task/{task_id}/reply"),
         ("POST", "/task/{task_id}/cancel"),
+        ("POST", "/voice/transcribe"),
+        ("POST", "/voice/speak"),
     }
 )
 
