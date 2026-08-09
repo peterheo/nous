@@ -93,6 +93,24 @@ ratified message classes shipped.
   subject to that class's budget, quiet hours, and the §6.3
   composition rules. Notices outside a ratified class keep the
   name-and-status-only rule verbatim.
+- This spec's own §9 ("any outbound third-party channel" and "New
+  egress hosts or providers for delivery") — AMENDED at operator
+  direction 2026-08-09 (`DECISIONS.md`): a delivered message of a
+  ratified class MAY be pushed over the **existing reminder relay**
+  (the `nous-reminders` adapter and its configured ntfy server),
+  carrying composed content. This adds no new provider — the relay and
+  its host already carry reminder pushes — and no new recipient: the
+  topic is the operator's. Everything else on both lines holds. No
+  second transport, no APNs/FCM SDK, no additional host, no recipient
+  but the operator, and delivery still originates only from a
+  dispatched task action of a ratified class.
+
+  The disclosure this carries, stated plainly rather than buried: with
+  `NTFY_PRIVATE_MODE=false` the message body leaves the machine in
+  plaintext to a third-party server. That is a deliberate operator
+  election, not a property of the design — setting it true reverts
+  delivery to a content-free nudge with the content readable only from
+  the inbox, and nothing else changes.
 
 Every other stop line in every prior spec remains in force.
 
@@ -282,6 +300,10 @@ to `source_refs`, secrets posture clean.
 
 - Any recipient other than the operator; any outbound third-party
   channel; any interaction with `send_email`-class capability.
+  (Amended 2026-08-09, §0.2: the existing reminder relay may deliver a
+  ratified class's message to the operator's own ntfy topic. It is not
+  a new channel — it already carries reminder pushes — and the
+  recipient is unchanged. Every other outbound channel stays barred.)
 - Message origination outside a dispatched task action of a ratified
   class; model- or content-selected classes, priorities, or timing.
 - An emergency/override class or any quiet-hours exception.
@@ -290,6 +312,9 @@ to `source_refs`, secrets posture clean.
   entry.
 - Unratified classes shipping enabled; class-set growth without
   per-class ratification acts.
-- New egress hosts or providers for delivery.
+- New egress hosts or providers for delivery. (Amended 2026-08-09,
+  §0.2: the reminder relay's already-configured ntfy host may carry
+  delivery. "New" is the operative word and is unchanged — adding a
+  host or provider still requires its own amendment.)
 
 If any of these seems necessary to pass a test, re-read the milestone.

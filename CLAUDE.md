@@ -14,7 +14,7 @@ History, dates, and rationale live in `docs/project/DECISIONS.md`,
    stop-line amendments its §0.2 names exhaustively — every bullet not named
    there remains in force. `BUILD_SPEC_MOBILE.md` sits at this level too but is
    not a phase: it is normative for mobile-interface scope only and governs two
-   codebases — MB1–MB2 here, MB3–MB6 in `nous-mobile`. Its §0.2 amends three
+   codebases — MB1–MB2 here, MB3–MB7 in `nous-mobile`. Its §0.2 amends four
    of its *own* §9 lines (2026-08-09) and no other spec's, ever.
 2. `docs/design/cognitive_agent_harness_design_v7.md` — rationale only.
 3. This file and the skills beside it — working conventions.
@@ -154,7 +154,7 @@ attached.
 | 8 lifecycle | built, `[lifecycle].enabled = false` | spec §9 |
 | 9 grants | live; gate waived 2026-08-05 | spec §9 |
 | 10 | unbuilt — amendments inoperative | do not build |
-| 11 initiative | live 2026-08-07, one class ratified | spec §9 |
+| 11 initiative | live 2026-08-07, one class ratified; relay delivery with content ratified 2026-08-09 (§0.2), adapter rebuild pending | spec §9 |
 | 12 | unbuilt — amendments inoperative | do not build |
 | Mobile MB1–MB4 | built 2026-08-08; MB5 voice + hardening implemented, physical ceremonies pending | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 | Mobile MB6 | built 2026-08-09 — no pairing (build-time credential), conversation sessions, interface rebuild; ceremonies pending | `BUILD_SPEC_MOBILE.md` §0.2, §6.5a, §9 |

@@ -1,5 +1,36 @@
 # Progress
 
+## Originated messages deliver over the reminder relay (2026-08-09)
+
+The `nous-reminders` adapter now turns Phase 11 `message_delivered` events
+into pushes: `HarnessNoticeSource` selects them alongside
+`scheduled_task_notice`, joins `originated_messages` for the body, and
+enqueues under `nous.originated_message`. The work was already in the
+submodule's working tree at the start of this session; it was reviewed,
+tested (51/51), and committed rather than written here.
+
+Two stop lines moved, each in its own spec's §0.2 and each narrowly. Phase 11
+§9's "any outbound third-party channel" and "New egress hosts or providers
+for delivery" now admit the *existing* relay — same host, same provider, same
+recipient, origination unchanged. Mobile §9's "content-free nudges ride the
+existing reminder relay only" is narrowed to the transport rather than the
+payload, leaving the push-SDK prohibition and the single-transport rule
+intact.
+
+The part worth being blunt about: the live adapter runs against ntfy.sh with
+`NTFY_PRIVATE_MODE=false`, so this sends the message body — up to 16 KiB —
+in plaintext to a third-party server. Reminder titles already went that way;
+the payload class is what changed, from short user-authored titles to
+composed narrative about tasks and mail. The alternative was offered
+(`NTFY_PRIVATE_MODE=true` reverts every push to "You have a reminder due
+now." with content readable only from the inbox) and the content-carrying
+option was chosen deliberately. That switch stays the entire control — no code
+change reverses it.
+
+Nothing is deployed: the adapter container needs a rebuild first, and
+`parked_action_reminder` is still the only ratified class, so it is the only
+thing that can reach this path.
+
 ## The no-tools refusal names the task route (2026-08-09)
 
 `BUILD_SPEC.md` §6.2's no-tools clause gains one sentence: when a durable task

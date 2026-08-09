@@ -1,5 +1,46 @@
 # Decisions
 
+## Originated messages deliver over the reminder relay, with content (2026-08-09)
+
+Operator direction, executed as the M17 pattern: the normative text is
+`BUILD_SPEC_PHASE11.md` §0.2 and §9 and `BUILD_SPEC_MOBILE.md` §0.2 item 4
+and §9, and this entry is the ratification. The implementation is in the
+`nous-reminders` submodule: `HarnessNoticeSource` now selects
+`message_delivered` events alongside `scheduled_task_notice`, joins
+`originated_messages` for the body, and enqueues it under a new
+`nous.originated_message` event name.
+
+**Two stop lines move, both narrowly, and each in its own spec's §0.2.**
+Phase 11 §9's "any outbound third-party channel" and "New egress hosts or
+providers for delivery" are amended to permit the *existing* reminder relay —
+no new host, no new provider, no new recipient, and origination still only
+from a dispatched action of a ratified class. Mobile §9's "content-free
+nudges ride the existing reminder relay only" is narrowed to the transport
+rather than the payload; the push-notification-SDK prohibition and the
+single-transport rule are untouched. Phase 11 was already amending a prior
+spec's stop line in its §0.2, so the shape is precedented.
+
+**The disclosure, stated rather than buried.** The live adapter runs
+`NTFY_SERVER=https://ntfy.sh` with `NTFY_PRIVATE_MODE=false`, so
+`PushWorker._message` sends `entry.title` — for this path, the message body,
+up to 16 KiB — in plaintext to a third-party server. Reminder titles already
+travel that way; what changes is the payload class, from short user-authored
+titles to composed narrative about the operator's tasks and mail. This was
+put to the operator with the alternative (`NTFY_PRIVATE_MODE=true`, which
+makes every push "You have a reminder due now." and leaves content readable
+only from the inbox) and the content-carrying option was chosen deliberately.
+The switch remains the whole control: flipping it reverts delivery to a
+content-free nudge with no code change.
+
+**What was not ratified.** No second transport, no APNs/FCM SDK, no
+additional egress host, no recipient but the operator, no unratified class
+gaining a delivery path, and no change to quiet hours or budgets.
+`parked_action_reminder` remains the only ratified class, so it is the only
+thing that can reach this path today.
+
+Not deployed by this entry: the adapter container needs a rebuild before any
+of it runs. Adapter suite 51/51 green at the committed revision.
+
 ## The no-tools refusal names the task route (2026-08-09)
 
 `BUILD_SPEC.md` §6.2's no-tools clause is amended a second time. The

@@ -57,7 +57,7 @@ completes without them and the voice UI remains feature-flagged off.
 
 ### 0.2 Stop-line amendments (exhaustive)
 
-No stop line of any *other* spec is amended. Three of this spec's own
+No stop line of any *other* spec is amended. Four of this spec's own
 §9 lines are, at operator direction 2026-08-09 (`DECISIONS.md`), and
 nothing outside this list moves:
 
@@ -73,6 +73,16 @@ nothing outside this list moves:
    which is what the original line was protecting: capture still
    begins with a human act, and the act is now per-session rather
    than per-utterance.
+4. **"Content-free nudges ride the existing reminder relay only"** —
+   narrowed to the transport, not the payload. The relay MAY carry the
+   composed content of a Phase 11 ratified-class message
+   (`BUILD_SPEC_PHASE11.md` §0.2, same date). What the line was
+   protecting is unchanged and restated: **no push-notification SDK**,
+   no APNs or FCM integration, no second transport, and no delivery
+   path that is not the one relay. Content on the relay is governed by
+   `NTFY_PRIVATE_MODE`; with it false the body reaches a third-party
+   server in plaintext, which is an operator election recorded in
+   `DECISIONS.md` and reversible by the switch alone.
 
 The **provisioning ceremony** of §6.3 is replaced by build-time
 credential injection (§4, §6.3). This amends no stop line: the
@@ -577,7 +587,10 @@ file recorded.
 - Public exposure of any kind: no Tailscale funnel, no port
   forwarding, no cloud relay, no push-notification SDK (APNs/FCM
   content push remains declined; content-free nudges ride the
-  existing reminder relay only).
+  existing reminder relay only). (Amended 2026-08-09, §0.2 item 4:
+  the relay may carry a Phase 11 ratified-class message's composed
+  content. The SDK prohibition, the single-transport rule, and every
+  other clause here are untouched.)
 - Client-side queuing or replay of confirmations — unamended, and it
   covers the conversation loop like every other path.
 - Auto-send of voice transcripts, or TTS autoplay, **anywhere except
