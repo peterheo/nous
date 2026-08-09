@@ -1,5 +1,40 @@
 # Decisions
 
+## The no-tools refusal names the task route (2026-08-09)
+
+`BUILD_SPEC.md` §6.2's no-tools clause is amended a second time. The
+2026-07-13 amendment stopped the model from simulating actions it could not
+take; what it left behind was a refusal that named no legal alternative, and
+that closed the loop the wrong way. Asked about the weather from the phone,
+Nous said it could not search the internet. Correct — §6.1 step 2 offers tools
+only when the message references a file or path — and useless, because a
+durable task reaches `web_search` and nothing in the refusal said so.
+
+The 2026-07-13 entry ends "external search with Phase 4; until then the honest
+answer is a refusal, not theater." Phase 4 shipped external search. The clause
+was never revisited, so a refusal written for a system with no search survived
+into a system that has one and uses it 71 times.
+
+**What the clause now does.** It still demands a plain refusal and still
+forbids describing or simulating an action — that half is unchanged and is now
+pinned by test rather than by the spec alone. Added: when a durable task could
+do the thing, say so and say the user can ask for it to be run as one.
+
+**What it MUST NOT do, and why the wording is careful.** It must not offer to
+start the task. Origination stays the human's under design-doc v6 §3's closed
+threefold rule, and the chat path has no route to `POST /task` — a model that
+says "I'll make that a task" has promised something the runtime cannot
+deliver, which is the same class of defect as the simulated `Action:` blocks
+the first amendment removed. The clause says "you cannot start a task
+yourself" for that reason.
+
+`tests/unit/test_context.py` now asserts all three properties (plain refusal
+preserved, alternative named, no offer to take it) rather than the prose,
+which stays the spec's to own. Not taken: widening `router/rules.py` to offer
+`web_search` on chat turns — that contradicts §6.1 step 2 and puts an
+`external`, credential-required tool on a read-only path; it needs the M17
+pattern and evidence, not a convenience edit.
+
 ## MB7: the app may originate tasks (2026-08-09)
 
 Peter asked Nous about the weather from the phone and was told it could not

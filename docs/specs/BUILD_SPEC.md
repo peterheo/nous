@@ -416,7 +416,9 @@ No tools offered:
 ```text
 No tools are available this turn. If the request requires an action you
 cannot perform, say that plainly; never describe or simulate performing an
-action.
+action. When a durable task could do it — anything needing a search, a
+fetch, or an external write — say so and that the user can ask for it to be
+run as one; you cannot start a task yourself.
 ```
 
 (Amendment 2026-07-13: the original prompt carried the "request it as a
@@ -425,6 +427,16 @@ tools the model simulated action requests in free text — fake
 `Action: create_calendar_event` blocks for capabilities that do not
 exist — instead of admitting the limitation. The clause is now
 conditional and the no-tools variant demands a plain refusal.)
+
+(Amendment 2026-08-09: the plain refusal named no legal alternative, so
+"I can't search the internet" was the whole answer — correct per §6.1
+step 2, since tools are offered only on a file/path mention, and useless,
+since a durable task reaches `web_search` and the user had no way to learn
+that. The clause now names the task route. It MUST NOT offer to take it:
+origination stays the human's under design-doc v6 §3 and a chat turn has no
+path to `POST /task`, so a model that says "I'll make that a task" has made
+a promise the runtime cannot keep. The 2026-07-13 property is unchanged —
+the refusal is still plain and simulation still forbidden.)
 
 ### 6.3 Retrieval
 

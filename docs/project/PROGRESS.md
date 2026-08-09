@@ -1,5 +1,31 @@
 # Progress
 
+## The no-tools refusal names the task route (2026-08-09)
+
+`BUILD_SPEC.md` §6.2's no-tools clause gains one sentence: when a durable task
+could do the thing, say so and say the user can ask for it to be run as one.
+The refusal is still plain and simulating an action is still forbidden — the
+2026-07-13 half is untouched, and is now held by a test instead of by the spec
+alone.
+
+This is the other half of MB7. Building task creation into the app gave the
+answer a place to go; without this, the phone still dead-ended on "I can't
+search the internet", which was true and unhelpful. The 2026-07-13 entry that
+introduced the clause ends "external search with Phase 4; until then the honest
+answer is a refusal, not theater" — Phase 4 shipped, `web_search` has 71
+completions, and nobody went back to the refusal. A denial written for a system
+with no search outlived the system it described.
+
+The wording stops short deliberately: the model may name the task route but not
+offer to take it. Origination is the human's under v6 §3 and the chat path
+cannot reach `POST /task`, so "I'll make that a task" would be a promise the
+runtime cannot keep — the same defect class as the simulated `Action:` blocks
+the first amendment removed. `tests/unit/test_context.py` pins all three
+properties and was written failing first; it caught nothing new, which is the
+point of adding it now rather than after the next edit. Suite 647 passed, ruff
+and format clean. Declined again, and recorded: offering `web_search` on chat
+turns.
+
 ## MB7: task origination from the device (2026-08-09)
 
 The phone can now ask Nous to work on something. `createTask` in

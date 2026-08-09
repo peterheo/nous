@@ -289,6 +289,36 @@ def test_a_turn_without_tools_never_implies_tools_exist():
     assert "web_search" in build(tool_schemas=TOOL_SCHEMAS)[0]["content"]
 
 
+def test_the_no_tools_clause_refuses_plainly_and_names_the_one_path_that_can_act():
+    """§6.2's no-tools clause, both amendments at once.
+
+    Wording is not pinned here (that is the spec's job); the two properties
+    the clause exists for are.
+    """
+    from harness.api.routers.chat import NO_TOOLS_CLAUSE, TOOLS_OFFERED_CLAUSE
+
+    clause = NO_TOOLS_CLAUSE.lower()
+
+    # 2026-07-13: the clause exists so the model admits the limit instead of
+    # inventing `Action:` blocks for capabilities that do not exist. Every
+    # later edit has to leave that half standing.
+    assert "simulate" in clause
+
+    # 2026-08-09: a denial naming no legal alternative dead-ends. Chat reaches
+    # a tool only when the message names a file or path, so a durable task is
+    # the only route from a chat turn to `web_search` — and the user could not
+    # learn that from the refusal.
+    assert "task" in clause
+
+    # But the model must not offer to start one. Origination stays the human's
+    # (design v6 §3), and a chat turn has no path to `POST /task`; a promise it
+    # cannot keep is the failure this assertion exists to prevent.
+    assert "cannot start" in clause
+
+    # Nothing to route around when a tool is actually on offer.
+    assert "task" not in TOOLS_OFFERED_CLAUSE.lower()
+
+
 def test_an_appended_observation_is_fenced_as_untrusted_before_the_request():
     messages = build()
 
