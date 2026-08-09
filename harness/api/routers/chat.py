@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from harness.api.dependencies import require_operator_context
-from harness.api.models import ChatRequest, ChatResponse
+from harness.api.models import ChatRequest, ChatResponse, TaskRef
 from harness.api.services import Services
 from harness.config import Settings
 from harness.context.assemble import ContextItem, append_tool_observation, assemble
@@ -18,8 +19,8 @@ from harness.ids import new_id
 from harness.llm.client import LLMProvider, Message, StructuredOutputError
 from harness.memory import retrieval
 from harness.memory.sensitivity import contains_sensitive_topic
-from harness.router.rules import RouteDecision, decide
-from harness.store import core, events, sessions, summaries
+from harness.router.rules import RouteDecision, decide, is_transient_smalltalk
+from harness.store import core, events, sessions, summaries, tasks
 from harness.store.db import Database, transaction
 from harness.temporal import current_instant_block, grounding_block
 from harness.tools.gateway import ToolGateway
@@ -55,6 +56,16 @@ memory is absent, say so rather than guess."""
 TOOLS_OFFERED_CLAUSE = """If you need one of the offered tools, request it as a structured action;
 you do not execute tools or access credentials."""
 
+AUTO_TASK_CLAUSE = """You cannot search, fetch, or act on the outside world inside this turn, but you
+can start a durable task that will. If answering needs anything live, external,
+or real-time — weather, news, prices, the state of a web page, a calendar or
+mailbox, a file you have not been given — reply with the structured action
+`start_task` and nothing else. Do not write the task's goal: the user's own
+message becomes the goal, so a goal you compose would be discarded. Do not
+answer from memory or guess when the answer must be current, and never tell the
+user to check a website, app, or service themselves. Anything you can answer
+from this conversation and the memory provided, answer directly."""
+
 NO_TOOLS_CLAUSE = """No tools are available this turn, but anything needing a search, a fetch, or
 an external write can be run as a durable task — including anything live or
 real-time, such as weather, news, prices, or the current state of a web page.
@@ -76,7 +87,11 @@ CONTROL_SCHEMA_NAME = "control"
 CONTROL_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "action": {"type": "string", "enum": ["respond", "call_tool"]},
+        # `start_task` deliberately carries no goal field. The model signals
+        # that this turn needs durable work; the harness supplies the words,
+        # which are the user's own (DECISIONS.md 2026-08-09). A goal field
+        # here would be a path from injected context to a budgeted task.
+        "action": {"type": "string", "enum": ["respond", "call_tool", "start_task"]},
         "tool_id": {"type": "string"},
         "arguments": {"type": "object"},
         "response": {"type": "string"},
@@ -97,6 +112,8 @@ async def generate_response(
     request_control: bool = False,
     candidate_tools: list[str] | None = None,
     gateway: ToolGateway | None = None,
+    start_task: Callable[[], str] | None = None,
+    max_tool_rounds: int = 1,
 ) -> str:
     """Produce the assistant reply per BUILD_SPEC §6.1 step 5 and its failure rule.
 
@@ -104,42 +121,68 @@ async def generate_response(
     attempts fail, fall back to plain chat and append an
     ``invalid_control_output`` event. Tool-enabled routes use this path while
     ordinary conversation remains a plain chat call.
+
+    Up to ``max_tool_rounds`` tool calls may run (§6.1 step 6, amended
+    2026-08-09), each appending its observation before the next decision, so a
+    turn can act on what the previous call found. The budget is spent here
+    rather than described in the prompt: when it runs out the turn makes one
+    plain call and answers with what it has, which is also what a denial or a
+    malformed decision falls back to.
     """
     if request_control:
-        for _attempt in range(2):
-            try:
-                control = await llm.chat_structured(
-                    messages, schema_name=CONTROL_SCHEMA_NAME, schema=CONTROL_SCHEMA
-                )
-            except StructuredOutputError:
-                continue
-            if control.get("action") == "respond" and isinstance(control.get("response"), str):
+        for _round in range(max(1, max_tool_rounds)):
+            control = await _decide(llm, messages)
+            if control is None:
+                _record_invalid_control(database, trace_id=trace_id, session_id=session_id)
+                break
+            action = control.get("action")
+            if action == "respond" and isinstance(control.get("response"), str):
                 return control["response"]
-            if control.get("action") == "call_tool" and gateway is not None:
-                tool_id = control.get("tool_id")
-                if isinstance(tool_id, str):
-                    result = await gateway.execute(
-                        tool_id,
-                        control.get("arguments", {}),
-                        allowed_tools=set(candidate_tools or []),
-                        trace_id=trace_id,
-                        session_id=session_id,
-                    )
-                    final_context = append_tool_observation(
-                        messages, tool_id=tool_id, observation=result.observation()
-                    )
-                    # Deliberately plain chat: a second structured decision would
-                    # permit another tool call and violate M3's one-round limit.
-                    return await llm.chat(final_context)
-        with transaction(database) as connection:
-            events.append(
-                connection,
+            if action == "start_task" and start_task is not None:
+                # Every other field the model sent is dropped on the floor,
+                # including any goal it wrote: the caller composes the task
+                # from the user's message and renders the reply from the row
+                # it created (DECISIONS.md 2026-08-09).
+                return start_task()
+            tool_id = control.get("tool_id")
+            if action != "call_tool" or gateway is None or not isinstance(tool_id, str):
+                break
+            result = await gateway.execute(
+                tool_id,
+                control.get("arguments", {}),
+                allowed_tools=set(candidate_tools or []),
                 trace_id=trace_id,
                 session_id=session_id,
-                event_type="invalid_control_output",
-                payload={"schema": CONTROL_SCHEMA_NAME},
+            )
+            # A denial is an observation, not an exception: the model sees the
+            # refusal and spends a round on it, exactly as the agent loop does.
+            messages = append_tool_observation(
+                messages, tool_id=tool_id, observation=result.observation()
             )
     return await llm.chat(messages)
+
+
+async def _decide(llm: LLMProvider, messages: list[Message]) -> dict[str, Any] | None:
+    """One control decision, with the §6.1 single retry. None means both failed."""
+    for _attempt in range(2):
+        try:
+            return await llm.chat_structured(
+                messages, schema_name=CONTROL_SCHEMA_NAME, schema=CONTROL_SCHEMA
+            )
+        except StructuredOutputError:
+            continue
+    return None
+
+
+def _record_invalid_control(database: Database, *, trace_id: str, session_id: str) -> None:
+    with transaction(database) as connection:
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="invalid_control_output",
+            payload={"schema": CONTROL_SCHEMA_NAME},
+        )
 
 
 def _record_degraded_retrieval(
@@ -269,7 +312,12 @@ def _assemble_messages(
     # Every context block below is scoped to the session's partition.
     core_value = core.served(services.database, partition=session.partition)
     summary_value = summaries.latest(services.database, session.session_id)
-    tool_clause = TOOLS_OFFERED_CLAUSE if route.candidate_tools else NO_TOOLS_CLAUSE
+    if route.candidate_tools:
+        tool_clause = TOOLS_OFFERED_CLAUSE
+    elif settings.chat.auto_task:
+        tool_clause = AUTO_TASK_CLAUSE
+    else:
+        tool_clause = NO_TOOLS_CLAUSE
     return assemble(
         settings=settings.context,
         system_prompt=f"{SYSTEM_PROMPT}\n{tool_clause}\n\n{grounding_block()}",
@@ -323,15 +371,58 @@ def build_router(services: Services) -> APIRouter:
             message=request.message,
         )
 
+        # A task is worth a control call even with no tools offered; "hi" is
+        # not. The extraction prefilter already draws that line, so the cost of
+        # origination stays off the shortest turns.
+        auto_task = settings.chat.auto_task and not is_transient_smalltalk(request.message)
+        originated: TaskRef | None = None
+
+        def originate() -> str:
+            """Create the task this turn asked for, and say what was created.
+
+            The cap is enforced here rather than in the prompt: a limit the
+            model is merely told about is not a limit. The goal is
+            ``request.message`` and nothing else — see DECISIONS.md 2026-08-09.
+            """
+            started = tasks.count_for_session(database, session.session_id)
+            if started >= settings.chat.auto_task_max_per_session:
+                return (
+                    f"This conversation has already started {started} tasks, which is the "
+                    "limit. Start a new conversation, or wait for that work to finish."
+                )
+            task = tasks.create(
+                database,
+                goal=request.message,
+                budgets=settings.agent.budget_snapshot(),
+                session_id=session.session_id,
+                trace_id=trace_id,
+            )
+            with transaction(database) as connection:
+                events.append(
+                    connection,
+                    trace_id=trace_id,
+                    session_id=session.session_id,
+                    event_type="chat_task_originated",
+                    payload={"task_id": task.task_id},
+                )
+            nonlocal originated
+            originated = TaskRef(task_id=task.task_id, goal=task.goal)
+            return (
+                f"I can't do that in this turn, so I started a task for it: {task.task_id}. "
+                "Ask me for its status whenever you like."
+            )
+
         reply = await generate_response(
             services.llm,
             database,
             messages=messages,
             trace_id=trace_id,
             session_id=session.session_id,
-            request_control=bool(route.candidate_tools),
+            request_control=bool(route.candidate_tools) or auto_task,
             candidate_tools=route.candidate_tools,
             gateway=services.gateway,
+            start_task=originate if auto_task else None,
+            max_tool_rounds=settings.chat.max_tool_rounds,
         )
 
         try:
@@ -372,6 +463,7 @@ def build_router(services: Services) -> APIRouter:
             turn_id=commit.assistant_turn.turn_id,
             response=reply,
             trace_id=trace_id,
+            task=originated,
         )
 
     return router

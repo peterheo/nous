@@ -6,7 +6,28 @@ import re
 from dataclasses import dataclass
 
 _WORD = re.compile(r"[A-Za-z0-9_.-]+")
-_PATH = re.compile(r"(?:^|\s)(?:\.?\.?/|~/|[\w.-]+/[\w./-]+|[\w.-]+\.[A-Za-z0-9]{1,12})(?:\s|$)")
+
+# The closed set a chat turn may offer (BUILD_SPEC §6.1 step 2, amended
+# 2026-08-09). Every member is `side_effect_level: "none"` and
+# `confirmation_policy: "not_required"`, which is what makes it executable in a
+# turn that has no action row to hang a disclosure on — the gateway admits an
+# external call only against a dispatched task action, so an external tool
+# offered here would only ever produce a denial the user reads as breakage.
+#
+# The model chooses among these; the router no longer guesses which one the
+# sentence wanted. Adding a member is a capability decision, not a routing
+# tweak: `tests/integration/test_chat_tools.py` re-proves the two policy
+# properties above against the registry.
+CHAT_TOOLS: tuple[str, ...] = (
+    "add_duration",
+    "calculate",
+    "file_info",
+    "get_current_time",
+    "list_directory",
+    "next_occurrence",
+    "read_file",
+    "search_files",
+)
 _NON_NOUNS = {
     "a",
     "an",
@@ -89,19 +110,12 @@ def decide(message: str) -> RouteDecision:
     first = lowercase[0] if lowercase else ""
     use_retrieval = bool("?" in message or first in _REQUEST_OPENERS)
 
-    mentions_files = bool(_PATH.search(message)) or any(
-        term in lowercase for term in ("file", "files", "folder", "directory", "path")
-    )
-    candidates: list[str] = []
-    if mentions_files:
-        search_intent = any(term in lowercase for term in ("find", "grep", "locate", "search"))
-        read_intent = any(term in lowercase for term in ("cat", "open", "read", "show"))
-        if read_intent:
-            candidates.append("read_file")
-        if search_intent:
-            candidates.append("search_files")
-        if not read_intent and not search_intent:
-            candidates.extend(["read_file", "search_files"])
+    # Offered on any substantive turn. The old rule — offer the two file tools
+    # only when the message said "file", "folder", or looked like a path — was
+    # a guess at intent that the model is better placed to make, and it read to
+    # the user as "it can't tell me the time". Smalltalk still offers nothing,
+    # so a greeting neither implies a capability nor pays for a decision call.
+    candidates = [] if is_transient_smalltalk(message) else list(CHAT_TOOLS)
 
     query = message.strip()
     return RouteDecision(

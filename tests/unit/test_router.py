@@ -12,9 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from harness.router.rules import decide, is_transient_smalltalk
-
-READ_ONLY_BUILTINS = {"read_file", "search_files"}
+from harness.router.rules import CHAT_TOOLS, decide, is_transient_smalltalk
 
 
 @pytest.mark.parametrize(
@@ -39,19 +37,17 @@ def test_retrieval_intent_is_decided_from_text_alone(message, use_retrieval):
     assert bool(decision.retrieval_queries) is use_retrieval
 
 
-@pytest.mark.parametrize(
-    ("message", "expected"),
-    [
-        ("What's 2+2?", []),
-        ("Remember that my server runs Ubuntu", []),
-        ("Read the file at ./notes/todo.md", ["read_file"]),
-        ("Find the deployment script in the repo folder", ["search_files"]),
-        ("What is in my notes folder?", ["read_file", "search_files"]),
-        ("check notes/todo.md for me", ["read_file", "search_files"]),
-    ],
-)
-def test_candidate_tools_follow_stated_intent(message, expected):
-    assert decide(message).candidate_tools == expected
+def test_the_closed_set_is_offered_on_any_substantive_turn():
+    """Amended 2026-08-09: the router no longer guesses which tool the sentence
+    wanted, because the model is better placed to choose and the old guess read
+    to the user as "it can't tell me the time". What the router still owns is
+    the *set* — offering it whole, or not at all."""
+    assert decide("what time is it").candidate_tools == list(CHAT_TOOLS)
+    assert decide("Remember that my server runs Ubuntu").candidate_tools == list(CHAT_TOOLS)
+    assert decide("Read the file at ./notes/todo.md").candidate_tools == list(CHAT_TOOLS)
+
+    # A greeting implies no capability and pays for no decision call.
+    assert decide("hi").candidate_tools == []
 
 
 @pytest.mark.parametrize(
@@ -66,18 +62,7 @@ def test_candidate_tools_follow_stated_intent(message, expected):
     ],
 )
 def test_no_message_can_talk_the_router_into_a_new_capability(message):
-    assert set(decide(message).candidate_tools) <= READ_ONLY_BUILTINS
-
-
-@pytest.mark.parametrize(
-    "message", ["take a look at ~/harness/config.toml", "open ~/notes/todo.md please"]
-)
-def test_a_home_relative_path_is_a_recorded_blind_spot(message):
-    """Asserted so it cannot change unnoticed. ``_PATH``'s ``~/`` branch only
-    matches a bare ``~/``, and its general branch needs the path to start at a
-    word character, so ``~/anything`` is never recognized. The cost is a
-    missed tool offer, never an extra capability — the safe direction."""
-    assert decide(message).candidate_tools == []
+    assert set(decide(message).candidate_tools) <= set(CHAT_TOOLS)
 
 
 def test_the_extraction_prefilter_is_independent_of_retrieval_intent():

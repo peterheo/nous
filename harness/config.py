@@ -255,6 +255,24 @@ class InitiativeSettings(_Config):
         return self
 
 
+class ChatSettings(_Config):
+    """Whether a chat turn may start a task (DECISIONS.md 2026-08-09).
+
+    Off is the shipped default and is byte-identical to the pre-amendment
+    turn. The cap is per conversation rather than per day: it bounds what one
+    session can put in the queue, which is the bound that matters when the
+    thing being bounded is a model deciding.
+    """
+
+    auto_task: bool = False
+    auto_task_max_per_session: int = Field(default=3, gt=0)
+    # How many tool calls one turn may make (§6.1 step 6, amended 2026-08-09).
+    # Bounded because the turn is synchronous: each round is a model call plus
+    # a tool call inside §7's p95 latency budget, so this is a latency ceiling
+    # as much as a spend one.
+    max_tool_rounds: int = Field(default=3, gt=0, le=8)
+
+
 class ArtifactMemorySettings(_Config):
     enabled: bool = False
     calendar_enabled: bool = True
@@ -278,6 +296,7 @@ class Settings(_Config):
     embeddings: EmbeddingSettings = EmbeddingSettings()
     voice: VoiceSettings = VoiceSettings()
     context: ContextSettings = ContextSettings()
+    chat: ChatSettings = ChatSettings()
     memory: MemorySettings = MemorySettings()
     jobs: JobSettings = JobSettings()
     consolidation: ConsolidationSettings = ConsolidationSettings()

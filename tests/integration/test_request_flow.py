@@ -274,12 +274,22 @@ def test_a_request_declaring_a_tool_execution_context_cannot_confirm(database, f
 
 
 def test_task_origination_is_a_closed_surface():
-    """``tasks.create`` is reachable only from the HTTP surface, the CLI, and
-    the scheduler's firing transaction. If a new caller appears — a tool, an
-    ingestion adapter, a memory path — origination has stopped being closed
-    and this test is the place that says so."""
+    """``tasks.create`` is reachable only from the HTTP surface, the CLI, the
+    chat turn, and the scheduler's firing transaction. If a new caller appears
+    — a tool, an ingestion adapter, a memory path — origination has stopped
+    being closed and this test is the place that says so.
+
+    The chat turn joined this set on 2026-08-09 (DECISIONS.md) and is the one
+    entry where a model influences whether origination happens. What keeps it
+    inside the rule is that the model cannot influence *what* is originated:
+    the control schema has no goal field and the stored goal is the user's
+    message, pinned by ``test_chat_origination``. Adding a goal field there
+    would make this entry a genuine fourth authority rather than a shortcut
+    around retyping, so the two tests are a pair — do not weaken one alone.
+    """
     permitted = {
         "harness/api/services.py",
+        "harness/api/routers/chat.py",
         "harness/api/routers/tasks.py",
         "harness/cli/task.py",
         "harness/store/schedules.py",

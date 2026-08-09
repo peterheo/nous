@@ -61,6 +61,20 @@ recent_turns = 8000
 retrieval = 800
 current_request_reserved = 4000
 
+[chat]
+# Whether a chat turn may start a task by itself (DECISIONS.md 2026-08-09).
+# The model signals that the turn needs durable work; it never writes the
+# goal, which is the user's message verbatim — so injected context can at
+# worst start a task on the operator's own words. Off is byte-identical to
+# the pre-amendment turn. The cap is per conversation and enforced in code,
+# not in the prompt.
+auto_task = true
+auto_task_max_per_session = 3
+# Tool calls one turn may chain. Each round is a model call plus a tool call
+# inside the §7 p95 budget, so this is a latency ceiling as much as a spend
+# one; 3 covers read-then-search without making a turn feel hung.
+max_tool_rounds = 3
+
 [memory]
 retrieval_k_lexical = 20
 retrieval_k_vector = 20

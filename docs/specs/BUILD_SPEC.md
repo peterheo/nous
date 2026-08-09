@@ -338,6 +338,21 @@ Pipeline (synchronous):
    pure assertions go directly to chat and still remain eligible for the
    independent extraction job. Tools are offered only when the message
    references files/paths.
+
+   (Amendment 2026-08-09 — chat-turn origination.) When `[chat].auto_task` is
+   true and the message is not transient smalltalk, the turn MUST make the
+   structured control call even with no tools offered, and the control schema
+   MUST offer a `start_task` action. That action MUST NOT carry a goal field:
+   the goal stored is the user's message verbatim, and any goal the model
+   emits MUST be discarded. Origination MUST be capped per session by
+   `[chat].auto_task_max_per_session`, enforced in code rather than by
+   prompt, MUST emit `chat_task_originated`, and the reply naming the task
+   MUST be rendered from the durable row rather than model prose. This amends
+   design v6 §3's closed threefold origination rule to fourfold; its two
+   remaining clauses — a task cannot create a task, and no event triggers
+   exist — are untouched. With the switch false the turn is byte-identical to
+   the text above. Rationale and the injection analysis: `DECISIONS.md`
+   2026-08-09.
 3. If retrieval: `memory.retrieval.search(queries, budget)` (see 6.3).
 4. `context.assemble()` in EXACTLY this block order:
    `[system+runtime clock+tool schemas] [core memory] [session summary] [recent turns]
@@ -372,6 +387,30 @@ Pipeline (synchronous):
    tool round per turn in this build.
 7. Commit the turn (5.1 contract). Return
    `{session_id, turn_id, response, trace_id}`.
+
+   (Amendment 2026-08-09 — bounded tool loop and the task reference.) Step 2's
+   file/path condition is replaced: the router offers a closed set of local,
+   side-effect-free builtins (`router/rules.py:CHAT_TOOLS`) on any turn that is
+   not transient smalltalk, and offers nothing on smalltalk. It MUST NOT offer
+   a tool whose `side_effect_level` is anything but `none` or whose
+   `confirmation_policy` is anything but `not_required` — a chat turn has no
+   action row, and `tools/gateway.py` admits an external call only against a
+   dispatched task action. The model chooses among the offered set; no message
+   may widen it.
+
+   Step 6's ONE-round limit becomes `[chat].max_tool_rounds` (default 3, hard
+   ceiling 8). Each round appends its observation before the next decision, so
+   a turn may act on what the previous call found. The budget MUST be enforced
+   in code, not described in the prompt; when it is spent the turn makes one
+   plain call and answers from what it has. A denial is an observation and
+   costs a round.
+
+   Step 7's response gains an optional `task` object (`{task_id, goal}`),
+   present only when the turn originated one, so a client offers to open it
+   without parsing the id out of prose. `goal` is the user's own message —
+   the model never authors it — so the field discloses nothing the caller did
+   not send. M3's "one-tool-round limit enforced" acceptance criterion is
+   superseded for the chat turn by this amendment.
 
 Failure behavior: LLM structured-output schema failure → one retry with the
 same schema → fall back to plain chat with tools disabled, and append an

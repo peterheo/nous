@@ -1,5 +1,78 @@
 # Progress
 
+## The chat turn can chain tools, and hands back the task it started (2026-08-09)
+
+Chosen over a second ephemeral execution path for external tools, which was
+investigated and declined: `BUILD_SPEC_PHASE5.md` §9 already forbids
+`tools/call` outside a dispatched, disclosed task action, and the six checks in
+`tools/gateway.py:_admit` are one conditional — dropping the action row drops
+the disclosure record, idempotency, the argument binding, and the confirmation
+gate together. The decisive objection was containment: chat cannot reach
+external content today, so "external content enters memory only through
+`ingest/containment.py`" holds by construction, and `web_search` in a chat turn
+would let the model quote fetched text into a reply that commits and is
+extracted with no external marking.
+
+What landed instead. §6.1 step 6's ONE-round limit becomes
+`[chat].max_tool_rounds` (default 3, ceiling 8): each round appends its
+observation before the next decision, so a turn can search for what a read just
+found, and the budget is enforced in `generate_response` rather than described
+in the prompt — the test pins it by going red when the bound is removed. Step
+2's file/path condition is gone: the router offered tools only when the message
+said "file" or looked like a path, which is why "what time is it" answered "I
+can't". It now offers a closed set of eight local builtins on any non-smalltalk
+turn and lets the model choose, with every member re-proven against the
+registry as `side_effect_level: "none"` and `confirmation_policy:
+"not_required"` — a chat turn has no action row, so anything else in the offer
+would only ever produce a denial the user reads as breakage. And
+`ChatResponse` gains an optional `task: {task_id, goal}` so a client can offer
+to open a started task without parsing the id out of prose.
+
+**Removed:** the router's path regex and read/search intent split, plus the two
+tests that only described them — the `~/` blind spot cost a tool offer only
+while offers were path-gated. Seven new acceptance tests in
+`tests/integration/test_chat_tools.py`; suite 654 passed, lint and format
+clean. The cost is honest and worth watching: every substantive turn now makes
+a control call (mostly already paid by same-day origination), and a
+three-round turn is silent while it runs until SSE streaming lands in v1.1.
+
+## A chat turn can start a task, and the model still cannot write one (2026-08-09)
+
+By operator direction, origination stops being something the user has to
+retype. When `[chat].auto_task` is true the control call runs even with no
+tools offered, and the model may answer with `start_task` — at which point the
+harness creates the task, and the reply naming it is rendered from the durable
+row. Executed as the M17 pattern: `DECISIONS.md` entry, a `BUILD_SPEC.md` §6.1
+amendment, and design v6 §3's closed threefold origination rule amended to
+fourfold. Its two other clauses are untouched: a task still cannot create a
+task, and there is still no event trigger.
+
+The condition that makes this safe is structural rather than instructional:
+**the `start_task` action has no goal field**, and the stored goal is the
+user's message verbatim. The chat context carries retrieved memories and can
+carry tool observations, so a model-authored goal would have been a path from
+injected text to budgeted durable work; a decision-only signal is not, because
+the worst an injection achieves is starting a task on the operator's own
+words. That is `memory/answers.py`'s rule applied to origination — the model
+selects, the harness supplies the words — and both boundary tests were made to
+fail on demand by temporarily honouring `control["goal"]` before the code was
+restored. The per-session cap is enforced in `originate()` rather than in the
+prompt, because a limit the model is merely told about is not a limit.
+
+Seven acceptance tests in `tests/integration/test_chat_origination.py`,
+including the switch-off golden and two injection channels;
+`test_task_origination_is_a_closed_surface` gains `chat.py` deliberately, with
+its docstring naming the pair of tests that must not be weakened separately.
+Suite 654 passed, lint and format clean. Shipped **on** in `config.toml`
+(default false in code) at the operator's request, cap 3.
+
+Known and accepted: task creation and the §5.1 turn commit are separate
+transactions, so a lost optimistic race after origination leaves a real task
+with no transcript turn — durable, visible in `/tasks`, never silent, and
+bounded by the cap. This does not put external tools in the chat turn: the
+gateway still admits an external call only against a dispatched action, so
+"what's the weather?" is answered by the task the turn starts, not inline.
+
 ## Originated messages deliver over the reminder relay (2026-08-09)
 
 The `nous-reminders` adapter now turns Phase 11 `message_delivered` events

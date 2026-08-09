@@ -362,6 +362,20 @@ def list_all(database: Database, *, status: str | None = None) -> list[Task]:
     return [_task(row) for row in rows]
 
 
+def count_for_session(database: Database, session_id: str) -> int:
+    """How much durable work one conversation has already put in the queue.
+
+    Counts every task in the session, not only chat-originated ones: the bound
+    that matters is what this conversation has committed the worker to, and a
+    caller who can also reach `POST /task` gains nothing by being counted twice.
+    """
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS total FROM tasks WHERE session_id = ?", (session_id,)
+        ).fetchone()
+    return int(row["total"])
+
+
 def prior_session_context(database: Database, task_id: str, *, limit: int = 3) -> list[Json]:
     """Return bounded terminal task and successful-action context from the same session."""
     if limit <= 0:

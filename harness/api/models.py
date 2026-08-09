@@ -24,11 +24,24 @@ class ChatRequest(BaseModel):
     message: str
 
 
+class TaskRef(BaseModel):
+    """A task this turn started, for clients that offer to open it.
+
+    Structured so a client never parses the id back out of prose. The goal is
+    the user's own message — the model does not author it (DECISIONS.md
+    2026-08-09) — so echoing it here reveals nothing the caller did not send.
+    """
+
+    task_id: str
+    goal: str
+
+
 class ChatResponse(BaseModel):
     session_id: str
     turn_id: str
     response: str
     trace_id: str
+    task: TaskRef | None = None
 
 
 class VoiceSpeakRequest(BaseModel):
