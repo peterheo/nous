@@ -1,20 +1,19 @@
-"""The mobile pairing payload (MOBILE §6.3).
+"""The mobile build environment (MOBILE §4, §6.3).
 
-One thing matters here: the payload names the proxy origin and the companion
-credential, and a deploy that cannot safely pair says so instead of printing
-something that half-works.
+One thing matters here: the build env names the proxy origin and the companion
+credential, and a deploy that cannot safely build one says so instead of
+printing something that half-works. MB6 changed the rendering — exports for a
+build shell rather than a pairing payload — not the invariant.
 """
 
 from __future__ import annotations
-
-import json
 
 import pytest
 
 from harness.cli import provision
 from harness.config import ServerSettings, Settings
 
-PAIRED = ServerSettings(
+CONFIGURED = ServerSettings(
     host="peter-sys.tail0000.ts.net",
     require_bearer="always",
     bearer_token="operator-token",
@@ -24,39 +23,39 @@ PAIRED = ServerSettings(
 
 
 def settings_with(**overrides) -> Settings:
-    return Settings(server=PAIRED.model_copy(update=overrides))
+    return Settings(server=CONFIGURED.model_copy(update=overrides))
 
 
-def test_the_payload_names_the_proxy_origin_and_the_companion_token():
+def test_the_build_env_names_the_proxy_origin_and_the_companion_token():
     settings = settings_with()
 
     origin = provision.default_origin(settings)
-    payload = json.loads(provision.payload(settings, origin))
+    env = provision.build_env(settings, origin)
 
-    # https, and no port: the device must not be taught a route that reaches
+    # https, and no port: the app must not be taught a route that reaches
     # the harness around `tailscale serve`.
     assert origin == "https://peter-sys.tail0000.ts.net"
-    assert payload == {"origin": origin, "companion_token": "companion-token"}
+    assert env == {"NOUS_ORIGIN": origin, "NOUS_COMPANION_TOKEN": "companion-token"}
     assert provision.check_ready(settings) is None
     # The operator token is the one credential that never leaves the machine.
-    assert "operator-token" not in json.dumps(payload)
+    assert "operator-token" not in provision.exports(settings, origin)
 
 
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        # Nothing configured: pairing would produce a token that authenticates
+        # Nothing configured: the build would carry a token that authenticates
         # nothing, on a deploy that would refuse to start with one.
         ({"companion_token_env": "", "companion_token": ""}, "no companion credential"),
         # Configured without always-bearer — the combination the harness
         # refuses to start with, caught here before the operator restarts into it.
         ({"require_bearer": "auto"}, "require_bearer"),
         # Configured but unexported: the shell running this is not the shell
-        # running the harness, and printing an empty token would pair nothing.
+        # running the harness, and an empty token would build an app that 401s.
         ({"companion_token": ""}, "not exported"),
     ],
 )
-def test_a_deploy_that_cannot_pair_says_why(overrides, expected):
+def test_a_deploy_that_cannot_build_an_app_says_why(overrides, expected):
     problem = provision.check_ready(settings_with(**overrides))
 
     assert problem is not None

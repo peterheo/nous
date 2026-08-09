@@ -6,11 +6,12 @@ normative for mobile-interface scope on its `DECISIONS.md`
 ratification entry, which starts MB1. Rationale lives in
 `DESIGN_MOBILE_APP.md`; voice rationale in `DESIGN_VOICE_IO.md`.
 
-This spec amends **zero stop lines** (§0.2). It governs two codebases:
-additive harness deltas in this repository (MB1–MB2) and the new
-`nous-mobile` repository (MB3–MB5). Where it and any prior spec seem
-to differ, the prior spec wins — a conflict means this spec is being
-misread, because it was designed to need no amendment.
+This spec governs two codebases: additive harness deltas in this
+repository (MB1–MB2) and the new `nous-mobile` repository (MB3–MB5).
+It amends stop lines of its own only, and only those §0.2 names
+exhaustively; every stop line of every *other* ratified spec remains
+untouched. Where it and any prior spec seem to differ, the prior spec
+wins — a conflict there means this spec is being misread.
 
 Requirement keywords as in `BUILD_SPEC.md`: MUST / MUST NOT binding;
 SHOULD deviations need a written note (`DECISIONS.md` for harness
@@ -56,7 +57,45 @@ completes without them and the voice UI remains feature-flagged off.
 
 ### 0.2 Stop-line amendments (exhaustive)
 
-None. Every stop line of every ratified spec remains in force.
+No stop line of any *other* spec is amended. Three of this spec's own
+§9 lines are, at operator direction 2026-08-09 (`DECISIONS.md`), and
+nothing outside this list moves:
+
+1. **Auto-send of voice transcripts** — permitted inside, and only
+   inside, an explicitly entered conversation session (§6.5a). Every
+   other path to `POST /chat`, including the push-to-talk button,
+   still requires an explicit send tap.
+2. **Autoplay TTS** — same scope. Outside a conversation session,
+   playback remains per-message on demand.
+3. **Always-on capture** — narrowed, not lifted. Continuous capture
+   is permitted only while a conversation session the human started
+   is running in the foreground. **A wake word remains out entirely**,
+   which is what the original line was protecting: capture still
+   begins with a human act, and the act is now per-session rather
+   than per-utterance.
+
+The **provisioning ceremony** of §6.3 is replaced by build-time
+credential injection (§4, §6.3). This amends no stop line: the
+device still holds a companion credential and only a companion
+credential, and §5.1's table is unchanged. It does move a secret into
+the app bundle, which §2 previously noted was empty of them — so §2's
+existing prohibitions on EAS cloud builds and App Store distribution
+stop being posture and become load-bearing.
+
+**What did not move, and is restated because these are the lines a
+conversation loop would otherwise erode:**
+
+- No code path treats recognized speech as a confirmation input.
+  Conversation mode reaches `POST /chat` and the two `/voice/*`
+  routes and nothing else; confirming stays an authenticated tap with
+  the disclosure on screen (§5.3, §6.3).
+- No raw audio persists anywhere, on any path, including the loop's.
+- No cloud speech API, in either direction.
+- The server's per-clip duration cap still bounds every utterance,
+  regardless of client behaviour. A session is many bounded clips,
+  never one unbounded stream.
+- The operator token never reaches the device; companion scope is
+  exactly §5.1's table.
 
 ---
 
@@ -86,19 +125,28 @@ parked-action confirmation queue with biometric-gated confirm.
 entry):**
 
 - Expo SDK (managed workflow), React Native, TypeScript (strict).
-- `expo-router` (navigation), `expo-secure-store` (token),
-  `expo-local-authentication` (Face ID / Touch ID),
-  `expo-av` (record/playback; voice milestone only).
+- `expo-router` (navigation), `expo-local-authentication`
+  (Face ID / Touch ID), `expo-audio` (record/playback/metering —
+  `expo-av`, which this spec originally named, is the legacy module
+  and was replaced 2026-08-09), `@expo/vector-icons` (navigation and
+  control glyphs, bundled locally — no network fetch),
+  `expo-haptics` (control feedback).
 - HTTP via built-in `fetch`; state via React alone (no state
-  library); styling via React Native primitives (no UI kit in v1).
+  library); styling via React Native primitives and the `Animated`
+  API from core (no UI kit, no animation library, in v1).
 - Dev/test: `jest-expo`, `@testing-library/react-native`, the Expo
   toolchain, ESLint + Prettier.
 
-**Builds are local:** `npx expo run:ios` / Xcode to the operator's
-own device with a personal signing profile. EAS cloud builds are NOT
-used in v1 (the bundle contains no secrets, but the house posture is
-that nothing leaves the machines without a recorded reason — and
-there is none). App Store distribution is out of scope (§9).
+`expo-secure-store` left this list when provisioning did (§6.3): with
+the credential in the bundle, an enclave copy of the same bytes
+protects nothing and only implies a second source of truth.
+
+**Builds are local, and now necessarily so:** `npx expo run:ios` /
+Xcode to the operator's own device with a personal signing profile.
+The bundle contains the companion token (§4), so EAS cloud builds and
+App Store distribution are not posture but hard exclusions — a cloud
+build would hand the credential to a third party, which no line of
+this spec permits.
 
 ---
 
@@ -125,13 +173,15 @@ app/                      # expo-router routes
 src/
   api/                    # typed client: one origin, one token, all
                           #   endpoint signatures in one module
-  auth/                   # provisioning (QR), SecureStore, app lock,
-                          #   biometric re-auth gate
-  audio/                  # push-to-talk recorder, WAV 16 kHz mono
-                          #   conversion, playback (voice milestone)
+  auth/                   # build-time credential, app lock, biometric
+                          #   re-auth gate
+  voice/                  # bounded recorder + metering, WAV 16 kHz
+                          #   mono, playback, silence detection, and
+                          #   the conversation-session machine (§6.5a)
   components/
+  theme/                  # tokens; light and dark, one source
 DECISIONS.md              # app-side deviations and dependency adds
-README.md                 # build, provisioning, and ceremony notes
+README.md                 # build (incl. credential env), ceremony
 ```
 
 ---
@@ -169,8 +219,18 @@ timeout_s = 60
 ```
 
 **App configuration:** exactly one origin (the tailnet HTTPS name)
-and one companion token, both provisioned per §6.3; the origin is
-stored as ordinary preferences, the token only in SecureStore.
+and one companion token, both **injected at build time** and read
+from `expo-constants`' `extra` — there is no runtime provisioning
+path and no on-device credential store (§6.3). The build reads them
+from the environment (`NOUS_ORIGIN`, `NOUS_COMPANION_TOKEN`); they
+are never committed, and `nous-provision show` prints the two export
+lines for the build shell.
+
+A build with either value missing MUST refuse to talk to anything and
+say so on screen (§6.6) rather than start unauthenticated: the app
+has exactly one credential, and no credential is not a fallback.
+Rotation is a rebuild, and that is the accepted cost of deleting the
+ceremony.
 
 ---
 
@@ -296,20 +356,28 @@ are permitted and degrade per the existing optimistic-concurrency
 contract (clean failure surfaced as a retry prompt, never silent
 loss).
 
-### 6.3 Provisioning and app lock
+### 6.3 Credentials and app lock
 
-- Provisioning: an operator CLI subcommand renders a one-time QR of
-  `{origin, companion_token}` in the terminal; the app scans it,
-  stores the token in SecureStore, and verifies with `GET /health`.
-  The CLI never persists the QR content; the token exists in the env
-  var and the device enclave, nowhere else.
+- **No provisioning.** The origin and companion token are compiled
+  into the build (§4). There is no pairing screen, no payload to
+  transfer, no enclave write, and no state in which the app is
+  installed but unpaired. The app verifies the baked credential with
+  `GET /health` on first reach, and a failure there is an ordinary
+  connectivity or 401 outcome (§6.6), not a provisioning state.
 - App lock: biometric (Face ID) on app open, iOS-standard grace
-  period; the app renders a privacy screen in the app switcher.
+  period; the app renders a privacy screen in the app switcher. The
+  lock is now the *only* thing between a found phone and the
+  credential, so it is not optional and has no "remember this device"
+  escape.
 - **Biometric re-auth immediately before every confirm call** — a
   separate `expo-local-authentication` prompt at tap time, not
-  satisfied by the open-time unlock. Decline paths need no re-auth.
-- Sign-out wipes SecureStore. Server-side revocation is rotating the
-  env var and restarting — MB5's ceremony drills it.
+  satisfied by the open-time unlock, and not satisfied by anything a
+  conversation session did. Decline paths need no re-auth.
+- Revocation is rotating the env var and restarting the harness; the
+  device is then holding a refused credential and MUST say exactly
+  that, pointing at a rebuild. There is no sign-out — wiping a store
+  that no longer exists would only look like revocation. MB5's
+  ceremony drills the rotation.
 
 ### 6.4 Rendering rules
 
@@ -326,11 +394,61 @@ loss).
 ### 6.5 Voice UI (feature-flagged)
 
 Hidden unless `/voice/*` responds (a 409/404 probe at launch sets
-the flag). Push-to-talk only; recording stops at release or the
-configured max; the transcript arrives in an editable composer and
-is sent only by explicit tap (auto-send MUST NOT be built in v1 —
-§9, and §5.4 for why the pipeline is decoupled at all). TTS playback
-is per-message on demand, never autoplay.
+the flag). Two modes, and the difference between them is which human
+act authorises the send.
+
+**Dictation (unchanged).** Push-to-talk; recording stops at release
+or the configured max; the transcript arrives in an editable composer
+and is sent only by an explicit tap. This is the only voice path
+available outside a conversation session, and §5.4's decoupling is
+why it exists at all: a misrecognition is caught by reading it.
+
+**TTS outside a session** stays per-message on demand, never autoplay.
+
+### 6.5a Conversation sessions
+
+One tap enters a conversation session; one tap, or backgrounding the
+app, leaves it. Inside, the app listens, ends each utterance on
+detected silence or the cap, transcribes, sends, plays the reply, and
+listens again — hands-free until the human stops it.
+
+The authorising act is entering the session, not each send. That is
+the whole of what §0.2 amended, and it is bounded (MUST):
+
+- **Entering is deliberate and visible.** A session starts only on an
+  explicit control, never on launch, never on a route change, never
+  on a wake word, and never as a remembered preference — the app
+  opens in text mode every time.
+- **State is legible while it runs.** Listening, capturing,
+  transcribing, sending, and speaking are distinguishable on screen
+  at a glance. A user who cannot tell whether the microphone is open
+  has not been told what the device is doing.
+- **Leaving is always one tap, and always available** — including
+  mid-capture, mid-request, and mid-playback, where it cancels rather
+  than waits.
+- **Backgrounding ends the session**, cancelling any capture and
+  discarding its bytes. A session never survives into the background,
+  and never resumes itself when the app returns.
+- **Every utterance is a separate bounded clip** through
+  `POST /voice/transcribe`. There is no streaming capture, no
+  long-lived socket, and no clip exceeding the server's cap — §9's
+  no-second-transport line is untouched.
+- **Each turn is displayed as it is committed**: the transcript the
+  app sent is shown as the user turn, verbatim, so a misrecognition
+  is visible in the transcript even though it was not reviewed before
+  sending. This is the compensating control for the lost review step
+  and is not optional.
+- **An empty or whitespace-only transcript is never sent.** It
+  returns to listening.
+- **Any failure ends the session** with the reason on screen. Nothing
+  is queued, nothing is retried, and the loop never continues over an
+  error it did not show (§6.6).
+- **A session confirms nothing.** The conversation path reaches
+  `POST /chat`, `POST /voice/transcribe`, and `POST /voice/speak`.
+  Confirming a parked action is a tap with a biometric prompt on the
+  task screen, and speech is conversational text on the way there —
+  §9's line on this is unamended and is the reason the loop may be
+  built at all.
 
 ### 6.6 Failure behavior
 
@@ -338,8 +456,9 @@ Tailnet unreachable → an explicit offline banner; every screen
 renders last-fetched data clearly marked stale; no action (message,
 task, confirm) is queued for later transmission — user actions while
 offline fail immediately and visibly. 401 → locked-out state
-pointing at re-provisioning. No retry loops beyond one manual
-retry affordance.
+pointing at a rebuild with the current token — the credential is in
+the binary, so re-entering it is not an option the app can offer.
+No retry loops beyond one manual retry affordance.
 
 ### 6.7 Privacy posture (app)
 
@@ -391,6 +510,10 @@ over tailnet, and lists/resumes sessions; component tests cover the
 API client (mocked transport), auth state machine, and composer;
 `npx tsc --noEmit` and lint clean.
 
+*Superseded in part by MB6: the provisioning half of this milestone
+was removed, not repaired. The lock, the client, and the chat
+criteria stand.*
+
 ### MB4 — Tasks and confirmations (app repo)
 Build: task list/detail/cancel, confirmation queue per §5.3 with
 per-confirm biometric re-auth, decline path, §6.4 rendering rules.
@@ -414,7 +537,28 @@ re-provisioned), voice round-trip if built, and a final harness
 `pytest -q` + `ruff check .` green alongside the app's own test
 suite.
 
-Definition of done for v1: MB1–MB5 green, zero harness dependency
+*Amended by MB6: the revocation drill ends in a rebuild, not a
+re-provisioning, and the ceremony additionally records one
+conversation session end to end.*
+
+### MB6 — Credential simplification, conversation mode, interface
+Build: §4/§6.3 build-time credentials with provisioning and the
+device credential store removed; §6.5a conversation sessions; the
+§6.4-preserving interface rebuild.
+Done when: the app has no code path that reads a credential from
+anywhere but the build (proven by a test that the auth machine
+has no runtime-entry transition, and by the deleted modules);
+a build missing either value renders the §4 refusal instead of
+calling anything; the silence detector and the conversation machine
+are pure and unit-tested, including empty transcript, cap reached,
+failure-ends-session, and backgrounding-cancels-capture; the
+conversation client surface is *typed* to `chat`, `transcribe`, and
+`speak` so no confirm path exists to test for; §6.4's inert
+rendering survives the visual rebuild (no linkification, no markdown,
+no data detectors) and is still pinned by test; light and dark both
+render; `npx tsc --noEmit`, lint, format, and the app suite green.
+
+Definition of done for v1: MB1–MB6 green, zero harness dependency
 additions, the app dependency list exactly §2, and the ceremony
 file recorded.
 
@@ -424,13 +568,21 @@ file recorded.
 
 - The operator token on the device, in any form, ever; no companion
   reach into management surfaces; no scope additions outside a
-  recorded amendment to §5.1's table.
+  recorded amendment to §5.1's table. Removing provisioning changed
+  where the companion token lives, never which token it is.
+- A second credential source. The build-time value of §4 is the only
+  one: no runtime entry field, no on-device store, no "try the last
+  known good" fallback, and no unauthenticated mode when it is
+  missing.
 - Public exposure of any kind: no Tailscale funnel, no port
   forwarding, no cloud relay, no push-notification SDK (APNs/FCM
   content push remains declined; content-free nudges ride the
   existing reminder relay only).
-- Client-side queuing or replay of confirmations; auto-send of voice
-  transcripts; autoplay TTS.
+- Client-side queuing or replay of confirmations — unamended, and it
+  covers the conversation loop like every other path.
+- Auto-send of voice transcripts, or TTS autoplay, **anywhere except
+  inside a running conversation session** (§6.5a, amended §0.2).
+  Dictation still ends in a composer the human taps Send on.
 - **Persisting raw audio, anywhere.** Not in the database, not on
   disk, not in events, not in logs, on success or failure. Request
   bodies are processed in memory and discarded. Events carry metadata
@@ -443,15 +595,20 @@ file recorded.
   action with the disclosure displayed (§5.3, §6.3). A transcript
   containing "yes, send it" is conversational text like any other. A
   misheard word must never be able to fire an external action.
-- **A wake word, or any always-on capture.** Capture is
-  client-initiated per utterance, push-to-talk only, and the server's
-  duration cap bounds every clip regardless of client behavior. Out
-  entirely, not deferred.
+- **A wake word — out entirely, not deferred.** No always-on capture
+  either: the microphone opens only while a push-to-talk control is
+  held, or inside a conversation session the human explicitly entered
+  and can leave in one tap (§6.5a). Backgrounding ends capture. The
+  server's duration cap bounds every clip regardless of client
+  behavior, so a session is a sequence of bounded clips and never a
+  stream. Nothing listens for its own cue to start.
 - **Cloud speech APIs of any kind**, for either direction. Voice
   audio is biometric personal data; both engines run on the
   operator's machines and transport is localhost/tailnet.
 - Analytics, crash-reporting, or any third-party network
-  destination; EAS cloud builds; App Store distribution in v1.
+  destination. **EAS cloud builds and App Store distribution**, which
+  since §4's build-time credential would hand the companion token to
+  a third party — the reason hardened, the line unchanged.
 - On-device model, memory store, tool execution, or decision logic
   duplicating the harness; the app never interprets content, only
   renders it.

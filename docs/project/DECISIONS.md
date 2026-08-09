@@ -1,5 +1,69 @@
 # Decisions
 
+## MB6: pairing removed, conversation sessions permitted, interface rebuilt (2026-08-09)
+
+Peter directed three changes to the mobile interface: remove the pairing
+requirement, replace push-to-talk with a one-tap persistent voice conversation,
+and rebuild the interface to production quality. Two of the three cross stop
+lines this spec owns, so they are executed as the M17 pattern:
+`BUILD_SPEC_MOBILE.md` carries the normative text and this entry is the
+ratification. §0.2 is no longer "None."
+
+**§0.2 now names three amendments, all to this spec's own §9, and nothing
+else.** Auto-send and TTS autoplay become legal inside a conversation session
+and remain illegal everywhere else; always-on capture is *narrowed* rather than
+lifted — the microphone opens inside a session the human entered and can leave
+in one tap, and a wake word stays out entirely. No stop line of any other
+ratified spec moves. The Phase 9 and 11 postures are untouched.
+
+**Why the loop is buildable at all.** §5.4's decoupling exists so a
+misrecognition is caught before it becomes a committed instruction, and the
+review step is what the loop deletes. Two things carry that weight instead: the
+sent transcript renders verbatim as the user turn, so an error is visible in
+the conversation rather than silent (§6.5a); and §9's line on speech as a
+confirmation input is unamended, so the worst a misheard sentence produces is a
+wrong chat turn, never an external write. The loop reaches `POST /chat`,
+`/voice/transcribe`, and `/voice/speak`, and the app enforces that by *typing*
+the conversation client to those three methods — a confirm path is not
+forbidden there, it is absent.
+
+**Pairing: what actually changed.** The pairing screen and the device
+credential store are removed; the origin and companion token are compiled into
+the build from the environment (§4). The token class did not change and §5.1's
+route table did not change — the phone still holds a companion credential and
+management surfaces still answer it with 404. The recorded tailscale-serve
+bypass stays closed: `require_bearer = "always"` and the bearer dependency in
+`api/dependencies.py` are untouched, and the harness gained no code in this
+work at all beyond the provisioning CLI's new output.
+
+**Removals, not repairs.** `src/auth/storage.ts`, `src/components/PairScreen.tsx`,
+the `unpaired`/`paired` states of the auth machine, the sign-out path, and the
+`expo-secure-store` dependency are deleted. An enclave copy of bytes that are
+already in the bundle protects nothing and would be a second credential source
+to keep consistent; §9 now forbids one explicitly.
+
+**Costs accepted.** The bundle contains a secret, so EAS and App Store
+distribution stop being posture and become load-bearing exclusions — both were
+already stop lines and their reasons are now hardened in place. Rotation
+becomes a rebuild rather than a re-scan, which is worse for revocation speed
+and was Peter's call against a pairing flow that had already produced one
+"this device is no longer paired" incident from an env var that was edited but
+never reloaded into the container.
+
+**App dependencies added**, recorded here and in the app repo's `DECISIONS.md`
+as §2 requires: `@expo/vector-icons` and `expo-haptics`, both first-party Expo
+packages with locally bundled assets and no network destination, so §6.7 is
+unaffected. Animation uses React Native's core `Animated` — no animation
+library. Harness dependency additions: none.
+
+**Verification owed and taken.** The conversation machine and the silence
+detector are pure modules with unit tests (empty transcript never sends, the
+per-utterance cap fires, any failure ends the session with its reason,
+backgrounding cancels capture and discards the clip). §6.4's inert rendering
+stays pinned by test across the visual rebuild. The harness suite is unchanged
+and must stay green; the live ceremony items in MB5/MB6 remain owed against the
+physical phone.
+
 ## Voice I/O ratified into the mobile spec: Piper, whisper `small`, mobile only (2026-08-08)
 
 Peter directed that speech-to-text and text-to-speech be built, on the mobile

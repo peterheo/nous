@@ -1,5 +1,60 @@
 # Progress
 
+## MB6: pairing removed, conversation sessions, interface rebuilt (2026-08-09)
+
+Three operator-directed changes to the mobile interface, two of which crossed
+stop lines this spec owns and were executed as the M17 pattern.
+`BUILD_SPEC_MOBILE.md` §0.2 no longer reads "None": it names three amendments
+to its own §9 and nothing else.
+
+**Pairing is gone, and so is the machinery under it.** The origin and companion
+token are compiled in from `NOUS_ORIGIN` and `NOUS_COMPANION_TOKEN`, read only
+by `src/config.ts`. Removed rather than repaired: `src/auth/storage.ts`, the
+pairing screen, the `unpaired`/`paired` states, sign-out, and the
+`expo-secure-store` dependency — an enclave copy of bytes already in the bundle
+protects nothing, and §9 now forbids a second credential source outright. A
+build missing either value renders instructions and constructs no client, so an
+unconfigured app cannot make a request rather than making unauthenticated ones.
+The harness gained no code: `require_bearer = "always"`, the bearer dependency,
+and §5.1's route table are untouched, and `nous-provision show` now prints
+build exports instead of a pairing payload. The cost, accepted: the bundle
+holds a secret, which turns the existing EAS and App Store stop lines from
+posture into load-bearing exclusions, and rotation is now a rebuild.
+
+**Conversation sessions (§6.5a).** One tap opens a hands-free loop — listen,
+end the utterance on silence, transcribe, send, speak, listen again — and one
+tap or backgrounding leaves it. Auto-send and autoplay are now legal there and
+nowhere else; always-on capture was narrowed rather than lifted, and a wake
+word stays out entirely. The two pieces carrying the risk are pure and tested:
+`src/voice/vad.ts` decides utterance boundaries from metering levels alone, and
+`src/voice/conversation.ts` holds the session machine with injected
+collaborators. Its client is typed to `chat`, `transcribe`, and `speak`, so
+§9's unamended line on speech as a confirmation input is a compile-time
+property rather than a runtime check. Empty transcripts never send, any failure
+ends the session with its reason and queues nothing, and the transcript that
+was sent renders verbatim as the user turn — the compensating control for the
+review step the loop removes.
+
+**Interface.** Routes moved under `app/(tabs)/` for a real tab bar, `src/theme/`
+replaced the flat stylesheet with tokens resolved per colour scheme, and every
+screen was rebuilt on it. §6.4's inert rendering survived unchanged and is
+still pinned by test. `@expo/vector-icons` and `expo-haptics` were added as §2
+dependencies with an app-repo entry; animation stays on core `Animated`.
+
+**`expo-av` → `expo-audio`**, raised by the operator mid-work and confirmed
+from the release evidence: every other Expo package tracks the SDK at `~57.x`
+while `expo-av` sits at `16.0.8` with three consecutive no-change releases, and
+`expo-audio@57.0.3` is the module on the SDK line. The port sits behind an
+unchanged `VoiceAudio` interface. Metering now comes from `getStatus()` polling
+rather than an event, so the sampling clock is ours and is cleared on every
+recording exit path — a leaked interval would poll a stopped recorder for the
+life of the app, and there is a test for that.
+
+Green: 646 harness tests, `ruff` clean; 94 app tests, `tsc --noEmit`, ESLint,
+and Prettier clean. Owed: the physical ceremonies, which MB6 extends with one
+conversation session end to end and a revocation drill that now ends in a
+rebuild.
+
 ## Mobile voice UI is implemented; physical voice and MB5 gates remain open (2026-08-08)
 
 The activated MB5 voice UI is built in `nous-mobile`. A launch validation probe

@@ -1,22 +1,22 @@
-"""Operator surface for provisioning the mobile companion (MOBILE §6.3).
+"""Operator surface for building the mobile companion (MOBILE §4, §6.3).
 
-Displays the pairing payload once, for one-time manual transfer to the
-device. Nothing here writes: the companion token exists in the server's
-environment variable and, after pairing, the device enclave — and nowhere
-else. There is no persistence to delete afterwards because none is created.
+Prints the two environment exports the app build reads. Nothing here writes:
+the companion token exists in the server's environment variable and, after a
+build, in that build's binary — and nowhere else. There is no persistence to
+delete afterwards because none is created.
 
-Deviation from §6.3, recorded in `DECISIONS.md` 2026-08-07: the payload is
-printed rather than rendered as a QR code. Rendering one needs an encoder the
-harness allowlist has no package for, and *scanning* one needs a camera
-package the mobile spec's own §2 app allowlist does not contain — so QR would
-be two dependency amendments to save one paste.
+MB6 removed provisioning. This used to print a pairing payload to type into
+the app; the app has no pairing screen now, and the credential is compiled in
+from `NOUS_ORIGIN` and `NOUS_COMPANION_TOKEN`. `mint` is unchanged and is
+still how a rotation starts — the difference is that the rotation now ends in
+a rebuild rather than a re-pair.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import secrets
+import shlex
 import sys
 
 from harness.config import Settings, load
@@ -25,12 +25,18 @@ from harness.config import Settings, load
 TOKEN_BYTES = 32
 
 
-def payload(settings: Settings, origin: str) -> str:
-    """The single line the device is given. One origin, one token, nothing else."""
-    return json.dumps(
-        {"origin": origin, "companion_token": settings.server.companion_token},
-        separators=(",", ":"),
-        sort_keys=True,
+def build_env(settings: Settings, origin: str) -> dict[str, str]:
+    """What the app build reads (MOBILE §4). One origin, one token, nothing else."""
+    return {
+        "NOUS_ORIGIN": origin,
+        "NOUS_COMPANION_TOKEN": settings.server.companion_token,
+    }
+
+
+def exports(settings: Settings, origin: str) -> str:
+    """The same, as lines to paste into the build shell."""
+    return "\n".join(
+        f"export {name}={shlex.quote(value)}" for name, value in build_env(settings, origin).items()
     )
 
 
@@ -44,7 +50,7 @@ def default_origin(settings: Settings) -> str:
 
 
 def check_ready(settings: Settings) -> str | None:
-    """Why this deploy cannot pair a device yet, or None if it can."""
+    """Why this deploy cannot build a companion app yet, or None if it can."""
     server = settings.server
     if not server.companion_token_env:
         return (
@@ -68,15 +74,15 @@ def check_ready(settings: Settings) -> str | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Show the one-time pairing payload for the mobile companion."
+        description="Show the build environment for the mobile companion app."
     )
     parser.add_argument("--config", default="config.toml", help="path to config.toml")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    show = commands.add_parser("show", help="print the pairing payload for this deploy")
+    show = commands.add_parser("show", help="print the build exports for this deploy")
     show.add_argument(
         "--origin",
-        help="origin the device dials (default: the tailnet HTTPS name from config)",
+        help="origin the app dials (default: the tailnet HTTPS name from config)",
     )
     commands.add_parser("mint", help="print a fresh companion token to export; stores nothing")
 
@@ -87,7 +93,9 @@ def main() -> None:
         print(
             "\nExport this as the variable named by [server].companion_token_env, "
             "restart the harness, then run `show`.\n"
-            "Rotating it and restarting is also how a lost device is revoked.",
+            "Rotating it and restarting is also how a lost device is revoked — "
+            "but the app carries the old token in its binary, so revocation is "
+            "only complete once the phone is rebuilt (MOBILE §6.3).",
             file=sys.stderr,
         )
         return
@@ -99,11 +107,11 @@ def main() -> None:
         raise SystemExit(1)
 
     origin = args.origin or default_origin(settings)
-    print(f"origin:  {origin}")
-    print(f"payload: {payload(settings, origin)}")
+    print(exports(settings, origin))
     print(
-        "\nEnter this in the app's pairing screen once. It is not written anywhere;\n"
-        "run this command again if you need it.",
+        "\nPaste these into the shell that runs `npx expo run:ios` in nous-mobile.\n"
+        "They are not written anywhere; run this command again if you need them.\n"
+        "The token ends up in the app binary, so build locally and never through EAS.",
         file=sys.stderr,
     )
 

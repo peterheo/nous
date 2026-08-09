@@ -40,6 +40,12 @@ services:
       - "8321"
     environment:
       - HARNESS_TOKEN=${HARNESS_TOKEN:-}
+      # The mobile companion credential (BUILD_SPEC_MOBILE §5.1). Named by
+      # [server].companion_token_env; the value lives only here and, since MB6,
+      # compiled into the phone's build — there is no enclave copy. Rotating it
+      # and restarting locks a lost device out; giving access back needs a
+      # rebuild of the app (§6.3).
+      - COMPANION_TOKEN=${COMPANION_TOKEN:-}
       # LangGraph's transitive langsmith client must never emit telemetry.
       - LANGSMITH_TRACING=false
       - LANGCHAIN_TRACING_V2=false

@@ -13,8 +13,8 @@ bearer_token_env = "HARNESS_TOKEN"
 # because the proxy reaches the localhost bind. Naming a companion token
 # (the device credential, BUILD_SPEC_MOBILE §5.1) requires "always", and the
 # variable it names must actually be exported — both are checked at startup.
-require_bearer = "auto"
-companion_token_env = ""
+require_bearer = "always"
+companion_token_env = "COMPANION_TOKEN"
 
 [llm]
 base_url = "http://peter-sys:11235"
