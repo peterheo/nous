@@ -220,6 +220,10 @@ skill has each registration point and what it rejects.
   always this, not a broken `web_search` — tools live in the task loop.
 - Before agreeing an external provider is at fault, measure our own layer — the
   secret detector once scored ordinary markdown links as credentials.
+- Probe a prompt change against a context carrying core memory *and* retrieval.
+  A bare probe is easier than production and will approve wording that fails
+  live: the no-tools clause passed one and still answered "check a weather app
+  on your iPhone" — core memory talking.
 
 ## Tests
 

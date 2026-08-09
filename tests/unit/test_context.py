@@ -312,8 +312,21 @@ def test_the_no_tools_clause_refuses_plainly_and_names_the_one_path_that_can_act
 
     # But the model must not offer to start one. Origination stays the human's
     # (design v6 §3), and a chat turn has no path to `POST /task`; a promise it
-    # cannot keep is the failure this assertion exists to prevent.
-    assert "cannot start" in clause
+    # cannot keep is the failure this assertion exists to prevent. Probing the
+    # deployed model found this is not theoretical — a bare imperative form of
+    # this clause produced "Would you like me to set that up for you?".
+    assert "offer to start" in clause
+
+    # And it must not send the user elsewhere, which is the refusal script the
+    # clause displaces: the first deployed wording still answered the weather
+    # question with "check a reliable weather service or app".
+    assert "check a website" in clause
+
+    # The live/real-time categories are named because a general instruction did
+    # not beat the model's "I can't provide real-time information" script —
+    # measured against a context carrying core memory and retrieval, which is
+    # the only place the relapse reproduced.
+    assert "real-time" in clause
 
     # Nothing to route around when a tool is actually on offer.
     assert "task" not in TOOLS_OFFERED_CLAUSE.lower()

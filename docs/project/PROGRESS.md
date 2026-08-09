@@ -20,11 +20,29 @@ The wording stops short deliberately: the model may name the task route but not
 offer to take it. Origination is the human's under v6 §3 and the chat path
 cannot reach `POST /task`, so "I'll make that a task" would be a promise the
 runtime cannot keep — the same defect class as the simulated `Action:` blocks
-the first amendment removed. `tests/unit/test_context.py` pins all three
-properties and was written failing first; it caught nothing new, which is the
-point of adding it now rather than after the next edit. Suite 647 passed, ruff
-and format clean. Declined again, and recorded: offering `web_search` on chat
-turns.
+the first amendment removed.
+
+It took three wordings and two probes, and the failures are the useful part.
+The first wording deployed green and did nothing: the live weather question
+still answered "check a weather service or app". A bare imperative fixed that
+and immediately produced "Would you like me to set that up for you?" — the
+offer the path cannot honor. Worse, the probe that chose it was assembling
+without core memory or retrieval, so it passed a question production was still
+failing; the tell was the live reply saying "on your iPhone", which is core
+memory talking. Re-probed against the real context, the model's "I cannot
+provide real-time information" reflex needed the categories named outright —
+weather, news, prices, page state. Real-time violations went 2 of 4 → 1 of 4,
+and the survivor answers from retrieved memory rather than refusing, which is
+different behavior. Live through `POST /chat`, the original question now names
+the task route 3 for 3.
+
+The durable lesson, added to the spec and the module: probe a prompt against a
+context carrying core memory and retrieval, or the probe is easier than
+production and will approve a wording that does not work. `tests/unit/
+test_context.py` pins the properties rather than the prose and was written
+failing first. Suite 647 passed, ruff and format clean, deployed and verified
+live. Declined and recorded: offering `web_search` on chat turns, and an
+infrastructure-side guarantee by post-processing model output.
 
 ## MB7: task origination from the device (2026-08-09)
 

@@ -17,23 +17,43 @@ into a system that has one and uses it 71 times.
 
 **What the clause now does.** It still demands a plain refusal and still
 forbids describing or simulating an action — that half is unchanged and is now
-pinned by test rather than by the spec alone. Added: when a durable task could
-do the thing, say so and say the user can ask for it to be run as one.
+pinned by test rather than by the spec alone. Added: the task route is named
+up front, the live/real-time categories are named explicitly, and pointing the
+user at a website or app is forbidden.
 
-**What it MUST NOT do, and why the wording is careful.** It must not offer to
-start the task. Origination stays the human's under design-doc v6 §3's closed
-threefold rule, and the chat path has no route to `POST /task` — a model that
-says "I'll make that a task" has promised something the runtime cannot
-deliver, which is the same class of defect as the simulated `Action:` blocks
-the first amendment removed. The clause says "you cannot start a task
-yourself" for that reason.
+**What it MUST NOT do.** It must not offer to start the task. Origination
+stays the human's under design-doc v6 §3's closed threefold rule, and the chat
+path has no route to `POST /task` — a model that says "I'll make that a task"
+has promised something the runtime cannot deliver, the same defect class as
+the simulated `Action:` blocks the first amendment removed.
 
-`tests/unit/test_context.py` now asserts all three properties (plain refusal
-preserved, alternative named, no offer to take it) rather than the prose,
-which stays the spec's to own. Not taken: widening `router/rules.py` to offer
-`web_search` on chat turns — that contradicts §6.1 step 2 and puts an
-`external`, credential-required tool on a read-only path; it needs the M17
-pattern and evidence, not a convenience edit.
+**The wording was measured, and the first two attempts failed.** Appending the
+alternative as a trailing permission changed nothing: the deployed build still
+answered "check a reliable weather service or app". A bare imperative fixed
+that and broke the other half — "Would you like me to set that up for you?",
+the offer this path cannot honor. Leading with the capability and naming both
+failure modes held.
+
+**And the first probe lied, which is the part worth keeping.** It assembled
+without core memory or retrieval, so it passed the weather question while
+production still failed it — the live reply said "check a weather service or
+app *on your iPhone*", which is core memory talking. Re-probed against the
+real context, the model's "I cannot provide real-time information" script
+turned out to need the categories named: weather, news, prices, page state.
+That took real-time violations from 2 of 4 to 1 of 4, and the survivor is the
+model answering from retrieved memory rather than refusing — different
+behavior, not this failure. Live through `POST /chat`, the original question
+now names the task route 3 for 3. **Probe prompts against a context carrying
+core memory and retrieval, or the probe is easier than production.**
+
+`tests/unit/test_context.py` pins the properties (plain refusal preserved,
+alternative named, no offer to take it, no redirect elsewhere, real-time
+categories named) rather than the prose, which stays the spec's to own. Not
+taken: widening `router/rules.py` to offer `web_search` on chat turns — that
+contradicts §6.1 step 2 and puts an `external`, credential-required tool on a
+read-only path; it needs the M17 pattern and evidence, not a convenience edit.
+Also not taken: an infrastructure-side guarantee by post-processing model
+output. Prompts stay probabilistic, and that is a larger change than this.
 
 ## MB7: the app may originate tasks (2026-08-09)
 

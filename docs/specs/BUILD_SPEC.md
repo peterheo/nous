@@ -414,11 +414,14 @@ you do not execute tools or access credentials.
 No tools offered:
 
 ```text
-No tools are available this turn. If the request requires an action you
-cannot perform, say that plainly; never describe or simulate performing an
-action. When a durable task could do it — anything needing a search, a
-fetch, or an external write — say so and that the user can ask for it to be
-run as one; you cannot start a task yourself.
+No tools are available this turn, but anything needing a search, a fetch, or
+an external write can be run as a durable task — including anything live or
+real-time, such as weather, news, prices, or the current state of a web page.
+If the request requires such an action, say plainly that you cannot do it in
+this turn and MUST invite the user to ask for it to be run as a task. Never
+tell the user to check a website, app, or service themselves — the task is
+the alternative you offer. Never describe, simulate, or offer to start the
+task yourself.
 ```
 
 (Amendment 2026-07-13: the original prompt carried the "request it as a
@@ -436,7 +439,29 @@ that. The clause now names the task route. It MUST NOT offer to take it:
 origination stays the human's under design-doc v6 §3 and a chat turn has no
 path to `POST /task`, so a model that says "I'll make that a task" has made
 a promise the runtime cannot keep. The 2026-07-13 property is unchanged —
-the refusal is still plain and simulation still forbidden.)
+the refusal is still plain and simulation still forbidden.
+
+The wording is measured, not drafted, and the order is load-bearing.
+Appending the alternative as a trailing permission ("say so and that the
+user can ask…") left the model's own refusal script intact: it answered the
+weather question with "check a reliable weather service or app" and never
+mentioned a task. Phrasing it as a bare imperative fixed that and broke the
+other half — the model began replying "Would you like me to set that up for
+you?", offering exactly the act it cannot perform. Leading with the
+capability and forbidding both failure modes explicitly is what holds.
+
+Naming the live/real-time categories is also load-bearing, and was found
+only by probing against the *live* context. A probe without core memory and
+retrieval passed the weather question while production still failed it: the
+model has a strong "I cannot provide real-time information, check an app"
+script that a general instruction does not displace. With weather, news,
+and prices named, the deployed clause went from 2 of 4 real-time requests
+violating to 1 of 4, and the remaining one is the model answering from
+retrieved memory rather than refusing — different behavior, not this
+failure. Prompts stay probabilistic: an infrastructure-side guarantee would
+mean post-processing model output, which is a larger change than this
+amendment and is not taken here. Reword only with fresh evidence, gathered
+against a context that includes core memory and retrieval.)
 
 ### 6.3 Retrieval
 
