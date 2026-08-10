@@ -19,7 +19,9 @@ from typing import Literal
 from harness.config import ContextSettings, estimate_tokens
 from harness.llm.client import Message
 
-ContextKind = Literal["core_memory", "session_summary", "retrieved_memory", "tool_observation"]
+ContextKind = Literal[
+    "core_memory", "session_summary", "retrieved_memory", "tool_observation", "task_result"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +38,10 @@ _LABELS: dict[ContextKind, tuple[str, str]] = {
     "session_summary": ("SESSION SUMMARY", "session_summary"),
     "retrieved_memory": ("RETRIEVED MEMORY", "retrieved_memory"),
     "tool_observation": ("TOOL OBSERVATION", "tool_observation"),
+    # Work this conversation started and the harness completed. Trusted
+    # like the system's own record because it is one: the status and the
+    # stored result come from the tasks row, never from model prose.
+    "task_result": ("TASK", "own_task"),
 }
 
 
@@ -86,6 +92,7 @@ def assemble(
     recent_turns: list[Message] | None = None,
     retrieved_memories: list[ContextItem] | None = None,
     tool_observations: list[ContextItem] | None = None,
+    task_results: list[ContextItem] | None = None,
     current_instant: str | None = None,
 ) -> list[Message]:
     """Return ordered messages, dropping the lowest-priority optional blocks first.
@@ -108,12 +115,19 @@ def assemble(
         [_render(item) for item in retrieved_memories or []], settings.retrieval, newest=False
     )
     observations = [_render(item) for item in tool_observations or []]
+    own_tasks = _within_category_budget(
+        [_render(item) for item in task_results or []], settings.task_results, newest=False
+    )
 
     core = _within_category_budget(core, settings.core_memory, newest=False)
     summary = _within_category_budget(summary, settings.session_summary, newest=False)
 
     # Layout is fixed, while admission follows §6.2 preservation priority:
-    # observations, core, recent turns, retrieval, then summary. Turns are
+    # observations, core, own tasks, recent turns, retrieval, then summary.
+    # Own tasks sit above turns and retrieval because they answer the question
+    # the follow-up turn is usually asking — the result of work this
+    # conversation started — and dropping one silently reproduces the failure
+    # that motivated the block (2026-08-09). Turns are
     # admitted newest-first and stop at the first non-fitting turn so history
     # is always a contiguous suffix, never older turns bridging a gap.
     fixed_cost = estimate_tokens(system_message["content"]) + max(
@@ -123,6 +137,7 @@ def assemble(
     admitted: dict[str, list[Message]] = {
         "observations": [],
         "core": [],
+        "own_tasks": [],
         "turns": [],
         "retrieval": [],
         "summary": [],
@@ -130,6 +145,7 @@ def assemble(
     for name, candidates in (
         ("observations", observations),
         ("core", core),
+        ("own_tasks", own_tasks),
         ("turns", turns),
         ("retrieval", retrieval),
         ("summary", summary),
@@ -156,6 +172,7 @@ def assemble(
         *(message["content"] for message in admitted["summary"]),
     ]
     context_parts = [
+        *(message["content"] for message in admitted["own_tasks"]),
         *(message["content"] for message in admitted["retrieval"]),
         *(message["content"] for message in admitted["observations"]),
     ]

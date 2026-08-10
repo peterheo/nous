@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -72,6 +73,13 @@ answer from memory or guess when the answer must be current, and never tell the
 user to check a website, app, or service themselves. Anything you can answer
 from this conversation and the memory provided, answer directly."""
 
+OWN_TASKS_CLAUSE = """A TASK block is work this conversation already started, and its result is an
+answer you obtained — report it directly when the user asks for it or follows
+up, and never repeat the work or say you cannot get it. A task still running
+means the answer is not ready yet: say that plainly and that you will have it
+when they ask again. Never send the user elsewhere for something a finished
+task already answered."""
+
 NO_TOOLS_CLAUSE = """No tools are available this turn, but anything needing a search, a fetch, or
 an external write can be run as a durable task — including anything live or
 real-time, such as weather, news, prices, or the current state of a web page.
@@ -106,6 +114,30 @@ CONTROL_SCHEMA: dict[str, Any] = {
 }
 
 _log = get_logger("api")
+
+
+def _render_own_task(task: Any) -> str:
+    """Render one of this session's tasks for context.
+
+    From the durable row, never model prose: the status is the state machine's
+    and `result` is what the agent loop committed. A failed task's result is a
+    diagnostic JSON envelope meant for the operator — surfacing it verbatim
+    puts a blob in front of the model, so a failure is stated in words and the
+    detail is left to `nous status`.
+    """
+    lines = [f"goal={task.goal}", f"status={task.status}"]
+    if task.status in {"failed", "cancelled", "expired"}:
+        reason = ""
+        try:
+            reason = str(json.loads(task.result or "{}").get("reason", ""))
+        except (ValueError, AttributeError):
+            reason = ""
+        lines.append(f"did not finish{f': {reason}' if reason else ''}")
+    elif task.result:
+        lines.append(f"result: {task.result}")
+    else:
+        lines.append("still working; no result yet")
+    return "\n".join(lines)
 
 
 async def generate_response(
@@ -315,6 +347,7 @@ def _assemble_messages(
     retrieved: list[ContextItem],
     message: str,
     auto_task: bool,
+    own_tasks: list[ContextItem],
 ) -> list[Message]:
     # Every context block below is scoped to the session's partition.
     core_value = core.served(services.database, partition=session.partition)
@@ -329,6 +362,8 @@ def _assemble_messages(
         clauses.append(TOOLS_OFFERED_CLAUSE)
     if auto_task:
         clauses.append(AUTO_TASK_CLAUSE)
+    if own_tasks:
+        clauses.append(OWN_TASKS_CLAUSE)
     tool_clause = "\n\n".join(clauses) if clauses else NO_TOOLS_CLAUSE
     return assemble(
         settings=settings.context,
@@ -344,6 +379,7 @@ def _assemble_messages(
             if summary_value
             else None
         ),
+        task_results=own_tasks,
         recent_turns=[{"role": turn.role, "content": turn.content} for turn in turns],
         retrieved_memories=retrieved,
         current_instant=current_instant_block(),
@@ -378,6 +414,11 @@ def build_router(services: Services) -> APIRouter:
         # origination stays off the shortest turns.
         auto_task = settings.chat.auto_task and not is_transient_smalltalk(request.message)
 
+        own_tasks = [
+            ContextItem("task_result", task.task_id, _render_own_task(task))
+            for task in tasks.session_tasks(database, session.session_id)
+        ]
+
         messages = _assemble_messages(
             services,
             settings=settings,
@@ -387,6 +428,7 @@ def build_router(services: Services) -> APIRouter:
             retrieved=retrieved,
             message=request.message,
             auto_task=auto_task,
+            own_tasks=own_tasks,
         )
 
         originated: TaskRef | None = None
@@ -423,7 +465,7 @@ def build_router(services: Services) -> APIRouter:
             originated = TaskRef(task_id=task.task_id, goal=task.goal)
             return (
                 f"I can't do that in this turn, so I started a task for it: {task.task_id}. "
-                "Ask me for its status whenever you like."
+                "Ask me again in a moment and I'll tell you what it found."
             )
 
         reply = await generate_response(

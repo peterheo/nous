@@ -1,5 +1,51 @@
 # Progress
 
+## Chat can see the work it started (2026-08-09)
+
+Reported from real use: chat said "Ask me for its status whenever you like",
+the operator did, and it answered *"You'll need to check a weather app or
+website directly."* The task had **completed**, with the Falls Church forecast
+stored in `tasks.result` — core memory had even supplied the location. The
+answer existed and was unreachable.
+
+Two defects, one of them a promise:
+
+1. **The origination reply promised a capability that did not exist.** Chat
+   had no task-status tool and no task context; `CHAT_TOOLS` is eight local
+   builtins, none of which read the store. That sentence is the failure class
+   already tracked in `CLAUDE.md` — a message naming an alternative the system
+   cannot honor.
+2. **The chat turn could not see task state at all.** A follow-up about a
+   running or finished task was unanswerable by construction, so the model
+   degraded to a refusal — reaching for the forbidden "check a weather app"
+   even with `AUTO_TASK_CLAUSE` present, because that clause governs the
+   original refusal, not "you already started one".
+
+**Augment, not repair:** the missing thing was a capability. `BUILD_SPEC.md`
+§6.2 gains a `[task results]` block carrying this session's recent tasks —
+goal, status, and the stored result — rendered from the durable row, never
+model prose, and travelling in the user-role context message under the
+2026-07-13 template rule. Budget `[context].task_results` (1200). In the
+preservation order it sits above recent turns and retrieval and below core
+memory: it answers the question a follow-up is usually asking, and dropping it
+silently reproduces the failure that motivated it. `OWN_TASKS_CLAUSE` tells the
+model these are answers it already obtained, that a running task means "not
+ready yet", and never to send the operator elsewhere for something a finished
+task answered. The origination sentence now promises only what the block makes
+true.
+
+A failed task's `result` is a diagnostic JSON envelope for the operator, so it
+is stated in words rather than surfaced verbatim; the detail stays in
+`nous status`.
+
+**Verified live in the session that failed.** The same follow-up now returns
+the forecast. Also found while probing, and *not* fixed here: a fresh weather
+task failed with `plan rejected: P5_REVISION_CHANGES_…` where an identical
+goal had completed twenty minutes earlier — an agent-loop plan-validator
+issue, unrelated to chat, and the next thing to look at. Its side effect is
+visible in this feature: given a failed prior task the model starts another
+rather than reporting, which is defensible but spends the per-session cap.
+
 ## Chat tools and origination are live, after two live-only defects (2026-08-09)
 
 Deployed and verified on peter-sys; `[chat].auto_task` is true in production

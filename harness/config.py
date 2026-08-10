@@ -65,6 +65,8 @@ class ContextSettings(_Config):
     session_summary: int = Field(default=1200, ge=0)
     recent_turns: int = Field(default=8000, ge=0)
     retrieval: int = Field(default=800, ge=0)
+    # Results of tasks this conversation started (§6.2, amended 2026-08-09).
+    task_results: int = Field(default=1200, ge=0)
     current_request_reserved: int = Field(default=4000, ge=0)
 
 

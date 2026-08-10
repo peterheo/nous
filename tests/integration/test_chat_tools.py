@@ -190,3 +190,58 @@ def test_a_turn_with_neither_capability_still_names_the_task_route(database, fak
     assert fake_llm.chat_calls, "a smalltalk turn still answers"
     system = fake_llm.chat_calls[0][0]["content"]
     assert "durable task" in system
+
+
+def test_a_finished_task_is_answerable_on_the_next_turn(database, fake_llm, trace_id):
+    """The promise the origination reply makes must be one the turn can keep.
+
+    A task ran, produced an answer, and stored it. Chat could not see task
+    state at all, so "tell me whenever you're ready" was unanswerable by
+    construction and the model degraded to "check a weather app" — with the
+    answer sitting in the database the whole time.
+    """
+    from harness.config import AgentSettings as Budgets
+
+    task = tasks.create(
+        database,
+        goal="what is the weather tomorrow",
+        budgets=Budgets().budget_snapshot(),
+        session_id=None,
+        trace_id=trace_id,
+        enqueue=False,
+    )
+    rounds(fake_llm, {"action": "respond", "response": "ok"})
+    client = client_for(database, fake_llm, auto_task=True)
+    session_id = client.post("/chat", json={"message": ASK}).json()["session_id"]
+
+    # A task in this session that has finished with an answer.
+    finished = tasks.create(
+        database,
+        goal="what is the weather tomorrow",
+        budgets=Budgets().budget_snapshot(),
+        session_id=session_id,
+        trace_id=trace_id,
+        enqueue=False,
+    )
+    tasks.transition(database, finished.task_id, "planning", trace_id=trace_id)
+    tasks.transition(database, finished.task_id, "running", trace_id=trace_id)
+    tasks.transition(
+        database,
+        finished.task_id,
+        "completed",
+        trace_id=trace_id,
+        result="High near 96F with afternoon thunderstorms.",
+    )
+
+    fake_llm.structured_calls.clear()
+    rounds(fake_llm, {"action": "respond", "response": "Here it is."})
+    client.post(
+        "/chat", json={"message": "tell me whenever you're ready", "session_id": session_id}
+    )
+
+    context = "\n".join(m["content"] for m in fake_llm.structured_calls[0][1])
+    assert "High near 96F with afternoon thunderstorms." in context, (
+        "the answer never reached the model"
+    )
+    assert finished.task_id in context
+    assert task.task_id not in context, "a task from another session must not leak in"

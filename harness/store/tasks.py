@@ -376,6 +376,25 @@ def count_for_session(database: Database, session_id: str) -> int:
     return int(row["total"])
 
 
+def session_tasks(database: Database, session_id: str, *, limit: int = 3) -> list[Task]:
+    """Recent tasks started from one conversation, newest first.
+
+    Chat's window onto work it started. Unlike `prior_session_context`, which
+    is anchored to a running task and terminal-only, this includes unfinished
+    ones: "still working on it" is the honest answer to a follow-up, and
+    without it the turn cannot distinguish running from failed.
+    """
+    if limit <= 0:
+        return []
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            "SELECT * FROM tasks WHERE session_id = ? "
+            "ORDER BY created_at DESC, task_id DESC LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+    return [_task(row) for row in rows]
+
+
 def prior_session_context(database: Database, task_id: str, *, limit: int = 3) -> list[Json]:
     """Return bounded terminal task and successful-action context from the same session."""
     if limit <= 0:

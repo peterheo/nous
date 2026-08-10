@@ -360,6 +360,19 @@ Pipeline (synchronous):
    overflow, drop blocks in the priority order of design doc §6.2. MUST NOT
    truncate the current request.
 
+   (Amendment 2026-08-09 — own-task results.) The order gains a
+   `[task results]` block carrying tasks this session started: goal, status,
+   and the stored `result` when one exists. It is rendered from the durable
+   `tasks` row — the status from the state machine, the result from what the
+   agent loop committed — never from model prose, and it travels in the
+   user-role context message with retrieval under the 2026-07-13 rule. Its
+   budget is `[context].task_results`. In the §6.2 preservation order it sits
+   above recent turns and retrieval and below core memory: it answers the
+   question a follow-up turn is usually asking, and dropping it silently
+   reproduces the failure that motivated it — a completed task's answer sat in
+   the database while the turn told the operator to check a weather app
+   (`build_history/chat/verification/`, 2026-08-09).
+
    (Amendment 2026-07-13 — template safety.) The block order is normative
    over the CONCATENATED content, not over message boundaries. The
    assembled list MUST contain exactly one system-role message, at index
