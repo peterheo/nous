@@ -1,0 +1,17 @@
+[Unit]
+Description=llama.cpp generation server (Muse-Glimmer-30B, port 11235)
+After=network-online.target
+Wants=network-online.target
+# Both units bind :11235 and both want the whole GPU; only one may ever run.
+Conflicts=llama-gen.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /root/run-muse.sh
+Environment=PATH=/root/llama.cpp/build/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=HOME=/root
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

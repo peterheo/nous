@@ -1,0 +1,41 @@
+#!/bin/bash
+# Muse-Glimmer-30B generation server, port 11235.
+#
+# Requires the local llama.cpp patch that teaches the Muse Glimmer chat handler
+# to honour response_format json_schema — without it llama.cpp builds no
+# grammar for this template and every structured Nous call comes back as prose.
+# The patch lives at nous/deploy/patches/llama.cpp-muse-glimmer-response-format.patch
+# and must be re-applied after any llama.cpp update.
+#
+# Do NOT add --chat-template: overriding the native template restores grammars
+# but makes the model emit its raw " to=self<|message|>" channel markup and
+# chain-of-thought into plain chat replies.
+#
+# This model reasons before every answer and bills it to max_tokens, so
+# config.toml keeps [llm] reasoning_headroom_tokens = 4096.
+
+llama-server \
+  --model /root/models/muse-glimmer-30b/Muse-Glimmer-30B-UD-Q4_K_XL.gguf \
+  --n-gpu-layers 999 \
+  --ctx-size 32768 \
+  --parallel 2 \
+  --kv-unified \
+  --spec-type draft-dflash \
+  --spec-draft-model /root/models/muse-glimmer-30b/dflash-kquant.gguf \
+  --spec-draft-ngl 999 \
+  --ubatch-size 1024 \
+  --spec-draft-type-k q8_0 \
+  --spec-draft-type-v q8_0 \
+  --flash-attn on \
+  --cache-type-k q8_0 \
+  --cache-type-v q8_0 \
+  --temp 0.6 \
+  --top-p 0.95 \
+  --top-k 20 \
+  --min-p 0.00 \
+  --repeat-penalty 1.0 \
+  --jinja \
+  --no-mmproj \
+  --no-context-shift \
+  --host 0.0.0.0 \
+  --port 11235

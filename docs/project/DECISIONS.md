@@ -1,5 +1,52 @@
 # Decisions
 
+## The generation model is Muse-Glimmer-30B, on a patched llama.cpp (2026-08-10)
+
+Operator direction, after the structured-output outage earlier the same day:
+*"I want to use the muse model though."* The blocker was not configuration.
+llama.cpp b10356 routes this model's template to a dedicated handler
+(`common/chat.cpp:common_chat_params_init_muse_glimmer`) that decides
+constraint with one line — `include_grammar = has_tools && tool_choice !=
+NONE` — and never reads `inputs.json_schema`. Nous sends a schema and no tools,
+so no grammar was built and structured calls returned prose. No server flag
+reaches that.
+
+**Rejected: overriding the chat template.** `--chat-template chatml` does
+restore grammars, and structured calls became clean and cheap (a valid plan in
+246 tokens, no reasoning at all). It fails on the plain path: prompted outside
+its native format the model emits its own channel markup as literal text, so a
+chat reply came back as `to=self<|message|>` followed by raw chain-of-thought.
+Nous ends every chat turn with a plain call, so this was disqualifying.
+
+**Adopted: a local llama.cpp patch**, kept at
+`deploy/patches/llama.cpp-muse-glimmer-response-format.patch` and re-applied
+after any llama.cpp update. It ports `response_format` support from the GPT-OSS
+handler, which is the same shape of channel format: derive
+`has_response_format` from `inputs.json_schema`, fold it into
+`include_grammar`, bind the final `to=user<|message|>` channel to the schema,
+resolve its refs, and make the grammar non-lazy when a schema is required.
+Reasoning is untouched — the rule is `zero_or_more(start + analysis) + start +
+response_format`, so the model still thinks on `to=self` turns and only the
+final message is constrained. Verified: the one-document probe returns exactly
+that document with reasoning intact and separated into `reasoning_content`.
+
+`[llm] reasoning_headroom_tokens` moves to **4096**, the value measured the
+same day; at 900 the plan cap is still consumed entirely by reasoning. The
+server is now `llama-muse.service` (`/root/run-muse.sh`), which `Conflicts=`
+with `llama-gen.service` because both bind :11235 and both want the whole GPU.
+`llama-gen.service` is disabled but intact, and reverting is: enable it,
+disable this one, set the headroom back to 0.
+
+**Two costs accepted, both the model's and neither fixable here.** A
+chat-originated task ran 5m04s against Qwen's 41s on the same goal, because
+every structured call now reasons first — which makes `[chat]
+inline_task_wait_s = 45` almost always expire into its fallback sentence.
+And its control decisions are worse: "Hey Nous, good afternoon!" was answered
+with `start_task`, and the resulting task made an `mcp.exa.get_contents` call
+before being cancelled by hand. "thanks!" still answers directly. Neither is a
+harness defect; both are reasons to reconsider the model rather than the
+plumbing.
+
 ## Reasoning room is added to an output budget, never taken out of one (2026-08-10)
 
 Occasioned by an outage: port 11235 was serving a model the harness was not

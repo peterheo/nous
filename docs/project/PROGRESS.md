@@ -1,5 +1,35 @@
 # Progress
 
+## Muse-Glimmer runs the harness, on a patched llama.cpp (2026-08-10)
+
+Operator direction after the morning's outage: use the Muse model. The blocker
+was in llama.cpp, not in configuration — b10356 routes this template to a
+dedicated handler that builds a grammar only when *tools* are offered and never
+reads `inputs.json_schema`, so Nous, which sends a schema and no tools, got no
+constraint at all.
+
+The cheap fix was tried first and rejected on evidence. `--chat-template chatml`
+restores grammars and makes structured calls cheap — a valid plan in 246 tokens
+with no reasoning — but prompted outside its native format the model writes its
+own channel markup into plain replies: `to=self<|message|>` followed by raw
+chain-of-thought. Chat turns end in a plain call, so that was disqualifying.
+
+What shipped is a 15-line port of `response_format` support from the GPT-OSS
+handler, which is the same shape of channel format, kept as a patch file in
+`deploy/patches/` for re-application after any llama.cpp update. Only the final
+`to=user` message is constrained, so reasoning still happens on `to=self` turns
+and arrives separated in `reasoning_content`. `reasoning_headroom_tokens` — built
+earlier the same day — carries the thinking cost at 4096. The server is now
+`llama-muse.service`, which `Conflicts=` with `llama-gen.service` since both bind
+:11235 and want the whole GPU; the Qwen unit is disabled but intact for rollback.
+
+Verified live: `task_941c51a4`, the weather goal, completed across 5 steps and
+2 tool calls with no failures or revisions. Offline suite 662 passed. Two costs
+are real and recorded in DECISIONS.md: the same goal took 5m04s against Qwen's
+41s, which makes `[chat] inline_task_wait_s = 45` almost always fall back; and
+the model answered "Hey Nous, good afternoon!" with `start_task`, spawning a
+task that made an external call before being cancelled by hand.
+
 ## Structured output survives a model it was not configured for (2026-08-10)
 
 Reported from use: *"Nous just failed."* `task_60e1b620` died in planning with
