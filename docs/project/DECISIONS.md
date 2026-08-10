@@ -1,5 +1,42 @@
 # Decisions
 
+## A task that cannot replan parks and asks, instead of dying (2026-08-09)
+
+Operator direction, after a live weather task died on
+`P5_REVISION_CHANGES_NOTHING` having twice fetched the forecast it needed. The
+mechanism: the loop dispatched `mcp.exa.get_contents` twice with an identical
+`arguments_hash`, so no criterion could newly be satisfied and there was
+nothing for a revision to change; the model re-committed the plan in force,
+P5 rejected it with a repair prompt, the model produced the same plan again,
+and `plan.produce` failed the task on its second rejection
+(`agent/graph.py:1462`).
+
+The guard was working — it exists so a task does not spend `max_plan_revisions`
+on unchanged plans — but the outcome it was written to prevent happened anyway:
+the task died having attempted no repair, and threw away completed receipts.
+
+**A revision that cannot be made workable now parks at `waiting_for_user`**
+with a question naming what blocked it and what would help. A *first* plan that
+cannot be written still fails: nothing has been earned, and a goal that cannot
+be planned at all is a different problem. `tasks.park_for_guidance` follows
+`route_external_ambiguity`, which already parks with its explanation in
+`result`; `reply` already resumes from `waiting_for_user`, so no new state and
+no second resume path. It composes with the chat task block shipped the same
+day: the next chat turn reports the question rather than the operator finding a
+dead task.
+
+Two integration tests were asserting `status in TERMINAL_STATUSES` — the
+mechanism, not the guarantee. Their stated property is that a model which keeps
+reproducing the plan still stops and still says why, which parking preserves;
+they now assert that.
+
+**Not fixed, and separable:** why the model re-commits an identical plan at
+all, and why the loop re-dispatched the same call with the same arguments. Both
+are prompt-behaviour questions on a nondeterministic failure — an identical
+goal completed twenty minutes earlier — so neither can be made to fail on
+demand yet, and under the rule adopted the same day a prompt change is not done
+until probed live.
+
 ## Chat can see the work it started (2026-08-09)
 
 Reported from real use: chat said "Ask me for its status whenever you like",

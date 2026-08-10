@@ -970,3 +970,34 @@ def test_a_batch_wider_than_one_cannot_carry_confirmation_authority(
             trace_id=trace_id,
         )
     assert tasks.list_actions(database, running.task_id) == [], "a refused batch writes no rows"
+
+
+def test_a_task_that_cannot_replan_parks_instead_of_dying(database, trace_id):
+    """A stuck task keeps its receipts and asks (DECISIONS.md 2026-08-09).
+
+    Failing threw away work already done and told the operator nothing they
+    could act on: a weather task died on `P5_REVISION_CHANGES_NOTHING` having
+    twice fetched the forecast it needed. The park is resumable through the
+    reply path that already exists.
+    """
+    task = tasks.create(
+        database,
+        goal="what is the weather tomorrow",
+        budgets=AgentSettings().budget_snapshot(),
+        trace_id=trace_id,
+        enqueue=False,
+    )
+    tasks.transition(database, task.task_id, "planning", trace_id=trace_id)
+    tasks.transition(database, task.task_id, "running", trace_id=trace_id)
+
+    parked = tasks.park_for_guidance(
+        database, task.task_id, question="I could not change the plan.", trace_id=trace_id
+    )
+
+    assert parked.status == "waiting_for_user"
+    assert parked.result == "I could not change the plan."
+    assert "guidance_requested" in [e.type for e in events.list_events(database)]
+
+    # Resumable: the reply path already owns waiting_for_user -> running.
+    resumed = tasks.reply(database, task.task_id, "try a different source", trace_id=trace_id)
+    assert resumed.status == "running"

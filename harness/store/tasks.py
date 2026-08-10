@@ -2071,6 +2071,51 @@ def route_external_ambiguity(database: Database, action_id: str, *, trace_id: st
     return _task(updated)
 
 
+def park_for_guidance(database: Database, task_id: str, *, question: str, trace_id: str) -> Task:
+    """Stop a task that cannot proceed on its own and ask the operator.
+
+    The alternative is failing, which throws away receipts already earned and
+    tells the operator nothing they can act on — a weather task died this way
+    on 2026-08-09 having twice fetched the forecast it needed. Parking keeps
+    the work resumable through the reply path that already exists, and the
+    question rides `result` so every surface that shows a task shows it.
+
+    Deliberately not a new waiting state: `waiting_for_user` already means
+    "the human is the next mover", and `reply` already resumes from it.
+    """
+    now = utc_now()
+    with transaction(database) as connection:
+        row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        old_status = row["status"]
+        if "waiting_for_user" not in LEGAL_TRANSITIONS.get(old_status, frozenset()):
+            raise IllegalTransition(f"illegal task transition: {old_status} -> waiting_for_user")
+        connection.execute(
+            "UPDATE tasks SET status = 'waiting_for_user', result = ?, version = version + 1, "
+            "updated_at = ? WHERE task_id = ?",
+            (question, now, task_id),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=row["session_id"],
+            task_id=task_id,
+            event_type="guidance_requested",
+            payload={"question": question},
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=row["session_id"],
+            task_id=task_id,
+            event_type="task_transition",
+            payload={"from": old_status, "to": "waiting_for_user"},
+        )
+        updated = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    return _task(updated)
+
+
 def deny_decision(
     database: Database,
     task_id: str,

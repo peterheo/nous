@@ -471,7 +471,7 @@ async def test_repeating_the_same_action_does_not_loop_forever(runtime):
 
     final = await drive(runtime, fake, task.task_id, iterations=12)
 
-    assert final.status in tasks.TERMINAL_STATUSES
+    assert final.status in tasks.TERMINAL_STATUSES | {"waiting_for_user"}
     assert final.result
 
 
@@ -537,7 +537,7 @@ async def test_every_budget_terminates_the_task_with_a_recorded_reason(runtime, 
 
     final = await drive(runtime, fake, task.task_id, iterations=12)
 
-    assert final.status in tasks.TERMINAL_STATUSES
+    assert final.status in tasks.TERMINAL_STATUSES | {"waiting_for_user"}
     assert final.result, "a terminated task must say why"
 
 
@@ -1277,7 +1277,13 @@ async def test_a_revision_that_reproduces_the_plan_is_refused_not_charged(runtim
 
     final = await drive(runtime, fake, task.task_id, iterations=12)
 
-    assert final.status in tasks.TERMINAL_STATUSES, "refusing a revision must still terminate"
+    # Stopping is the guarantee, not dying: since 2026-08-09 an unusable
+    # revision parks for guidance instead of failing, because steps have run
+    # and receipts are earned by then. What must still hold is that the loop
+    # stops and says why.
+    assert final.status not in {"queued", "planning", "running"}, "it must still stop"
+    assert final.status == "waiting_for_user"
+    assert final.result and "different angle" in final.result
     assert final.spent["revisions"] == 0, (
         "a revision that reproduces the plan it replaces was charged to the repair budget: "
         f"{final.spent['revisions']} spent, task ended {final.status} with {final.result!r}"

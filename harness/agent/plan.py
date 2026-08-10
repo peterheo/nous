@@ -721,6 +721,25 @@ async def produce(
     failure = f"plan rejected: {last_rule}"
     if last_detail.get("unknown_tools"):
         failure += f" (unknown tools: {', '.join(last_detail['unknown_tools'])})"
+    if revision:
+        # A revision that cannot be made workable is not the same failure as a
+        # first plan that cannot be written: steps have run and receipts are
+        # earned, so dying throws away real work and tells the operator only
+        # which rule fired. Park and ask instead (DECISIONS.md 2026-08-09) —
+        # `reply` already resumes from `waiting_for_user`, so the earned
+        # receipts stay usable. A first plan still fails: nothing is lost, and
+        # a goal that cannot be planned at all is a different problem.
+        tasks.park_for_guidance(
+            database,
+            task_id,
+            question=(
+                f"I could not work out how to continue ({last_rule}), so I have stopped "
+                "rather than repeat myself. Reply with a different angle to try — a "
+                "specific source, a narrower question — or cancel this task."
+            ),
+            trace_id=trace_id,
+        )
+        raise PlanRejected(last_rule)
     tasks.transition(
         database,
         task_id,
