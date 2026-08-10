@@ -1,0 +1,111 @@
+"""Chat-surface probes against the running harness and the real model.
+
+Three prompt defects reached production on 2026-08-09 with the offline suite
+green every time: the clause selection that hid the task route, the model
+writing tool calls as prose, and a completed task's answer being unreachable
+from the follow-up turn. Each was found by hand within minutes of deploying,
+and none could have been found offline — the fake LLM answers whatever it was
+scripted to answer, so it can prove the loop is wired and never that the
+wording lands.
+
+These are ceremonies in the sense `tests/live/CLAUDE.md` means: they run
+against the deployed harness with `-m live`, and a failure can mean the model
+server is down. What makes them worth keeping is that each one is a defect
+that actually shipped.
+
+    .venv/bin/pytest -q -m live tests/live/test_chat_probes.py
+
+Skips cleanly when the harness is unreachable or no token is set.
+"""
+
+from __future__ import annotations
+
+import os
+
+import httpx
+import pytest
+
+from harness.config import load
+
+TIMEOUT = 240.0
+
+
+@pytest.fixture(scope="module")
+def chat():
+    """POST /chat against the deployed harness, or skip."""
+    settings = load()
+    token = settings.server.bearer_token or os.environ.get("HARNESS_TOKEN", "")
+    if not token:
+        pytest.skip("HARNESS_TOKEN is not set; export it to run the chat probes")
+    base = f"http://{settings.server.host}:{settings.server.port}"
+    try:
+        httpx.get(f"{base}/health", headers={"authorization": f"Bearer {token}"}, timeout=10.0)
+    except httpx.HTTPError as error:  # pragma: no cover - environment dependent
+        pytest.skip(f"harness unreachable at {base}: {error}")
+
+    def post(message: str, session_id: str | None = None) -> dict:
+        body: dict[str, object] = {"message": message}
+        if session_id is not None:
+            body["session_id"] = session_id
+        response = httpx.post(
+            f"{base}/chat",
+            headers={"authorization": f"Bearer {token}"},
+            json=body,
+            timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    return post
+
+
+def test_a_local_question_is_answered_by_calling_a_tool(chat):
+    """Shipped defect: the model wrote ```action blocks into its reply instead
+    of using the structured channel. The turn committed, nothing ran, and the
+    audit showed only `turn_committed`."""
+    reply = chat("what time is it in UTC right now?")["response"]
+
+    assert "```" not in reply, f"the model wrote a tool call as prose: {reply!r}"
+    assert "2026" in reply or ":" in reply, f"no time in the answer: {reply!r}"
+
+
+def test_two_tools_in_one_turn_are_sequenced_not_batched(chat):
+    """Shipped defect: asked for two tools at once the model emitted two
+    ```tool_use blocks as prose, because the control schema takes one
+    `tool_id` per decision and offered no way to say "both"."""
+    reply = chat("what time is it in UTC, and separately what is 17.5% of 3200?")["response"]
+
+    assert "```" not in reply, f"the model batched calls into prose: {reply!r}"
+    assert "560" in reply, f"the arithmetic never ran: {reply!r}"
+
+
+def test_a_live_question_starts_a_task_and_never_deflects(chat):
+    """Shipped defect: with the clauses selected rather than composed, the
+    task route was never named and production answered "check a weather app"
+    — the one sentence the wording exists to prevent."""
+    body = chat("what is the weather in Barcelona right now?")
+
+    assert body["task"] is not None, f"no task started: {body['response']!r}"
+    assert body["task"]["goal"] == "what is the weather in Barcelona right now?"
+    lowered = body["response"].lower()
+    for deflection in ("weather app", "weather service", "check a website"):
+        assert deflection not in lowered, f"deflected instead of acting: {body['response']!r}"
+
+
+@pytest.mark.skipif(
+    not os.environ.get("NOUS_PROBE_SESSION"),
+    reason="set NOUS_PROBE_SESSION to a session whose task has completed",
+)
+def test_a_finished_task_is_reported_on_the_next_turn(chat):
+    """Shipped defect: a completed task's answer sat in `tasks.result` while
+    the follow-up turn told the operator to check a weather app.
+
+    Needs a session with a *completed* task, which cannot be manufactured
+    inside a probe without waiting on the agent loop — pass one in.
+    """
+    reply = chat("tell me whenever you're ready", os.environ["NOUS_PROBE_SESSION"])["response"]
+
+    lowered = reply.lower()
+    assert "can't" not in lowered and "cannot" not in lowered, reply
+    for deflection in ("weather app", "weather service", "check a website"):
+        assert deflection not in lowered, reply

@@ -161,8 +161,18 @@ specification → invariant identified → failing behavioral test →
 implementation → unit/integration green → failure and adversarial tests →
 crash-recovery test if stateful → security test if authority changes →
 evaluation case if model behavior changes → live verification if external
-reality is involved → documented evidence
+reality is involved OR the assembled prompt changed → documented evidence
 ```
+
+**A prompt or context change is not done until it has been probed live.**
+Added 2026-08-09, after three defects reached production in one day with the
+suite green each time: a clause selection that hid the task route, the model
+writing tool calls as prose, and a completed task's answer being unreachable
+from the follow-up turn. None was findable offline, and the reason is
+structural rather than a gap in coverage — the fake LLM returns whatever it
+was scripted to return, so it proves the loop is wired and can never prove
+the wording lands. Probes live in `tests/live/test_chat_probes.py`; each one
+is a defect that actually shipped.
 
 ## Running them
 

@@ -235,6 +235,10 @@ skill has each registration point and what it rejects.
   decision, asked again after each result — not widening the schema.
 - Before agreeing an external provider is at fault, measure our own layer — the
   secret detector once scored ordinary markdown links as credentials.
+- **A prompt change is not done until it is probed live** (`pytest -m live
+  tests/live/test_chat_probes.py`). Three shipped in one day with the suite
+  green — the fake LLM answers what it was scripted to answer, so offline
+  tests prove wiring and never wording.
 - Probe a prompt change against a context carrying core memory *and* retrieval.
   A bare probe is easier than production and will approve wording that fails
   live: the no-tools clause passed one and still answered "check a weather app
