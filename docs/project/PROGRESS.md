@@ -1,5 +1,42 @@
 # Progress
 
+## A chat turn waits for the task it started (2026-08-10)
+
+Reported from use: *"the chat is still saying it starts a task instead of just
+running it."* The sentence was not the model's — `originate()` returned it
+literally and `generate_response` returned that without a second model call, so
+no wording change could have touched it. The asynchronous shape followed from
+the idle gate: `/chat` counts as an active chat for its whole life
+(`api/app.py:174`) and the worker claims an `agent_step` job only when none is
+active (`jobs/worker.py:54`), so a turn that waited on the worker waited on
+itself. Meanwhile the answer usually existed within the minute the operator was
+already sitting there — chat-originated tasks measured 18–64 s on this
+deployment.
+
+The turn now releases the gate and polls for up to `[chat].inline_task_wait_s`
+(0 by default, 45 s deployed), then hands the settled task to the model as an
+untrusted observation and lets it phrase the answer. It does not drive the
+iterations itself: the worker's `agent_step` branch owns schedule and
+initiative surfacing, job failure, and dead-job cleanup, and a second driver
+would have copied and drifted from all of it. Nothing was removed; the
+pre-wait sentence remains as the deadline fallback.
+
+Two live probes caught two defects before this settled. `AUTO_TASK_CLAUSE`
+still opened "you cannot search, fetch, or act on the outside world inside this
+turn", which stops being true the moment the observation returns — production
+reported the forecast its own task had fetched, prefaced with "I cannot check
+live weather data directly. However, based on the retrieved context…". And the
+wait's "still advancing" allowlist omitted `waiting_for_tool`, the status a
+task holds for the length of every external call, so the wait broke mid-search
+and said "the task is still running" sixteen seconds early. The second is
+restated against `TERMINAL_STATUSES` plus the two human-blocked statuses, so an
+unknown status defaults to waiting rather than to a wrong answer, and the test
+helper now walks the whole status path including a dwell in `waiting_for_tool`.
+
+Verified live: "what is the weather in Barcelona right now?" answered in-turn
+in 26 s with the current conditions, no disclaimer and no deflection; the three
+live chat probes pass. 660 offline tests pass, ruff clean.
+
 ## A task that cannot replan parks and asks, instead of dying (2026-08-09)
 
 Operator direction, after a live weather task died on

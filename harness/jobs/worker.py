@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 
 from harness.config import (
     ArtifactMemorySettings,
@@ -53,6 +54,22 @@ class ActivityTracker:
 
     def can_run_p1(self) -> bool:
         return self._active_chats == 0
+
+    @contextmanager
+    def yielded_to_background(self) -> Iterator[None]:
+        """Release the interactive gate while a turn is blocked on P1 work.
+
+        The gate keeps background work from competing with an interactive turn
+        for the one model. A turn waiting on a task it just started is not
+        competing with that task, it is blocked on it — and because `/chat`
+        counts as active for its whole life, a turn that waited without
+        yielding would wait on itself forever.
+        """
+        self.chat_finished()
+        try:
+            yield
+        finally:
+            self.chat_started()
 
 
 class Worker:

@@ -12,6 +12,9 @@ task then succeeds is the agent loop's business, proven in `test_agent_flow`.
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -21,15 +24,20 @@ from harness.config import AgentSettings, ChatSettings, EmbeddingSettings, Setti
 from harness.store import events, memories, tasks
 
 WEATHER = "what's the weather in Barcelona"
+FORECAST = "28C and clear"
 
 
-def client_for(database, fake_llm, **chat):
+def app_for(database, fake_llm, **chat):
     settings = Settings(
         embeddings=EmbeddingSettings(dimension=8),
         agent=AgentSettings(enabled=True),
         chat=ChatSettings(**chat),
     )
-    return TestClient(create_app(settings=settings, database=database, llm=fake_llm))
+    return create_app(settings=settings, database=database, llm=fake_llm)
+
+
+def client_for(database, fake_llm, **chat):
+    return TestClient(app_for(database, fake_llm, **chat))
 
 
 def wants_task(fake_llm, **extra):
@@ -150,3 +158,82 @@ def test_injected_memory_cannot_author_durable_work(database, fake_llm, trace_id
     goals = [task.goal for task in tasks.list_all(database)]
     assert goals == [WEATHER]
     assert hostile not in goals
+
+
+async def _finish_as_the_worker_would(database, *, result: str) -> str:
+    """Drive the task to `completed` the moment its row appears.
+
+    Stands in for the worker, which the turn cannot wait on in a test: what is
+    under test is the waiting, not the agent loop, which `test_agent_flow`
+    already proves. It walks the *whole* status path, dwelling in
+    `waiting_for_tool` — a real task sits there for the length of every
+    external call, and a wait that stopped there answered "the task is still
+    running" sixteen seconds before the forecast landed (2026-08-10).
+    """
+    for _ in range(500):
+        created = tasks.list_all(database)
+        if created:
+            task_id = created[0].task_id
+            tasks.transition(database, task_id, "planning", trace_id="trace_worker")
+            tasks.transition(database, task_id, "running", trace_id="trace_worker")
+            tasks.transition(database, task_id, "waiting_for_tool", trace_id="trace_worker")
+            await asyncio.sleep(0.6)
+            tasks.transition(database, task_id, "running", trace_id="trace_worker")
+            tasks.transition(database, task_id, "completed", trace_id="trace_worker", result=result)
+            return task_id
+        await asyncio.sleep(0.01)
+    raise AssertionError("the turn never created a task")
+
+
+async def test_a_task_that_finishes_inside_the_wait_is_answered_in_the_same_turn(
+    database, fake_llm
+):
+    """The point of the wait.
+
+    "I started a task, ask me again" is a correct description of an
+    asynchronous shape and a bad answer to "what's the weather". When the work
+    lands inside the wait the turn reports it, and the answer is phrased by the
+    model from the durable result rather than pasted from the row.
+    """
+    fake_llm.add_structured_sequence(
+        CONTROL_SCHEMA_NAME,
+        [
+            {"action": "start_task"},
+            {"action": "respond", "response": f"It's {FORECAST} in Barcelona."},
+        ],
+    )
+    transport = httpx.ASGITransport(
+        app=app_for(database, fake_llm, auto_task=True, inline_task_wait_s=10.0)
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://harness") as client:
+        turn = asyncio.create_task(client.post("/chat", json={"message": WEATHER}))
+        task_id = await _finish_as_the_worker_would(database, result=FORECAST)
+        response = await turn
+
+    body = response.json()
+    assert body["task"]["task_id"] == task_id
+    assert body["response"] == f"It's {FORECAST} in Barcelona."
+    # The result reached the model as an observation, and as an untrusted one:
+    # a completed task's result is whatever the outside world said.
+    second_call = fake_llm.structured_calls[1][1]
+    observation = next(m for m in second_call if "UNTRUSTED TOOL OBSERVATION" in m["content"])
+    assert FORECAST in observation["content"]
+    assert "still working" not in body["response"]
+
+
+async def test_a_task_still_running_at_the_deadline_falls_back_and_never_hangs(database, fake_llm):
+    """The bound. A slow task must not become a hung request."""
+    fake_llm.add_structured_sequence(CONTROL_SCHEMA_NAME, [{"action": "start_task"}])
+    transport = httpx.ASGITransport(
+        app=app_for(database, fake_llm, auto_task=True, inline_task_wait_s=0.5)
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://harness") as client:
+        response = await asyncio.wait_for(
+            client.post("/chat", json={"message": WEATHER}), timeout=10.0
+        )
+
+    body = response.json()
+    assert tasks.get(database, body["task"]["task_id"]).status == "queued"
+    assert body["task"]["task_id"] in body["response"]
+    # It says what is true — the work is running — and never that it cannot.
+    assert "can't" not in body["response"] and "cannot" not in body["response"]

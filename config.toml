@@ -70,6 +70,14 @@ current_request_reserved = 4000
 # not in the prompt.
 auto_task = true
 auto_task_max_per_session = 3
+# How long the turn waits for the task it just started before answering
+# anyway. Chat-originated tasks measured 18-64 s on this deployment, so 45
+# covers most of them and the rest fall back to "still running, ask again" —
+# which is exactly the pre-wait behaviour, so the fallback is proven. Longer
+# than §7's p95 ≤ 30 s memory-mode budget, deliberately: this turn is doing
+# external work, not recalling, and the operator is waiting on the answer
+# either way.
+inline_task_wait_s = 45.0
 # Tool calls one turn may chain. Each round is a model call plus a tool call
 # inside the §7 p95 budget, so this is a latency ceiling as much as a spend
 # one; 3 covers read-then-search without making a turn feel hung.

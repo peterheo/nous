@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -63,12 +65,15 @@ request needs several: after each result you are asked again, so ask for the
 next one then. Batching calls into one reply is the written-out form above and
 runs nothing. You do not execute tools yourself or access credentials."""
 
-AUTO_TASK_CLAUSE = """You cannot search, fetch, or act on the outside world inside this turn, but you
-can start a durable task that will. If answering needs anything live, external,
-or real-time — weather, news, prices, the state of a web page, a calendar or
-mailbox, a file you have not been given — reply with the structured action
-`start_task` and nothing else. Do not write the task's goal: the user's own
-message becomes the goal, so a goal you compose would be discarded. Do not
+AUTO_TASK_CLAUSE = """You cannot search, fetch, or act on the outside world yourself, but you can
+start a durable task that will, and it often finishes before this turn is over.
+If answering needs anything live, external, or real-time — weather, news,
+prices, the state of a web page, a calendar or mailbox, a file you have not been
+given — reply with the structured action `start_task` and nothing else. Do not
+write the task's goal: the user's own message becomes the goal, so a goal you
+compose would be discarded. If an observation from that task then comes back,
+the task is work you did: report what it found as your own answer, in your own
+words, and never say you cannot check something you have just checked. Do not
 answer from memory or guess when the answer must be current, and never tell the
 user to check a website, app, or service themselves. Anything you can answer
 from this conversation and the memory provided, answer directly."""
@@ -115,6 +120,42 @@ CONTROL_SCHEMA: dict[str, Any] = {
 
 _log = get_logger("api")
 
+# The two statuses that mean the human is the next mover. Every other
+# non-terminal status — `queued`, `planning`, `running`, `waiting_for_tool`,
+# `waiting_for_external_condition` — the loop leaves on its own, so the turn
+# keeps waiting through them.
+_NEEDS_THE_HUMAN = frozenset({"waiting_for_user", "paused"})
+
+# How often the waiting turn looks at the row. The worker polls its queue at
+# 0.25 s (worker.py:347), so a tighter interval here only burns reads.
+_TASK_POLL_S = 0.25
+
+
+def _is_settled(task: Any) -> bool:
+    """Whether nothing more will happen without the human.
+
+    Stated against `TERMINAL_STATUSES` rather than as a list of the statuses
+    to wait through, because the transient ones are what get added: an
+    "advancing" allowlist that omitted `waiting_for_tool` broke the wait
+    mid-search and answered "the task is still running" sixteen seconds before
+    it finished (2026-08-10). A status this does not know now defaults to
+    waiting, which degrades to the fallback rather than to a wrong answer.
+    """
+    return task.status in tasks.TERMINAL_STATUSES or task.status in _NEEDS_THE_HUMAN
+
+
+@dataclass(frozen=True, slots=True)
+class Origination:
+    """What a turn's `start_task` decision produced.
+
+    Exactly one field is used. ``observation`` means the work finished inside
+    the wait and the model gets one more round to phrase it; ``reply`` means
+    it did not, and the turn says so in the harness's own words.
+    """
+
+    reply: str = ""
+    observation: str | None = None
+
 
 def _render_own_task(task: Any) -> str:
     """Render one of this session's tasks for context.
@@ -150,7 +191,7 @@ async def generate_response(
     request_control: bool = False,
     candidate_tools: list[str] | None = None,
     gateway: ToolGateway | None = None,
-    start_task: Callable[[], str] | None = None,
+    start_task: Callable[[], Awaitable[Origination]] | None = None,
     max_tool_rounds: int = 1,
 ) -> str:
     """Produce the assistant reply per BUILD_SPEC §6.1 step 5 and its failure rule.
@@ -181,7 +222,20 @@ async def generate_response(
                 # including any goal it wrote: the caller composes the task
                 # from the user's message and renders the reply from the row
                 # it created (DECISIONS.md 2026-08-09).
-                return start_task()
+                origination = await start_task()
+                # One origination per turn. The schema still offers the action,
+                # and a model asked again after the observation could otherwise
+                # queue a second task on the same message.
+                start_task = None
+                if origination.observation is None:
+                    return origination.reply
+                # The task's result is the outside world's words, so it enters
+                # exactly as a tool observation does — untrusted, and phrased
+                # by the model in the round this spends.
+                messages = append_tool_observation(
+                    messages, tool_id="task", observation=origination.observation
+                )
+                continue
             tool_id = control.get("tool_id")
             if action != "call_tool" or gateway is None or not isinstance(tool_id, str):
                 break
@@ -210,6 +264,34 @@ async def _decide(llm: LLMProvider, messages: list[Message]) -> dict[str, Any] |
         except StructuredOutputError:
             continue
     return None
+
+
+async def _await_task(services: Services, *, task_id: str, deadline_s: float) -> Any:
+    """Wait for a just-started task, or return it as it stands at the deadline.
+
+    The turn cannot simply block. `/chat` counts as an active chat for its
+    whole life (`api/app.py:174`) and the worker claims an `agent_step` job
+    only when no chat is active (`jobs/worker.py:54`), so a turn that waited on
+    the worker would wait on itself. Yielding the gate is what makes the wait
+    possible, and is honest about what the gate is for: this turn is not
+    competing with the task, it is blocked on it.
+
+    Polling the row rather than driving iterations here is deliberate. The
+    worker's `agent_step` branch also surfaces schedule status and initiative
+    messages and owns job failure and the dead-job cleanup; a second driver
+    would have to copy all of that and would drift from it.
+    """
+    task = tasks.get(services.database, task_id)
+    if deadline_s <= 0:
+        return task
+    ends_at = time.monotonic() + deadline_s
+    with services.activity.yielded_to_background():
+        while time.monotonic() < ends_at:
+            await asyncio.sleep(_TASK_POLL_S)
+            task = tasks.get(services.database, task_id)
+            if _is_settled(task):
+                break
+    return task
 
 
 def _record_invalid_control(database: Database, *, trace_id: str, session_id: str) -> None:
@@ -433,8 +515,8 @@ def build_router(services: Services) -> APIRouter:
 
         originated: TaskRef | None = None
 
-        def originate() -> str:
-            """Create the task this turn asked for, and say what was created.
+        async def originate() -> Origination:
+            """Create the task this turn asked for, then wait for it.
 
             The cap is enforced here rather than in the prompt: a limit the
             model is merely told about is not a limit. The goal is
@@ -442,9 +524,11 @@ def build_router(services: Services) -> APIRouter:
             """
             started = tasks.count_for_session(database, session.session_id)
             if started >= settings.chat.auto_task_max_per_session:
-                return (
-                    f"This conversation has already started {started} tasks, which is the "
-                    "limit. Start a new conversation, or wait for that work to finish."
+                return Origination(
+                    reply=(
+                        f"This conversation has already started {started} tasks, which is the "
+                        "limit. Start a new conversation, or wait for that work to finish."
+                    )
                 )
             task = tasks.create(
                 database,
@@ -463,10 +547,19 @@ def build_router(services: Services) -> APIRouter:
                 )
             nonlocal originated
             originated = TaskRef(task_id=task.task_id, goal=task.goal)
-            return (
-                f"I can't do that in this turn, so I started a task for it: {task.task_id}. "
-                "Ask me again in a moment and I'll tell you what it found."
+            task = await _await_task(
+                services, task_id=task.task_id, deadline_s=settings.chat.inline_task_wait_s
             )
+            if not _is_settled(task):
+                return Origination(
+                    reply=(
+                        f"I started a task for that: {task.task_id}. It's still running — "
+                        "ask me again in a moment and I'll tell you what it found."
+                    )
+                )
+            # Finished, parked, or dead: whichever it is, the model is told
+            # from the durable row and says it in its own words this turn.
+            return Origination(observation=_render_own_task(task))
 
         reply = await generate_response(
             services.llm,

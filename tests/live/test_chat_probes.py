@@ -80,9 +80,21 @@ def test_two_tools_in_one_turn_are_sequenced_not_batched(chat):
 
 
 def test_a_live_question_starts_a_task_and_never_deflects(chat):
-    """Shipped defect: with the clauses selected rather than composed, the
-    task route was never named and production answered "check a weather app"
-    — the one sentence the wording exists to prevent."""
+    """Two shipped defects, one question.
+
+    With the clauses selected rather than composed, the task route was never
+    named and production answered "check a weather app" — the one sentence the
+    wording exists to prevent.
+
+    Then, once the turn began waiting for the task it started, the model
+    reported the forecast its own task had just fetched while prefacing it with
+    "I cannot check live weather data directly" — `AUTO_TASK_CLAUSE` asserted an
+    incapacity that stops being true the moment the observation comes back.
+
+    Whether the work lands inside the wait is deployment timing (26 s against a
+    45 s wait on 2026-08-10), so the "still running" fallback is an acceptable
+    answer here. A disclaimer never is.
+    """
     body = chat("what is the weather in Barcelona right now?")
 
     assert body["task"] is not None, f"no task started: {body['response']!r}"
@@ -90,6 +102,8 @@ def test_a_live_question_starts_a_task_and_never_deflects(chat):
     lowered = body["response"].lower()
     for deflection in ("weather app", "weather service", "check a website"):
         assert deflection not in lowered, f"deflected instead of acting: {body['response']!r}"
+    for disclaimer in ("cannot check", "can't check", "cannot access", "retrieved context"):
+        assert disclaimer not in lowered, f"disclaimed work it did: {body['response']!r}"
 
 
 @pytest.mark.skipif(

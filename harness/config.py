@@ -273,6 +273,13 @@ class ChatSettings(_Config):
     # a tool call inside §7's p95 latency budget, so this is a latency ceiling
     # as much as a spend one.
     max_tool_rounds: int = Field(default=3, gt=0, le=8)
+    # How long a turn that started a task waits for it before answering
+    # anyway. "I started a task, ask me again" is a true description of the
+    # asynchronous shape and a bad answer to "what's the weather": the work
+    # takes 18-64 s in production and the operator is sitting there. Zero is
+    # the shipped default and is byte-identical to the pre-wait turn; the
+    # ceiling is the §7 latency budget's, not this feature's.
+    inline_task_wait_s: float = Field(default=0.0, ge=0.0, le=120.0)
 
 
 class ArtifactMemorySettings(_Config):

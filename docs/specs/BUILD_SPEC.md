@@ -425,6 +425,30 @@ Pipeline (synchronous):
    not send. M3's "one-tool-round limit enforced" acceptance criterion is
    superseded for the chat turn by this amendment.
 
+   (Amendment 2026-08-10 — the turn waits for the task it started.) A turn
+   that originates a task MAY wait for it, bounded by
+   `[chat].inline_task_wait_s` (0 = the behavior above, unchanged). While
+   waiting it MUST release the interactive gate, because `/chat` counts as an
+   active chat for its whole life and the worker claims an `agent_step` job
+   only when none is active — a turn that waited without yielding would wait
+   on itself. It MUST NOT drive the iterations itself: the worker's
+   `agent_step` branch also owns schedule surfacing, initiative surfacing, job
+   failure, and dead-job cleanup, and a second driver would duplicate and
+   drift from all of it.
+
+   The wait ends when the task is terminal or is waiting on the human
+   (`waiting_for_user`, `paused`); every other non-terminal status, including
+   `waiting_for_tool`, is one the loop leaves on its own and MUST be waited
+   through. On ending, the task row enters context as an untrusted tool
+   observation and the model phrases the answer in one further round — its
+   `result` is the outside world's words and MUST NOT be treated otherwise. At
+   the deadline the turn answers with the pre-amendment sentence naming the
+   task, so the fallback is the shape this amendment replaces.
+
+   This wait MAY exceed §7's p95 ≤ 30 s chat budget, which governs a turn that
+   recalls; a turn doing external work the operator is waiting on is bounded
+   by `inline_task_wait_s` instead. Rationale: `DECISIONS.md` 2026-08-10.
+
 Failure behavior: LLM structured-output schema failure → one retry with the
 same schema → fall back to plain chat with tools disabled, and append an
 `invalid_control_output` event. Retrieval failure/timeout (2 s deadline) →

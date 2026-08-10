@@ -1,5 +1,56 @@
 # Decisions
 
+## A chat turn waits for the task it started (2026-08-10)
+
+Operator direction: *"the chat is still saying it starts a task instead of just
+running it."* The sentence was not the model's — `originate()` returned the
+literal string *"I can't do that in this turn, so I started a task for it …
+Ask me again in a moment"*, and `generate_response` returned it without a
+second model call. No prompt wording could have changed it.
+
+The asynchronous shape was not a law of the architecture but a consequence of
+one: `/chat` counts as an active chat for its whole life (`api/app.py:174`) and
+the worker claims an `agent_step` job only when no chat is active
+(`jobs/worker.py:54`), so a turn that waited on the worker would have waited on
+itself. Chat-originated tasks measured 18–64 s on this deployment, so the
+answer usually existed within the minute the operator was already sitting
+there.
+
+**The turn now yields the interactive gate and waits** up to
+`[chat] inline_task_wait_s` (0 by default, 45 s deployed). Yielding is honest
+about what the gate is for: it keeps background work from competing with an
+interactive turn, and a turn blocked on a task is not competing with it. When
+the task settles, its result enters as an untrusted observation — the outside
+world's words — and the model phrases the answer in the round that costs. When
+it does not, the turn falls back to the pre-wait sentence, so the fallback is
+the behaviour that was already in production.
+
+The turn polls the row rather than driving iterations itself. The worker's
+`agent_step` branch also surfaces schedule status and initiative messages and
+owns job failure and dead-job cleanup; a second driver would have had to copy
+all of it and would have drifted from it.
+
+**45 s exceeds §7's p95 ≤ 30 s** deliberately and is recorded as a deviation:
+that budget governs a turn that recalls, and this turn is doing external work
+the operator is waiting on either way. Neither client has a shorter timeout
+(the CLI passes `llm.timeout_s = 120`; the mobile app sets none).
+
+Two defects found by live probe and fixed before this settled, both wording or
+enumeration rather than mechanism:
+
+- `AUTO_TASK_CLAUSE` opened *"You cannot search, fetch, or act on the outside
+  world inside this turn"* — true when written, false the moment an observation
+  comes back. Production reported the forecast its own task had just fetched,
+  prefaced with *"I cannot check live weather data directly. However, based on
+  the retrieved context…"*. The clause now names both halves: start the task,
+  and when its observation returns, report it as your own finding.
+- The wait's "still advancing" allowlist omitted `waiting_for_tool`, the status
+  a task holds for the length of every external call. The wait broke mid-search
+  and answered *"the task is still running"* sixteen seconds before the
+  forecast landed. Restated against `TERMINAL_STATUSES` plus the two statuses
+  that mean the human is the next mover, so an unknown status defaults to
+  waiting — which degrades to the fallback, not to a wrong answer.
+
 ## A task that cannot replan parks and asks, instead of dying (2026-08-09)
 
 Operator direction, after a live weather task died on

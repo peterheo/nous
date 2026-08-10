@@ -57,9 +57,13 @@ stop-line amendments.
 **Chat turn** (`api/routers/chat.py`, synchronous):
 `decide()` (pure rules) → optional retrieval (2 s deadline over
 embed+FTS+KNN+fusion only; the relevance judge runs *outside* it, fail-open) →
-`assemble_messages` in the fixed block order → one structured control call → at
-most one tool round through the gateway → one plain final call → atomic turn
-commit → extraction job enqueued.
+`assemble_messages` in the fixed block order → one structured control call →
+up to `[chat].max_tool_rounds` tool rounds through the gateway → one plain
+final call → atomic turn commit → extraction job enqueued. A `start_task`
+decision originates a task and, when `[chat].inline_task_wait_s` is set, waits
+for it — releasing the idle gate, since `/chat` holds it and the worker needs
+it — then feeds the settled row back as an untrusted observation for one more
+round. It never drives the agent iterations itself.
 
 **Agent iteration** (`agent/loop.py`, background worker):
 `run_iteration` → checkpointed LangGraph (`agent/graph.py`) → per-node work in
@@ -243,6 +247,22 @@ skill has each registration point and what it rejects.
   A bare probe is easier than production and will approve wording that fails
   live: the no-tools clause passed one and still answered "check a weather app
   on your iPhone" — core memory talking.
+- **A clause stating what the model cannot do expires the moment the turn can
+  do it.** `AUTO_TASK_CLAUSE` opened "you cannot search, fetch, or act on the
+  outside world inside this turn"; once the turn began waiting for the task,
+  production reported the forecast its own task had just fetched, prefaced
+  with "I cannot check live weather data directly." The system prompt is
+  assembled before the turn knows what it will become — so a capability clause
+  must describe both halves, including what to do when the observation
+  arrives. It cannot be fixed from inside the observation: that block is
+  untrusted and carries no authority by design.
+- **Enumerate the stop set, never the go set.** The inline task wait listed the
+  statuses to keep waiting through and omitted `waiting_for_tool` — the status
+  a task holds for the length of *every* external call — so it broke mid-search
+  and answered "still running" sixteen seconds before the answer landed. Say
+  `TERMINAL_STATUSES` plus the two that need the human; then a status nobody
+  thought of defaults to waiting, which degrades to a fallback rather than to a
+  confident wrong answer.
 
 ## Tests
 
