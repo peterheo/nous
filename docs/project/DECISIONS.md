@@ -1,5 +1,49 @@
 # Decisions
 
+## Reasoning room is added to an output budget, never taken out of one (2026-08-10)
+
+Occasioned by an outage: port 11235 was serving a model the harness was not
+configured for, and every structured call failed. Full incident record in
+`build_history/operations/STRUCTURED_OUTPUT_OUTAGE_2026-08-10.md`. Two things
+here are decisions rather than repairs.
+
+**`[llm] reasoning_headroom_tokens` is a new config key**, defaulting to 0. A
+model that reasons before answering bills that reasoning to the same
+`max_tokens` as the answer, so a cap sized for content alone is spent before
+content begins — measured live, the deployed 900-token plan cap produced 900
+tokens of reasoning and empty content, against a plan document of ~165 tokens.
+
+The obvious fix, raising the existing budgets, was rejected.
+`max_output_tokens_plan` is used twice: as the generation cap
+(`agent/plan.py:687`) and as the `P4_TOKEN_BUDGET` limit on how long a committed
+plan may be (`agent/plan.py:615`). Those are different quantities, and a budget
+redefined to mean "content plus thinking" would have widened the permitted plan
+length by the same multiple as a silent side effect. The headroom is therefore
+added at `llm/client.py`, the one boundary every structured call crosses, so
+plan, decision, control, extraction, and the relevance judge are covered by one
+number while each content budget keeps the meaning it was measured with. It is
+applied to the plain chat path too, where the same starvation is silent: no
+exception, just a reply that stops mid-sentence.
+
+Default 0 is load-bearing — a non-thinking deployment must emit byte-identical
+requests, which is what keeps this a per-deployment switch rather than a change
+to the model contract. It is 0 in `config.toml` today, since llama-gen serves
+Qwen3.6 with `--chat-template-kwargs '{"enable_thinking": false}'`.
+
+**A truncated plan is no longer reported as a schema failure.**
+`agent/plan.py` caught `TruncatedOutputError` under the `StructuredOutputError`
+it subclasses, collapsing a distinction the model boundary makes deliberately
+(`tests/unit/` invariant 9: the remedies differ). It now records
+`P0_OUTPUT_TRUNCATED` with the cap in the payload and a repair naming the only
+lever the model owns, a shorter plan. No spec enumerates the plan rule ids, so
+this adds to an implementation-level set and amends no stop line.
+
+**Not decided here.** Nothing in the harness asserts which model answered or
+that the grammar constraint is in force; the swap was invisible until a task
+died. A startup or health probe sending a one-document schema and comparing the
+response would have caught it immediately. That is a new capability and needs
+its own entry before it is built.
+
 ## A chat turn waits for the task it started (2026-08-10)
 
 Operator direction: *"the chat is still saying it starts a task instead of just

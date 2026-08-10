@@ -44,9 +44,10 @@ class RecordingTransport(httpx.AsyncBaseTransport):
         )
 
 
-def client_with(transport):
-    client = LLMClient(llm=LLMSettings(), embeddings=EmbeddingSettings())
-    base_url = LLMSettings().base_url
+def client_with(transport, llm: LLMSettings | None = None):
+    llm = llm or LLMSettings()
+    client = LLMClient(llm=llm, embeddings=EmbeddingSettings())
+    base_url = llm.base_url
     client._clients = {  # noqa: SLF001 - injecting the faked network boundary
         base_url: httpx.AsyncClient(transport=transport, base_url=base_url)
     }
@@ -92,6 +93,44 @@ async def test_a_non_object_document_is_rejected_not_salvaged(content):
     would make the grammar constraint optional in practice."""
     with pytest.raises(StructuredOutputError):
         await structured(client_with(RecordingTransport(content)))
+
+
+async def test_reasoning_headroom_is_added_to_a_budget_never_taken_out_of_it():
+    """A thinking model spends the same `max_tokens` on reasoning it spends on
+    the answer, so a cap sized for content alone is gone before the content
+    starts. On 2026-08-10 the 900-token plan cap went entirely to reasoning and
+    came back with empty content.
+
+    The room for thinking therefore arrives *on top of* each content budget and
+    never by reinterpreting one — `max_output_tokens_plan` is also the
+    P4_TOKEN_BUDGET limit on how long a plan may be, so a budget that quietly
+    meant "content plus thinking" would license longer plans as a side effect.
+    At zero the wire payload must be byte-identical to a non-thinking
+    deployment's, which is what keeps this switchable per deployment.
+    """
+    thinking = LLMSettings(reasoning_headroom_tokens=4096)
+
+    structured_transport = RecordingTransport(FINISH)
+    await structured(client_with(structured_transport, thinking), max_output_tokens=900)
+    assert structured_transport.requests[0]["max_tokens"] == 900 + 4096
+
+    control_transport = RecordingTransport(FINISH)
+    await structured(client_with(control_transport, thinking))
+    assert control_transport.requests[0]["max_tokens"] == (
+        LLMSettings().max_output_tokens_control + 4096
+    )
+
+    # The plain path truncates silently — no exception, just an answer that
+    # stops mid-sentence — so it needs the same room.
+    chat_transport = RecordingTransport("hello")
+    await client_with(chat_transport, thinking).chat([{"role": "user", "content": "hi"}])
+    assert chat_transport.requests[0]["max_tokens"] == LLMSettings().max_output_tokens_chat + 4096
+
+    default_transport = RecordingTransport(FINISH)
+    await structured(client_with(default_transport), max_output_tokens=900)
+    assert default_transport.requests[0]["max_tokens"] == 900, (
+        "with no headroom configured the request must be unchanged from a non-thinking deployment's"
+    )
 
 
 async def test_truncation_is_distinguishable_from_malformation():

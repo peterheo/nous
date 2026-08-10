@@ -27,7 +27,7 @@ from harness.agent.schema import (
     PLAN_SCHEMA_NAME,
 )
 from harness.config import AgentSettings, ContextSettings
-from harness.llm.client import StructuredOutputError
+from harness.llm.client import StructuredOutputError, TruncatedOutputError
 from harness.llm.fake import FakeLLM
 from harness.store import events, tasks
 from harness.tools.builtin import build_registry
@@ -1246,6 +1246,62 @@ async def test_a_criterion_only_revision_leaves_the_step_ready_to_complete(runti
     )
     prompt = "\n".join(message["content"] for message in after_revision[1])
     assert "mechanically satisfied by durable evidence" in prompt
+
+
+async def test_a_truncated_plan_is_recorded_as_truncation_not_as_a_bad_schema(runtime):
+    """A plan cut off by its token cap is not a plan that broke the schema.
+
+    `tests/unit/` invariant 9 makes truncation distinguishable *at the model
+    boundary* precisely because the remedies differ — raise the budget, or fix
+    the schema. `plan.produce` then threw that distinction away: it caught
+    `TruncatedOutputError` under the broader `except StructuredOutputError`,
+    so every truncation was recorded as `P0_STRUCTURED_OUTPUT`, "structured
+    output did not match the schema".
+
+    That cost a live diagnosis on 2026-08-10. `task_60e1b620` died with two
+    `P0_STRUCTURED_OUTPUT` rejections and zero revisions spent, which reads as
+    a model emitting bad JSON; the plan schema was in fact never reached,
+    because a reasoning model spent the whole 900-token cap thinking and
+    returned empty content. The audit named the wrong subsystem, and the one
+    lever that actually mattered — the token budget — appeared nowhere.
+
+    What must hold: the rejection names truncation, and its repair text gives
+    the model the only lever it owns, which is a shorter plan. The operator's
+    lever is the budget, and it belongs in the payload where the audit can
+    show it.
+    """
+    database, registry, _ = runtime
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(
+        PLAN_SCHEMA_NAME,
+        [TruncatedOutputError("structured output for schema 'plan' was cut off"), READ_PLAN],
+    )
+    task = new_task(database)
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+
+    committed = await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    rejection = next(
+        event for event in events.list_events(database) if event.type == "plan_rejected"
+    )
+    assert rejection.payload["rule_id"] == "P0_OUTPUT_TRUNCATED", (
+        "a truncated plan was recorded as a schema failure, which sends the next "
+        f"diagnosis at the wrong subsystem: {rejection.payload!r}"
+    )
+    assert "did not match the schema" not in str(rejection.payload)
+    assert "shorter" in rejection.payload["repair"]
+    assert rejection.payload["max_output_tokens_plan"] == int(
+        task.budgets["max_output_tokens_plan"]
+    ), "the operator's actual lever must appear in the audit record"
+    # The retry still happens: truncation is not fatal, and a shorter plan fits.
+    assert len(tasks.get_steps(database, committed.plan_id)) == 1
 
 
 async def test_a_revision_that_reproduces_the_plan_is_refused_not_charged(runtime):

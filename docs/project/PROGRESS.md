@@ -1,5 +1,48 @@
 # Progress
 
+## Structured output survives a model it was not configured for (2026-08-10)
+
+Reported from use: *"Nous just failed."* `task_60e1b620` died in planning with
+two `P0_STRUCTURED_OUTPUT` rejections and zero revisions. The cause was not in
+the harness: `llama-gen.service` had exited at 18:07 UTC and a hand-started
+`llama-server` serving Muse-Glimmer-30B took port 11235 seven seconds later,
+launched by a different Claude Code session and recorded nowhere. `[llm]
+base_url` names only the port, so the harness followed it.
+
+Two faults compounded. The server silently dropped the JSON-schema grammar —
+`"grammar":""` in its slot parameters where Qwen's held a full grammar — so a
+schema admitting exactly one document returned the prose "The capital of France
+is Paris.", and structured calls conformed only by luck. Separately, the manual
+command omitted `--chat-template-kwargs '{"enable_thinking": false}'`, and a
+thinking model bills reasoning to the same `max_tokens` as the answer: replaying
+the real plan prompt, the deployed 900-token cap went entirely to reasoning and
+returned empty content, first succeeding at 4000. The plan document itself is
+~165 tokens, so the cap was never the constraint on content.
+
+`llama-gen.service` was restored and the same probe now returns the one
+permitted document in 22 tokens. Two repairs shipped with it. `plan.py` caught
+`TruncatedOutputError` under the broader `except StructuredOutputError` and so
+recorded every truncation as a schema failure — `graph.py:598` had made that
+distinction for the decision loop since it was written, the planner never did —
+which pointed the diagnosis at the planner while the schema was never reached;
+it now records `P0_OUTPUT_TRUNCATED` with the cap in the payload. And
+`reasoning_headroom_tokens` gives a thinking model room *on top of* each output
+budget rather than out of it, at the one boundary every structured call passes
+through. It is deliberately not a widening of the existing budgets:
+`max_output_tokens_plan` is also the `P4_TOKEN_BUDGET` limit on how long a plan
+may be, so spending it on thinking would have licensed longer plans as a side
+effect. Deployed at 0 — Qwen runs with thinking disabled — with 4096 recorded
+as the measured starting point should one be served here again. Nothing was
+removed.
+
+Verified live: `task_a9f3c345`, the same weather goal, planned and completed in
+41 seconds across 4 steps and 2 tool calls. Offline suite 662 passed. Two
+findings left open and written up in
+`build_history/operations/STRUCTURED_OUTPUT_OUTAGE_2026-08-10.md`: the live
+embedding-stability ceremony fails under CPU contention (7.9e-05 against a 1e-6
+tolerance; bit-identical at rest), and three dead jobs from 2026-08-06 still
+hold `/health` at `degraded`.
+
 ## A chat turn waits for the task it started (2026-08-10)
 
 Reported from use: *"the chat is still saying it starts a task instead of just

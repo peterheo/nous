@@ -35,6 +35,18 @@ class LLMSettings(_Config):
     timeout_s: float = Field(default=120, gt=0)
     max_output_tokens_chat: int = Field(default=2048, gt=0)
     max_output_tokens_control: int = Field(default=300, gt=0)
+    # Room for a reasoning model's thinking, added on top of every output
+    # budget rather than taken out of one. A thinking model spends the same
+    # `max_tokens` on reasoning that it spends on the answer, so a cap sized
+    # for content alone is spent before the content starts: on 2026-08-10 the
+    # 900-token plan cap went entirely to reasoning and returned empty
+    # content, which the planner could only report as a schema failure.
+    # Keeping this separate is what preserves the meaning of the budgets it
+    # supplements — `max_output_tokens_plan` in particular is also the
+    # P4_TOKEN_BUDGET limit on how long a plan may *be* (agent/plan.py), so
+    # inflating it to fit reasoning would silently license longer plans.
+    # Default 0: a non-thinking model must see byte-identical requests.
+    reasoning_headroom_tokens: int = Field(default=0, ge=0)
 
 
 class EmbeddingSettings(_Config):

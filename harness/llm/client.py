@@ -67,7 +67,10 @@ class LLMClient:
         payload = {
             "model": self._llm.model,
             "messages": messages,
-            "max_tokens": self._llm.max_output_tokens_chat,
+            # Reasoning competes with the reply for this cap, and on the plain
+            # path it does so silently: no exception, just an answer that stops
+            # mid-sentence. See `reasoning_headroom_tokens`.
+            "max_tokens": self._llm.max_output_tokens_chat + self._llm.reasoning_headroom_tokens,
         }
         data = await self._post(
             self._llm.base_url,
@@ -99,7 +102,12 @@ class LLMClient:
             # The control default is sized for one small decision object;
             # list-producing schemas (extraction) pass their own budget so
             # truncation cannot corrupt the constrained JSON mid-document.
-            "max_tokens": max_output_tokens or self._llm.max_output_tokens_control,
+            # The caller's budget sizes the document; the headroom covers the
+            # thinking that precedes it. Added here, at the one boundary every
+            # structured call passes through, so plan, decision, extraction and
+            # the relevance judge are all covered by one number.
+            "max_tokens": (max_output_tokens or self._llm.max_output_tokens_control)
+            + self._llm.reasoning_headroom_tokens,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "schema": schema, "strict": True},

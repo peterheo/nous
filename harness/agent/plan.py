@@ -16,7 +16,7 @@ from harness.agent.schema import (
 )
 from harness.config import ContextSettings, estimate_tokens
 from harness.context.assemble import ContextItem
-from harness.llm.client import LLMProvider, StructuredOutputError
+from harness.llm.client import LLMProvider, StructuredOutputError, TruncatedOutputError
 from harness.store import core, sessions, tasks
 from harness.store.db import Database
 from harness.tools.registry import ToolRegistry
@@ -697,6 +697,21 @@ async def produce(
                 completed_identities=completed_identities,
                 prior_shape=prior_shape,
             )
+        # Before the StructuredOutputError it subclasses: a plan cut off by the
+        # token cap never reached the schema, and saying it did sends the next
+        # diagnosis at the planner instead of the budget (task_60e1b620,
+        # 2026-08-10). The model's only lever is a shorter plan; the operator's
+        # is the cap, so the cap rides in the payload.
+        except TruncatedOutputError:
+            last_rule = "P0_OUTPUT_TRUNCATED"
+            last_detail = {
+                "reason": "the plan was cut off by the output token limit before it was complete",
+                "max_output_tokens_plan": int(task.budgets["max_output_tokens_plan"]),
+                "repair": (
+                    "Return a shorter plan: fewer steps, and briefer step descriptions and "
+                    "criterion text. Do not drop verification to fit."
+                ),
+            }
         except StructuredOutputError:
             last_rule = "P0_STRUCTURED_OUTPUT"
             last_detail = {"reason": "structured output did not match the schema"}
