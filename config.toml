@@ -23,18 +23,16 @@ timeout_s = 120
 max_output_tokens_chat = 2048
 max_output_tokens_control = 300
 # Room for a reasoning model's thinking, added on top of every output budget
-# rather than taken out of one. Muse-Glimmer-30B reasons on a " to=self" turn
-# before every answer and bills those tokens to the same max_tokens, so each
-# content budget needs room above it. Zero would be correct for a non-thinking
-# model such as Qwen3.6 under
-# `--chat-template-kwargs '{"enable_thinking": false}'`.
+# rather than taken out of one. Zero and inert here: llama-gen serves Qwen3.6
+# with `--chat-template-kwargs '{"enable_thinking": false}'`, so no reasoning
+# tokens are billed to max_tokens at all.
 #
-# Sized live on 2026-08-10 against the real plan prompt: reasoning ran ~680
-# tokens on a one-field judge call and ~2650 on the worst of four real plan
-# goals, against a 900-token plan cap it consumed entirely — content came back
-# empty and every structured call failed. This clears the worst observed by
-# ~55%. Slack is free: the cap truncates thinking, it does not cause it.
-reasoning_headroom_tokens = 4096
+# 4096 is the measured value for Muse-Glimmer-30B (2026-08-10), which reasons
+# on a " to=self" turn before every answer: reasoning ran ~680 tokens on a
+# one-field judge call and ~2650 on the worst of four real plan goals, against
+# a 900-token plan cap it consumed entirely. Serving that model again means
+# setting this to 4096 and re-applying the llama.cpp patch in deploy/patches/.
+reasoning_headroom_tokens = 0
 
 [embeddings]
 base_url = "http://peter-sys:8888"
@@ -61,9 +59,9 @@ timeout_s = 60
 # Must stay inside the generation server's window, which is what actually
 # rejects an oversized prompt: the completion shares that window, so the
 # ceiling is --ctx-size minus the largest completion the harness can ask for,
-# which is max_output_tokens_chat + reasoning_headroom_tokens (2048 + 4096 =
-# 6144 today, so 26624 at --ctx-size 32768). Raising the headroom lowers this
-# ceiling by the same amount — a thinking model's reasoning occupies the same
+# which is max_output_tokens_chat + reasoning_headroom_tokens (2048 + 0 = 2048
+# today, so 30720 at --ctx-size 32768). Raising the headroom for a thinking
+# model lowers this ceiling by the same amount — reasoning occupies the same
 # window as the reply. At --ctx-size
 # 16384 the old 24000 could build a prompt the server answered with HTTP 400 —
 # `job_b5c3ae6b` died that way on 2026-08-01 — so this was cut to 12000.

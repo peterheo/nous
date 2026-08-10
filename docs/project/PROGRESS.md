@@ -1,6 +1,26 @@
 # Progress
 
-## Muse-Glimmer runs the harness, on a patched llama.cpp (2026-08-10)
+## Muse-Glimmer measured against Qwen3.6, and reverted (2026-08-10)
+
+Muse was made to work first — the paragraph below records the llama.cpp patch
+that got constrained output out of it — and then measured against the model it
+replaced. Same goal, same 5 steps and 2 tool calls: **5m04s on Muse against 42s
+on Qwen3.6**. The cause is structural, not tuning: that task was ~15 model calls
+of ~700 generated tokens each, nearly all reasoning, at 38–59 tok/s with draft
+acceptance 0.376 — the GPU was never the constraint. It also expired
+`[chat] inline_task_wait_s` on every chat-originated task and answered a
+greeting with `start_task`.
+
+`reasoning_strength=low` was measured as the fix and works — 13.4s against 52.7s
+on the real plan prompt, 511 tokens against 2633, identical plan — but the
+operator chose Qwen, which is faster again with no reasoning cost. Qwen3.6 is
+restored and verified: `task_0c0ced03`, the same weather goal, completed in 42s.
+`reasoning_headroom_tokens` is back to 0. `llama-muse.service` and the llama.cpp
+patch are kept but disabled, so revisiting is three steps; the measurements and
+the switch-back procedure are in
+`build_history/operations/MODEL_EVALUATION_MUSE_2026-08-10.md`.
+
+## Muse-Glimmer ran the harness, on a patched llama.cpp (2026-08-10)
 
 Operator direction after the morning's outage: use the Muse model. The blocker
 was in llama.cpp, not in configuration — b10356 routes this template to a

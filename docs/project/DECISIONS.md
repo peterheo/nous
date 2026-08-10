@@ -1,6 +1,43 @@
 # Decisions
 
-## The generation model is Muse-Glimmer-30B, on a patched llama.cpp (2026-08-10)
+## Qwen3.6-27B stays the generation model; Muse-Glimmer was evaluated and reverted (2026-08-10)
+
+Operator decision, on the latency measurement below. Muse-Glimmer-30B was made
+to work — the entry beneath this one records the llama.cpp patch that got it
+producing constrained output — and then measured against the model it replaced:
+
+| Model | Same goal, same 5 steps and 2 tool calls |
+|---|---:|
+| Muse-Glimmer-30B | 5m04s |
+| Qwen3.6-27B | 42s |
+
+The cause is structural rather than tuning. That task was ~15 model calls of
+~700 generated tokens each, nearly all reasoning; generation runs 38–59 tok/s
+with draft acceptance 0.376, so the GPU is not the constraint. The knock-on was
+that `[chat] inline_task_wait_s = 45` expired on essentially every
+chat-originated task, and control decisions were visibly worse — a greeting was
+answered with `start_task`.
+
+`reasoning_strength` (the template variable, default `'high'`) was measured as
+the obvious lever: `low` ran the real plan prompt 3.9× faster — 13.4s against
+52.7s, 511 tokens against 2633 — and produced the identical plan. It was not
+adopted, because Qwen is faster still with no reasoning cost at all. The full
+table is in `build_history/operations/MODEL_EVALUATION_MUSE_2026-08-10.md`,
+and it is the first thing to try if this model is revisited.
+
+**What is kept, deliberately.** `llama-muse.service` and `/root/run-muse.sh`
+are installed but disabled, `Conflicts=llama-gen.service`. The llama.cpp patch
+stays applied in the working tree: it touches only the Muse Glimmer handler and
+cannot affect Qwen, so the binary serving Qwen today is the patched build.
+`[llm] reasoning_headroom_tokens` returns to 0. Switching back is three steps,
+listed in §6 of that record.
+
+## The generation model was moved to Muse-Glimmer-30B, on a patched llama.cpp (2026-08-10)
+
+**Superseded the same day by the entry above — Muse was reverted on latency.**
+The patch and the reasoning below remain accurate and are what a future switch
+would rely on.
+
 
 Operator direction, after the structured-output outage earlier the same day:
 *"I want to use the muse model though."* The blocker was not configuration.
