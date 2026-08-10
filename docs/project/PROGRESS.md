@@ -1,5 +1,32 @@
 # Progress
 
+## Chat tools and origination are live, after two live-only defects (2026-08-09)
+
+Deployed and verified on peter-sys; `[chat].auto_task` is true in production
+with `max_tool_rounds = 3`. The offline suite was green at 654 and caught
+neither defect the first live probe found. **The prompt selected one capability
+when the turn had two:** the `if/elif` clause choice meant that once tools were
+offered on every substantive turn, the task and no-tools clauses both became
+unreachable, and production answered "check a weather service or app" — exactly
+the sentence that wording was written to prevent. Repaired by composing a
+clause per capability rather than selecting one. **The model wrote tool calls
+as prose:** asked for two tools at once it emitted `tool_use` blocks into its
+reply, because the control schema allows one `tool_id` per decision and gave it
+no way to say "both"; repaired in wording — name the mechanism, name the
+failure mode, and state that it is asked again after each result — rather than
+by widening the schema, since the agent loop already owns the parallel path.
+
+After both repairs: the time question answers from a real tool call, a
+two-tool question answers both correctly, and the weather question starts a
+task that completed having made `web_search` and `mcp.exa.get_contents` calls
+through the ordinary disclosed-action path — chat-originated work running on
+the same durable rails as operator-typed work, which was the point of
+declining the ephemeral path. Two `CLAUDE.md` traps added and the stale
+file/path-gating trap corrected. Evidence in
+`build_history/chat/verification/LIVE_CHAT_TOOLS_2026-08-09.md`. Still
+unverified: streaming — a three-round turn is silent for its whole duration,
+and SSE stays deferred to v1.1.
+
 ## The chat turn can chain tools, and hands back the task it started (2026-08-09)
 
 Chosen over a second ephemeral execution path for external tools, which was

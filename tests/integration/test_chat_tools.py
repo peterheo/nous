@@ -153,3 +153,40 @@ def test_no_task_field_when_the_turn_started_none(database, fake_llm):
     client = client_for(database, fake_llm, auto_task=True)
 
     assert client.post("/chat", json={"message": ASK}).json()["task"] is None
+
+
+def system_prompt_of(fake_llm) -> str:
+    """The system message the model actually saw on the first decision."""
+    return fake_llm.structured_calls[0][1][0]["content"]
+
+
+def test_every_capability_the_turn_has_is_named_in_the_prompt(database, fake_llm):
+    """Capabilities compose; the prompt must too.
+
+    Offering local tools and being able to start a task are independent, and a
+    turn can have both. Selecting one clause of three silently dropped the
+    task instruction the moment tools became universal — the model was never
+    told it could start one, and fell back to "check a weather app", which is
+    the one sentence NO_TOOLS_CLAUSE exists to prevent.
+    """
+    rounds(fake_llm, {"action": "respond", "response": "ok"})
+    client = client_for(database, fake_llm, auto_task=True)
+
+    client.post("/chat", json={"message": ASK})
+
+    system = system_prompt_of(fake_llm)
+    assert "call_tool" in system, "the tool mechanism is unnamed"
+    assert "start_task" in system, "the task route is unnamed while tools are offered"
+
+
+def test_a_turn_with_neither_capability_still_names_the_task_route(database, fake_llm):
+    """Smalltalk offers no tools; with origination off there is nothing to
+    offer at all, and the measured no-tools wording must be what lands."""
+    fake_llm.add_chat("", "Hello.")
+    client = client_for(database, fake_llm)
+
+    client.post("/chat", json={"message": "hi"})
+
+    assert fake_llm.chat_calls, "a smalltalk turn still answers"
+    system = fake_llm.chat_calls[0][0]["content"]
+    assert "durable task" in system

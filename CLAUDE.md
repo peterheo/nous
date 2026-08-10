@@ -214,10 +214,25 @@ skill has each registration point and what it rejects.
   calendar writes.
 - Session continuity is opt-in. A shell that mints a new session per launch
   starves `[PRIOR TASK CONTEXT]` and looks exactly like a loop defect.
-- A chat turn reaches a tool only when the message names a file or path
-  (`router/rules.py`, `BUILD_SPEC.md:338`); otherwise `NO_TOOLS_CLAUSE` lands
-  and the model correctly says it cannot act. "Nous can't search" is nearly
-  always this, not a broken `web_search` — tools live in the task loop.
+- A chat turn offers the eight local builtins in `router/rules.py:CHAT_TOOLS`
+  on any non-smalltalk turn, and nothing external ever: the turn has no action
+  row, and `gateway._admit` admits an external call only against a dispatched
+  task action. "Nous can't search" is that boundary, not a broken
+  `web_search` — external tools live in the task loop, which chat now starts
+  for itself via `start_task`.
+- **Prompt capabilities compose; do not select between them.** A turn can have
+  local tools *and* task origination at once. The `if/elif` that picked one
+  clause of three silently dropped the task instruction the day tools became
+  universal, and production went straight back to "check a weather app" — the
+  one sentence `NO_TOOLS_CLAUSE` was written to prevent. Add a capability,
+  add a clause.
+- **A model that cannot express what it wants writes it as prose.** Offered
+  eight tools and asked for two at once, it emitted ```` ```tool_use ````
+  blocks in its *reply text*: `CONTROL_SCHEMA` allows one `tool_id` per
+  decision and gave it no way to say "both". The turn commits, nothing runs,
+  and the audit shows only `turn_committed`. The fix was naming the mechanism
+  and the failure mode together plus the sequencing rule — one call per
+  decision, asked again after each result — not widening the schema.
 - Before agreeing an external provider is at fault, measure our own layer — the
   secret detector once scored ordinary markdown links as credentials.
 - Probe a prompt change against a context carrying core memory *and* retrieval.

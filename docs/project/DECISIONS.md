@@ -1,5 +1,49 @@
 # Decisions
 
+## Chat tools and origination verified live; two prompt defects repaired (2026-08-09)
+
+Deployed to peter-sys and probed against the live model. `[chat].auto_task`
+moves false → true in the deployed config, with `max_tool_rounds = 3`. The
+full offline suite was green at 654 and caught neither defect below; both were
+found by the first live probe, which is the standing reason this project does
+not accept a bare probe as evidence for a prompt change.
+
+**Defect 1 — the prompt selected one capability when the turn had two.**
+Clause selection was `if candidate_tools / elif auto_task / else`. Making the
+router offer tools on every substantive turn meant the first branch always
+won, so `AUTO_TASK_CLAUSE` and `NO_TOOLS_CLAUSE` were both unreachable in
+production: the model was never told it could start a task, and answered "check
+a weather service or app" — verbatim the sentence `NO_TOOLS_CLAUSE` exists to
+prevent. Repaired by composing a clause per capability present rather than
+selecting one, pinned by a test written red first. The general lesson is now a
+`CLAUDE.md` trap: capabilities compose, so prompts must too.
+
+**Defect 2 — the model wrote tool calls as prose.** Asked the time, it
+returned an ```` ```action ```` block as reply text; the audit held one event,
+`turn_committed`. After the first repair single-tool turns worked, but a
+two-tool request produced two ```` ```tool_use ```` blocks in prose, because
+`CONTROL_SCHEMA` permits one `tool_id` per decision and offered no way to
+express simultaneity. Repaired in wording, measured rather than drafted: name
+the mechanism (`set action to call_tool`), name the failure mode (a written-out
+call runs nothing), and state the sequencing rule — one tool per decision, you
+are asked again after each result.
+
+**The schema was deliberately not widened** to a parallel batch. The agent loop
+already has a bounded parallel path; adding a second batching surface to the
+chat turn to save one round is not a trade worth the drift.
+
+Verified after both repairs: the time question answers from a real
+`get_current_time` call; the weather question starts `task_df5e86eb`, which
+reached `completed` having made `web_search` and `mcp.exa.get_contents` calls
+through the ordinary disclosed-action path; a two-tool question answers both
+correctly. Evidence and the full probe transcript:
+`build_history/chat/verification/LIVE_CHAT_TOOLS_2026-08-09.md`.
+
+**Observation for tuning, not a defect:** the two-tool turn spent all three
+rounds, re-calling `get_current_time` before answering from the fallback plain
+call. Correct answer, one wasted round — the first datum on whether 3 is the
+right default.
+
 ## The chat turn gets a bounded tool loop, and returns the task it started (2026-08-09)
 
 Peter chose this over building a second, ephemeral execution path for external
