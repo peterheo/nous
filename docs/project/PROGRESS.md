@@ -1,5 +1,51 @@
 # Progress
 
+## The first standing-grant clock is running (2026-08-12)
+
+Phase 9 has been enabled and empty since 2026-08-05 — the ledger reported zero
+eligible pairs across 76, so `POST /grants` refused every request that could be
+made. The cause was never the machinery: production arguments are near-unique
+per call, and the ledger groups by byte-exact argument identity
+(`grants/ledger.py:79-82`) with no default injection anywhere in the path
+(`tools/registry.py:299`), so almost nothing accumulates a streak.
+
+Reading `mcp_tool_policies` against the live database narrowed the candidate set
+to one. The ledger counts only confirmation-gated, operator-confirmed,
+completed actions (`ledger.py:48-58`), and every read tool on this deployment
+has been de-gated to `not_required` — exa, cloudflare, firecrawl,
+`gcal.list_events`, all of nous-status. What remains is `mcp.gmail.list_messages`
+(always-confirmed, snapshot acked), which is also the mailbox watcher the
+2026-08-07 initiative work was enabled for.
+
+Shipped: `template_c16e79b3` (`gmail-unread-watch`, bound to
+`parked_action_reminder`, `max_tool_calls=1` so a task cannot emit a second
+differently shaped dispatch) and `schedule_bf1edd0b`, `0 12,17,22 * * *` UTC —
+three fires a day in the operator's daytime, exactly the ratified class budget.
+The pair is `{"query": "is:unread newer_than:1d", "max_results": 10}`, digest
+`69b7967…`. The trick that makes it accumulate is putting the time-dependence in
+Gmail's relative `newer_than` operator rather than in the arguments: the string
+never changes while the window it selects slides. Absolute timestamps are what
+made `mcp.gcal.list_events` produce 15 shapes from 15 confirmed executions.
+
+Verified live before committing to the cadence. A one-shot probe schedule fired
+at 09:05Z; `task_e4bfcb39` dispatched `action_9ddf37f9` with
+`{"max_results":10,"query":"is:unread newer_than:1d"}` — digest identical to the
+designed one, so the goal template does pin the arguments through the model —
+and parked for confirmation. Two by-products: `message_41d75eeb` is the first
+`parked_action_reminder` composed from a `waiting_for_user` task, the branch
+M45's live verification explicitly could not prove, and it carried
+`hold_reason: quiet_hours` at 05:05 local, which is why the ratified cadence
+fires in daylight — a held reminder is no push, and no push is no confirmation
+inside the one-hour scheduled-task deadline.
+
+Three fires a day for fifteen days is 45 clean over ~14.4 days; simulated
+against the real modules, that turns the pair eligible and `granting.create`
+issues the grant. Nothing is granted yet and nothing can be before ~2026-08-27,
+and `RISKS.md` still binds the M34 re-ratification to land *before* the first
+grant. The cost is the honest one: roughly 45 operator confirmations to stop
+confirming that one shape. Full reasoning, failure modes, and the day-1 check
+are in `build_history/phase9/planning/GRANT_CANDIDATE_PAIR_2026-08-12.md`.
+
 ## Muse-Glimmer measured against Qwen3.6, and reverted (2026-08-10)
 
 Muse was made to work first — the paragraph below records the llama.cpp patch
