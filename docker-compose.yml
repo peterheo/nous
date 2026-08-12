@@ -58,6 +58,14 @@ services:
       # Root-only credential files (one per tool_id); see [credentials] in
       # config.toml and the file-credentials entry in DECISIONS.md.
       - /root/nous-secrets:/secrets:ro
+      # The docling-mcp bundle: a third-party stdio MCP server plus its model
+      # weights, built by deploy/docling-mcp/build.sh rather than baked into
+      # the image (~3 GB, and torch has no business in the harness venv). The
+      # container path must equal the host path, because it is also the
+      # absolute --bundle argv in the mcp_servers row. Read-only: the server
+      # needs to read weights and nothing else, and its writable cache is a
+      # workspace directory passed as --cache-dir.
+      - /opt/docling-mcp:/opt/docling-mcp:ro
     restart: unless-stopped
     # /health degrades when the background worker is dead or stalled or when
     # dead jobs are waiting, so `docker ps` shows those states instead of a

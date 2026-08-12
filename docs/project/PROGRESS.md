@@ -1,5 +1,64 @@
 # Progress
 
+## Nous can read PDFs, through a contained third-party MCP server (2026-08-12)
+
+Operator direction was "install docling and integrate it as a tool for reading
+PDFs". The library-plus-builtin shape was rejected before any code: docling's
+PDF pipeline needs `docling-ibm-models`, and with it torch, torchvision, and
+transformers — ~1.6 GB of new import surface inside the process holding the
+database, the egress gateway, and the secret detector, for one file format.
+Attached instead as the seventh MCP server, which costs the harness no
+dependency at all, and the first one this repository did not write.
+
+`servers/docling_stdio.py` is what made that acceptable. `docling-mcp`'s
+shipped defaults are wrong here in an expensive way — conversion mode defaults
+to REMOTE, which uploads every document, *including local files*, to a
+`docling-serve` endpoint, and a cache miss downloads weights from
+huggingface.co. Both are environment variables, which means both would
+otherwise be typed once into an `mcp add --env` line and never looked at again.
+The launcher is now the only way this server starts: it replaces the
+environment rather than extending it, forces local mode with a blanked service
+URL, sets `HF_HUB_OFFLINE=1` against read-only bundle-local weights, loads only
+the `conversion` and `manipulation` tool groups, and refuses to start when a
+weight is missing instead of reaching for it. Five tests in
+`tests/security/test_docling_launcher.py` pin each of those, and each was made
+to fail on demand before it was kept.
+
+Verified against the real image with the real MCP client, not a fake session: a
+12-page PDF converts in 25.6 s fully offline, and the anchor tools read its
+headings and body back. Two build defects surfaced there and were fixed in the
+bundle rather than in the harness image — `opencv-python` swapped for
+`opencv-python-headless` (a slim image has no `libxcb`) and
+`TORCHDYNAMO_DISABLE=1` (no C++ compiler). The 25.6 s is also why the ceremony
+sets a 300 s policy timeout: `[mcp].default_timeout_s` is 30, which would have
+failed every real document. The offline suite caught a defect in this work
+too — the new tests wiped the process environment and broke
+`test_import_confinement` several files later, which reads like a conftest
+regression and was not one.
+
+**Removed: nothing.** No config section was added either; `[mcp]` already
+governs this and a `[docling]` switch would only be a second place to look.
+
+The bundle is built by `deploy/docling-mcp/build.sh` into `/opt/docling-mcp`
+and mounted read-only — not baked into the image, not in the harness venv.
+**Attached live** as `mcpsrv_2d5de792`: eight tools discovered and snapshotted,
+all at the deny-biased default, the one policy row being the 300 s timeout, and
+a workspace PDF converted in 25.8 s in the deployed container. The ceremony
+itself taught two things now written into `deploy/docling-mcp/README.md`:
+`mcp test` cannot precede `mcp enable`, because both share the connect path and
+spec-building refuses a row that is not yet enabled — a 502 that looks exactly
+like a broken binary — and `--arg=--bundle` needs the `=` spelling or argparse
+reads it as a missing value. What remains is a first confirmed call driven by a
+real task through the gateway; everything verified so far spawns the stored row
+directly, which proves the server and the launcher but not `_admit`, the
+confirmation gate, or the receipt envelope. One residual hole is
+recorded rather than closed: `convert_document_into_docling_document` takes "a
+URL or local file path" in one parameter, and a URL is fetched by docling
+itself, outside `harness/tools/egress.py` and so outside the host allowlist and
+DNS pinning. The always-confirm default holds it today — a human reads the
+argument first — and the RISKS.md row names the conditions that must force a
+network-isolated spawn instead.
+
 ## The first standing-grant clock is running (2026-08-12)
 
 Phase 9 has been enabled and empty since 2026-08-05 — the ledger reported zero

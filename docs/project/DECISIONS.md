@@ -1,5 +1,102 @@
 # Decisions
 
+## docling-mcp ratified for local document reading, contained by a first-party launcher (2026-08-12)
+
+Operator direction: install docling and integrate it as a tool for reading
+PDFs. The first shape considered was the obvious one — `docling` as a library
+behind a new builtin `read_pdf` beside `read_file`. It was rejected before any
+code: docling's PDF pipeline needs `docling-ibm-models`, and with it torch,
+torchvision, and transformers. That is ~1.6 GB of new import surface inside the
+process that holds the database, the egress gateway, and the secret detector,
+to serve one file format. The dependency allowlist exists to prevent exactly
+that, and widening it here would have bought nothing the MCP path does not
+already give.
+
+**Attached instead as the seventh MCP server**, and the first one the operator
+did not write. Phase 5's ratification model is what made this cheap: a stdio
+server is a separate process, so `docling-mcp` is not a harness dependency, its
+tools arrive deny-biased, and nothing in `harness/` imports it. `mcp.docling.*`
+is registered at `side_effect_level = "external"` like every MCP tool, which
+means chat turns cannot reach it — reading a PDF is task work, originated from
+chat by `start_task`.
+
+**The risk row above it drove the design.** The unsandboxed-stdio row
+(2026-07-18) says to revisit "before attaching any binary not built or audited
+by the operator". A 1.6 GB dependency tree cannot be audited line by line, so
+the ratification burden was paid as containment instead, in
+`servers/docling_stdio.py` — a first-party launcher that is the only way this
+server starts. It matters because every dangerous default here is an
+environment variable that would otherwise be typed once into an `mcp add --env`
+line and never seen again:
+
+- **Conversion mode defaults to REMOTE.** Left alone, `docling-mcp` ships every
+  document — including the local file the operator only wanted parsed — to a
+  `docling-serve` endpoint. The launcher forces `local`, blanks the service
+  URL so an inherited value cannot re-enable it, and disables the remote
+  fallback.
+- **A cache miss downloads weights from huggingface.co.** The launcher sets
+  `HF_HUB_OFFLINE=1` against a bundle-local artifacts directory and *refuses to
+  start* when a weight is missing. Refusing matters: with the offline flag set,
+  a missing artifact would otherwise surface as a torch stack trace on a call
+  the operator is waiting on, and the temptation then is to unset the flag.
+- **The environment is replaced, not extended**, so the bearer token, a proxy,
+  or a HuggingFace credential the harness happens to carry does not reach a
+  process that runs as our own OS user.
+- **Only `conversion` and `manipulation` load.** `generation` writes files and
+  `save_docling_document` has no argument for where — it falls back to a
+  `_cache` directory inside its own site-packages, which is mounted read-only.
+  The registry has no per-tool filter, so argv is the only place this can be
+  decided.
+
+**Not baked into the image, and not in the harness venv.** The bundle is built
+by `deploy/docling-mcp/build.sh` into `/opt/docling-mcp` and mounted read-only
+at the identical path, because the `mcp_servers` row names it as an absolute
+`--bundle` argument. It is built *inside* `python:3.12-slim` — a virtualenv is
+not relocatable across interpreters, and one built by the host's Python
+resolves to an interpreter path the container does not have. Torch is the CPU
+build deliberately: the GPU serves llama.cpp, and a document conversion must
+not contend for VRAM with generation.
+
+**Two defects found while getting a real PDF through it**, both fixed in the
+build rather than worked around at call time. `rapidocr` pulls `opencv-python`,
+which links `libxcb`/`libGL` — absent from a slim image — so the first
+conversion died with `libxcb.so.1: cannot open shared object file`; the build
+swaps in `opencv-python-headless`. And TorchDynamo's inductor backend needs a
+C++ compiler the runtime image does not carry, so `TORCHDYNAMO_DISABLE=1` is
+set in the launcher rather than adding a toolchain to the image.
+
+**Attached live** as `mcpsrv_2d5de792`, eight tools, every one at the
+deny-biased default. Two ceremony facts are worth carrying forward, both now in
+`deploy/docling-mcp/README.md`: `mcp test` cannot precede `mcp enable` — they
+share `manager.connect`, and `_specs` refuses a row that is not yet enabled, so
+`test` first returns a 502 that looks exactly like a broken binary — and
+`--arg=--bundle` needs the `=` spelling, since argparse reads a bare
+`--arg --bundle` as a missing value.
+
+**Measured**: a 12-page text PDF converts in 25.6 s inside `nous-harness:latest`
+with OCR and table structure enabled, which is why
+`convert_document_into_docling_document` is ratified with a 300 s policy
+timeout instead of the 30 s `[mcp].default_timeout_s` — the default would have
+failed every real document. Evidence in
+`build_history/phase5/verification/LIVE_DOCLING_ATTACH.md`.
+
+**One residual hole, recorded rather than closed.**
+`convert_document_into_docling_document` takes "a URL or local file path" in a
+single `source` parameter, and docling fetches a URL itself — egress that never
+reaches `harness/tools/egress.py`, inheriting neither the host allowlist nor
+DNS pinning. It is held today by the deny-biased always-confirm default alone,
+so a human reads the argument before any call runs. The proper fix is a
+network-namespace-isolated spawn (local conversion needs no network at all),
+and the RISKS.md row names the conditions that must trigger it: before that
+confirmation is relaxed, before any grant covers the tool, and at the first
+call whose `source` is not a workspace path.
+
+**Deliberately not done.** No new config section — `[mcp]` already governs
+this, and a `[docling]` switch would be a second place to look. No entry in the
+artifact-memory allowlist: a converted document is an untrusted observation,
+and nothing about a parsed PDF should become a memory without the same
+distillation discipline every other source gets.
+
 ## Qwen3.6-27B stays the generation model; Muse-Glimmer was evaluated and reverted (2026-08-10)
 
 Operator decision, on the latency measurement below. Muse-Glimmer-30B was made
