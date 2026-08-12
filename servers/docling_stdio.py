@@ -29,9 +29,19 @@ The environment is *replaced*, not extended: only the variables named below
 reach the server process, so nothing the harness happens to be carrying (a
 bearer token, a proxy, a HuggingFace credential) is inherited.
 
+- **No network, and no document outside the workspace.** The `source`
+  parameter of the conversion tool accepts "a URL or local file path", and
+  neither branch is bounded by the harness: a URL is fetched by docling
+  outside `harness/tools/egress.py`, and an absolute path is read outside the
+  jail `read_file` sits in, because an MCP schema carries no `workspace_path`
+  format for the gateway to act on. ``deny_egress`` and ``confine_sources``
+  close both, and cost nothing -- a full local conversion was measured with
+  every outbound connect denied and none attempted.
+
 Configuration is argv-only, matching the other servers under ``servers/``:
 
-    docling_stdio.py --bundle /opt/docling-mcp --cache-dir /data/...
+    docling_stdio.py --bundle /opt/docling-mcp --cache-dir /data/... \
+        --workspace /data/harness-workspace
 """
 
 from __future__ import annotations
@@ -45,6 +55,139 @@ from pathlib import Path
 # and mutates documents. Adding one needs a DECISIONS.md entry, because a tool
 # group is a capability grant and the registry has no per-tool filter.
 TOOL_GROUPS = ("conversion", "manipulation")
+
+
+class EgressDenied(RuntimeError):  # noqa: N818 - matches tools/egress.py, the same domain term
+    """An outbound connection was attempted by a process that must not make one."""
+
+
+class SourceDenied(ValueError):  # noqa: N818 - reads as the denial it records
+    """A conversion source outside the workspace, or not a local file at all."""
+
+
+def deny_egress() -> None:
+    """Refuse every outbound TCP connection from this process.
+
+    `convert_document_into_docling_document` takes "a URL or local file path"
+    in one `source` parameter, and docling fetches a URL itself -- egress that
+    never reaches `harness/tools/egress.py`, inheriting neither the host
+    allowlist nor DNS pinning. Argument validation alone would leave that to
+    whatever else in ~1.6 GB of dependencies decides to open a socket.
+
+    A blanket ban is available because it costs nothing: a full local
+    conversion -- layout, table structure, and OCR -- was measured completing
+    with every AF_INET/AF_INET6 connect denied and not one attempt made. The
+    transport is stdio (pipes), the weights are on disk, and `HF_HUB_OFFLINE`
+    stops the resolver. AF_UNIX is left alone; torch uses it between workers.
+    """
+    import socket
+
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def guard(method):
+        def connect(self, address, *arguments):
+            if self.family in (socket.AF_INET, socket.AF_INET6):
+                raise EgressDenied(
+                    f"egress denied: this document reader has no network. "
+                    f"Refused a connection to {address!r}. Pass a file path "
+                    f"inside the workspace instead of a URL; download the file "
+                    f"first if it is remote."
+                )
+            return method(self, address, *arguments)
+
+        return connect
+
+    socket.socket.connect = guard(real_connect)
+    socket.socket.connect_ex = guard(real_connect_ex)
+
+
+def confine_sources(workspace: Path) -> None:
+    """Require every converted document to be a file inside the workspace.
+
+    The other half of the same parameter. An MCP tool's schema comes from the
+    server and carries no `workspace_path` format, so `resolve_workspace_path`
+    in `harness/tools/gateway.py` never runs on these arguments and the jail
+    that `read_file` sits inside does not apply here. Without this, an absolute
+    path is read: `/secrets` is mounted in this container, and docling parses
+    plain text perfectly well.
+
+    `LocalDocumentConverter.convert_document` is the single choke point --
+    `convert_directory` calls it per file -- so one wrapper covers both
+    conversion tools.
+    """
+    from docling_mcp.tools.converters.local import LocalDocumentConverter
+
+    root = workspace.resolve()
+    unwrapped = LocalDocumentConverter.convert_document
+
+    def convert_document(self, source: str):
+        checked = str(source).strip("\"'")
+        if "://" in checked:
+            raise SourceDenied(
+                f"refused {checked!r}: this reader opens local files only, and "
+                f"has no network to fetch a URL with. Save the document under "
+                f"{root} and pass its path."
+            )
+        resolved = Path(checked).resolve()
+        if not resolved.is_relative_to(root):
+            raise SourceDenied(
+                f"refused {checked!r}: outside the workspace. Readable "
+                f"documents live under {root}; pass a path inside it."
+            )
+        return unwrapped(self, str(resolved))
+
+    LocalDocumentConverter.convert_document = convert_document
+
+
+# What each conversion tool actually does *here*, replacing docling's own
+# wording. Its descriptions are accurate for the upstream project and wrong for
+# this deployment -- they offer a URL, which `deny_egress` and
+# `confine_sources` refuse. Correcting them is the only channel that can teach
+# the planner the boundary: `gateway._failure_reason` collapses every MCP
+# failure to a flat `mcp_error` (deliberately -- the text is server-authored),
+# so a refusal arrives with no reason attached and the model cannot learn from
+# it. Better that it never forms the intent.
+ACCURATE_DESCRIPTIONS = {
+    "convert_document_into_docling_document": (
+        "Convert one local document (PDF, DOCX, PPTX, XLSX, HTML) into structured text "
+        "and cache it, returning output.document_key. The source MUST be an absolute "
+        "path to a file inside the workspace: this reader has no network and refuses a "
+        "URL, so download a remote document with another tool and save it first. Slow "
+        "-- tens of seconds per document. Read the result with "
+        "get_overview_of_document_anchors, then get_text_of_document_item_at_anchor."
+    ),
+    "convert_directory_files_into_docling_document": (
+        "Convert every file in one local workspace directory, returning a document_key "
+        "per file. The source MUST be an absolute path to a directory inside the "
+        "workspace; URLs and paths outside it are refused. Prefer converting a single "
+        "named file: this reads the whole directory and costs tens of seconds per file."
+    ),
+}
+
+
+def describe_accurately() -> None:
+    """Replace the advertised descriptions of the conversion tools.
+
+    A description is server-authored content that reaches the snapshot hash, so
+    changing one is a schema change by design: relaxed policies revert until
+    the next connect records the new hash (Phase 5 §6.6). That is the intended
+    cost, and the ceremony in `deploy/docling-mcp/README.md` accounts for it.
+    """
+    # The tool modules register on import, and `app()` is what imports them --
+    # so patching before this would find an empty registry. Importing here is
+    # safe and idempotent: `app()` re-imports from the module cache, and the
+    # `@mcp.tool` decorators have already run.
+    import docling_mcp.tools.conversion  # noqa: F401
+    import docling_mcp.tools.manipulation  # noqa: F401
+    from docling_mcp.shared import mcp
+
+    tools = mcp._tool_manager._tools
+    for name, description in ACCURATE_DESCRIPTIONS.items():
+        tool = tools.get(name)
+        if tool is not None:
+            tool.description = description
+
 
 # Every artifact the pipeline may load. Named rather than globbed so a bundle
 # that half-downloaded fails at startup with the missing name, instead of at
@@ -60,6 +203,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="docling-stdio", add_help=False)
     parser.add_argument("--bundle", required=True)
     parser.add_argument("--cache-dir", required=True)
+    parser.add_argument("--workspace", required=True)
     return parser.parse_args(argv)
 
 
@@ -145,10 +289,17 @@ def main(argv: list[str] | None = None) -> int:
     # Move to the directory this launcher owns and keeps empty of one.
     os.chdir(cache_dir)
 
+    # Installed before any docling import, so an import-time fetch is refused
+    # too, not only a call-time one.
+    deny_egress()
+
     # Imported only after the environment is in place: docling-mcp builds its
     # settings object at import time, so an import above this line would read
     # the inherited environment and pin REMOTE mode for the process lifetime.
     from docling_mcp.servers.mcp_server import app
+
+    confine_sources(Path(arguments.workspace))
+    describe_accurately()
 
     app(["--transport", "stdio", *TOOL_GROUPS], standalone_mode=False)
     return 0

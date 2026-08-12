@@ -51,13 +51,28 @@ like a broken binary — and `--arg=--bundle` needs the `=` spelling or argparse
 reads it as a missing value. What remains is a first confirmed call driven by a
 real task through the gateway; everything verified so far spawns the stored row
 directly, which proves the server and the launcher but not `_admit`, the
-confirmation gate, or the receipt envelope. One residual hole is
-recorded rather than closed: `convert_document_into_docling_document` takes "a
-URL or local file path" in one parameter, and a URL is fetched by docling
-itself, outside `harness/tools/egress.py` and so outside the host allowlist and
-DNS pinning. The always-confirm default holds it today — a human reads the
-argument first — and the RISKS.md row names the conditions that must force a
-network-isolated spawn instead.
+confirmation gate, or the receipt envelope.
+
+**Then the `source` parameter was closed**, prompted by the question "is there
+a way to use docling without providing an external URL?". Both of its branches
+were unbounded: a URL is fetched by docling outside `harness/tools/egress.py`,
+and an absolute path is read outside the jail `read_file` sits in, because an
+MCP schema carries no `workspace_path` format for the gateway to act on —
+`/secrets` is mounted in this container and docling parses text perfectly well,
+which made the second branch the sharper one. A measurement decided the fix: a
+full conversion with layout, tables, and OCR completes with every outbound
+connect denied and none attempted, so `deny_egress` bans them outright and
+`confine_sources` refuses a URL, an outside path, and a traversal in ~50 ms.
+Network-namespace isolation was rejected — `unshare -n` is denied in the
+container and enabling it would mean granting `CAP_SYS_ADMIN` to reduce reach.
+The launcher also rewrites the two conversion descriptions, because
+`_failure_reason` collapses every MCP failure to a flat `mcp_error` and a
+refusal therefore teaches the planner nothing; the description is the only
+channel left, at the honest cost that changing one revokes relaxed policies
+until the next connect. One residual is
+narrowed rather than gone: the guards are Python-level, so they hold against a
+wrong argument and a buggy dependency, not against hostile code running inside
+the bundle, and they patch dependency internals that a rebuild must re-verify.
 
 ## The first standing-grant clock is running (2026-08-12)
 

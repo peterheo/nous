@@ -154,14 +154,85 @@ orders it that way.
 spelling is required for any argument that begins with a dash. The failure is a
 clean CLI error rather than a bad row, but it stops the ceremony dead.
 
+## Closing the `source` parameter (same day)
+
+Prompted by "is there a way to use docling without providing an external URL?".
+Both branches of that one parameter were unbounded, and the local-path branch
+turned out to be the sharper one: `/secrets` is mounted in this container and
+docling parses plain text, so an absolute path was a way to read outside the
+jail `read_file` sits in — an MCP schema carries no `workspace_path` format, so
+`gateway._validate_paths` never runs on these arguments.
+
+### The measurement that chose the design
+
+A full local conversion — layout, table structure, OCR — was run with every
+`AF_INET`/`AF_INET6` connect denied:
+
+```
+CONVERTED with all TCP denied in 21.4s
+first heading: LICENSE AND SERVICES AGREEMENT
+```
+
+**Not one blocked attempt was logged.** The process needs zero network, so a
+blanket ban costs nothing and closes every egress path rather than the one
+parameter that names a URL.
+
+**Network-namespace isolation, which the risk row had proposed, was rejected on
+evidence**: `unshare -n` inside the container returns `Operation not permitted`
+(`CapEff: 00000000a80425fb`, no `CAP_SYS_ADMIN`) and `bwrap` is absent. Enabling
+it would mean adding `CAP_SYS_ADMIN` — effectively root — in order to reduce
+network reach. A guard inside a process we already own is the smaller grant.
+
+### Verified live, through the real MCP client
+
+| Source | Result |
+|---|---|
+| `https://example.com/paper.pdf` | DENIED 0.14 s |
+| `/etc/hostname` | DENIED 0.00 s |
+| `/secrets/gcal-oauth` | DENIED 0.00 s |
+| `/data/harness-workspace/../../etc/hostname` | DENIED 0.00 s |
+| `/data/harness-workspace/sample.pdf` | **ALLOWED**, 21.4 s |
+
+Every refusal lands before any conversion cost. The last row is the one that
+matters most: a guard that refuses everything passes every denial test above
+and reads PDFs for nobody, so it is asserted separately here and in the suite.
+
+### The descriptions had to change too
+
+`gateway._failure_reason` maps every `MCPProtocolError` to a flat `"mcp_error"`
+(`gateway.py:125-131`) — deliberate, since the text is server-authored — so the
+carefully worded denials above reach the planner as one word with no guidance.
+The advertised description is therefore the only channel that can teach the
+boundary, and docling's own wording offers a URL. The launcher now rewrites
+both conversion descriptions; `mcp test` confirms the new text is what the
+harness sees.
+
+Mutating `Tool.description` propagates to `tools/list`. Mutating the *parameter*
+description does not — the JSON schema is cached inside pydantic and three
+attempts to refresh it failed. Left alone deliberately: reaching further into
+dependency internals for a secondary string would break on any upgrade. So
+`source` still reads "The URL or local file path to the document" at the schema
+level while the tool description says the opposite and the guard enforces it.
+
+### A ceremony consequence worth knowing
+
+A description reaches the snapshot hash, so **every launcher change is a schema
+change**: the first connect after one sees drift, ignores relaxed policies
+(§6.6), and records the new hash; the second connect applies them again. The
+300 s timeout was silently back at 30 s until a `disable`/`enable` cycle. The
+README ceremony now ends with that reconnect.
+
+Re-attached as `mcpsrv_415a51df` (the row was replaced to add `--workspace`).
+
 ## Still owed
 
 - A first confirmed `mcp.docling.convert_document_into_docling_document` call
   driven by a real task through the gateway, with the confirmation prompt's
   rendered `source` argument captured. Everything above spawns the stored row
-  directly, which proves the server, the mount, and the launcher — it does not
-  exercise `_admit`, the confirmation gate, or the receipt envelope. A test PDF
-  is staged at `/data/harness-workspace/sample.pdf` for it.
-- That prompt is currently the only control keeping the URL branch of `source`
-  from reaching the network outside the egress gateway, so it should be read
-  once in production before the tool is used routinely.
+  directly, which proves the server, the mount, the launcher, and both guards —
+  it does not exercise `_admit`, the confirmation gate, or the receipt
+  envelope. A test PDF is staged at `/data/harness-workspace/sample.pdf`.
+- Re-verification of both guards after any bundle rebuild. They patch
+  dependency internals (`LocalDocumentConverter.convert_document`,
+  `mcp._tool_manager._tools`), and a major docling-mcp version could move
+  either choke point without failing loudly.

@@ -80,16 +80,44 @@ timeout instead of the 30 s `[mcp].default_timeout_s` — the default would have
 failed every real document. Evidence in
 `build_history/phase5/verification/LIVE_DOCLING_ATTACH.md`.
 
-**One residual hole, recorded rather than closed.**
-`convert_document_into_docling_document` takes "a URL or local file path" in a
-single `source` parameter, and docling fetches a URL itself — egress that never
-reaches `harness/tools/egress.py`, inheriting neither the host allowlist nor
-DNS pinning. It is held today by the deny-biased always-confirm default alone,
-so a human reads the argument before any call runs. The proper fix is a
-network-namespace-isolated spawn (local conversion needs no network at all),
-and the RISKS.md row names the conditions that must trigger it: before that
-confirmation is relaxed, before any grant covers the tool, and at the first
-call whose `source` is not a workspace path.
+**The `source` parameter was closed the same day, after the question "is there
+a way to use docling without providing an external URL?".** It takes "a URL or
+local file path" in one field, and both branches were unbounded: docling
+fetches a URL itself, outside `harness/tools/egress.py` and so outside the host
+allowlist and DNS pinning, and an absolute path is read outside the jail
+`read_file` sits in, because an MCP schema carries no `workspace_path` format
+for `gateway._validate_paths` to act on. `/secrets` is mounted in this
+container and docling parses plain text perfectly well, so the second branch
+was the sharper of the two.
+
+The measurement that decided the shape: a full local conversion — layout,
+tables, OCR — completes with **every AF_INET/AF_INET6 connect denied and none
+attempted**. The transport is pipes, the weights are on disk, `HF_HUB_OFFLINE`
+stops the resolver. So a blanket egress ban costs nothing, and `deny_egress` in
+the launcher takes it; `confine_sources` refuses a URL, an outside path, and a
+traversal in ~50 ms before any conversion cost. Both verified live against a
+URL, `/etc/hostname`, `/secrets/gcal-oauth`, and `..`-traversal.
+
+**Rejected: network-namespace isolation**, which the risk row had proposed.
+`unshare -n` is denied inside the container, and enabling it means granting
+`CAP_SYS_ADMIN` — effectively root — in order to *reduce* reach. A Python-level
+ban in a process we already own is the smaller grant for the same outcome.
+
+**Also adopted: the launcher rewrites the two conversion tool descriptions.**
+docling's own wording offers a URL, which is true upstream and false here, and
+`gateway._failure_reason` collapses every MCP failure to a flat `mcp_error` —
+deliberately, since the text is server-authored — so a refusal reaches the
+planner with no reason attached. The description is therefore the only channel
+that can teach the boundary, and it is better that the model never forms the
+intent than that it learns from a denial it cannot read. The cost is honest:
+a description reaches the snapshot hash, so every launcher change revokes
+relaxed policies until the next connect (§6.6 working as designed), and the
+ceremony now ends with a reconnect.
+
+**Residual, narrowed.** The guards are Python-level: they hold against a wrong
+argument and a buggy dependency, not against hostile code executing inside the
+bundle, and the process still runs as the harness's OS user. They also patch
+dependency internals, so a bundle rebuild must re-verify them.
 
 **Deliberately not done.** No new config section — `[mcp]` already governs
 this, and a `[docling]` switch would be a second place to look. No entry in the

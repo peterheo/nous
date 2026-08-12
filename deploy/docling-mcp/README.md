@@ -50,6 +50,7 @@ python -m harness.cli.mcp add docling \
   --arg /app/servers/docling_stdio.py \
   --arg=--bundle --arg /opt/docling-mcp \
   --arg=--cache-dir --arg /data/harness-workspace/.docling \
+  --arg=--workspace --arg /data/harness-workspace \
   --purpose "Read local documents (PDF, DOCX, PPTX, XLSX, HTML) into structured text on this machine; no network, no writes outside the workspace cache."
 
 # 2. Enable. This is the discovery step, despite the name: `mcp test` calls
@@ -70,6 +71,12 @@ python -m harness.cli.mcp test docling
 python -m harness.cli.mcp policy docling convert_document_into_docling_document \
   --timeout 300
 
+# 5. Reconnect once more. The launcher rewrites the two conversion tool
+#    descriptions, so the first connect after any launcher change sees a
+#    different snapshot hash and ignores the policy above (§6.6 drift
+#    revocation, working as designed). The second connect records the new
+#    hash and the 300 s timeout takes effect.
+python -m harness.cli.mcp disable docling && python -m harness.cli.mcp enable docling
 python -m harness.cli.mcp list
 ```
 
@@ -103,11 +110,19 @@ cache is in-process and dies with the server; a restart means re-converting.
 
 ## Operating notes
 
-- **Files must be inside the workspace** (`/data/harness-workspace`). Nothing
-  enforces this at the schema level — an MCP tool's schema comes from the server
-  and carries no `workspace_path` format, so `resolve_workspace_path` never
-  runs on it. The confirmation prompt showing the literal `source` argument is
-  the control. Watch it.
+- **Files must be inside the workspace** (`/data/harness-workspace`), and this
+  is now enforced rather than watched. `confine_sources` in the launcher
+  refuses a URL, an absolute path outside the workspace, and a traversal back
+  out of it, in about 50 ms — before any conversion cost. `deny_egress` closes
+  the same parameter at the socket, so no code path in the bundle can reach the
+  network at all. Both were measured live against `/etc/hostname`,
+  `/secrets/gcal-oauth`, `..`-traversal, and a real URL.
+- **A refusal reaches the model as a bare `mcp_error`.**
+  `gateway._failure_reason` collapses every MCP protocol failure to that one
+  word, deliberately — the text is server-authored. So the guidance in a
+  denial message never reaches the planner, and the *descriptions* are what
+  teach it: the launcher rewrites both conversion tools to say the source must
+  be a workspace path. Keep them accurate; they are the only channel.
 - **Rebuild after any docling-mcp version change**, then re-run `mcp test`:
   changed schemas break the snapshot hash and revert relaxed policies, which is
   the system working. Re-acknowledge with `mcp ack`.
