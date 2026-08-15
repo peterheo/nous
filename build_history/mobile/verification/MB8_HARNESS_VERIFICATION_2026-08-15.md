@@ -1,7 +1,8 @@
 # Live verification — MB8 harness half: the chat progress stream (2026-08-15)
 
 Ratified earlier the same day (`DECISIONS.md`); this is the build of the harness
-and CLI halves. The app half in `nous-mobile` is not built.
+and CLI halves. The `nous-mobile` half landed the same day and is summarised at
+the end.
 
 Offline: 690 passed, 10 deselected (six new). `ruff check` and
 `ruff format --check` clean. Deployed with `docker compose up -d --build nous`;
@@ -63,9 +64,11 @@ turn. 48 s that used to be silent:
 `accepted` first carrying the session id, one terminal frame last, and nothing
 between them but identifiers, durable statuses, plan step text, and tool ids.
 
-One defect found and fixed from this run: frame two repeated `queued` saying
-nothing new, because the goal rides only the first frame and its absence made
-the second compare unequal. The goal is now compared out and added on emission.
+One defect found and fixed from this run, and the trace above is the *pre-fix*
+one: frame two repeated `queued` saying nothing new, because the goal rides only
+the first frame and its absence made the second compare unequal. The goal is now
+compared out and added on emission, so the shipped build emits ten task frames
+here rather than the eleven shown.
 
 ## CLI
 
