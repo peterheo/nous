@@ -21,7 +21,16 @@ unchanged and still proven by the same test — the three in-flight tasks it
 creates are all non-terminal, so the injection-loop property never depended on
 counting settled work. Full suite 690 passed, ruff clean.
 
-Not yet deployed: the container bakes the source, so this needs a rebuild.
+**Deployed and measured the same day.** Across all 112 sessions holding tasks,
+eight were sitting at the cap with nothing actually running — one of them
+having accumulated eight tasks — and every one of them is free again. No
+session on this deployment has a task in flight, so the cap is currently
+binding on nothing, which is the right state for an idle queue and is not what
+the old counter reported. Evidence in
+`build_history/chat/verification/LIVE_ORIGINATION_CAP_2026-08-15.md`.
+
+The harness reads `degraded` before and after, from three dead jobs dated
+2026-08-06 that this change neither caused nor touches.
 
 ## MB8: the 48 seconds are narrated now, harness and CLI (2026-08-15)
 
