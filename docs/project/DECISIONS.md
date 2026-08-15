@@ -1,5 +1,45 @@
 # Decisions
 
+## A registered validator name is not enough to commit its call (2026-08-14)
+
+Live task `task_5cb59381` located a deterministic plan-commit fault, not a tool
+failure. Its two `next_occurrence` receipts both contained the exact requested
+timestamp, but its criterion was
+`observation_equals(target, latest.output.iso8601, ...)`. The first argument
+was the signature placeholder rather than `latest`; the second copied the
+target prefix used by observational evidence even though validator paths are
+relative to their separately supplied target. Runtime therefore looked for an
+action literally named `target`, returned `observation not found`, and the task
+looped until unchanged-plan protection parked it. The calendar mutation never
+dispatched.
+
+**Repair, not removal or augmentation.** Exact receipt equality is a real gate
+before an external write, so removing `observation_equals` would weaken the
+plan. A fallback that reinterpreted `target` or stripped a duplicated `latest`
+at runtime would preserve malformed plans and create a second syntax. The
+existing contract is repaired at its owning boundary instead: after confirming
+the validator name is registered, plan commit now checks exact arity, requires
+a receipt target of `latest` or the normative `action_<8 hex>` shape, and
+requires the JSON path to start at a receipt-envelope field. Runtime's explicit
+action-ID behavior remains unchanged.
+
+Malformed calls reject as `P2_VALIDATOR_CALL` before the plan is persisted.
+The rejection names the bad call, its precise syntax error, and an executable
+replacement, so `produce`'s one retry can repair rather than guess. Planner
+guidance now states the otherwise easy-to-miss distinction directly:
+observational evidence is `latest.output.iso8601`, while the equivalent exact
+comparison is `observation_equals(latest, output.iso8601, expected)`.
+
+**Removed:** the gap in which `is_registered` validated only the function name
+and allowed a call guaranteed to miss its observation. The production string,
+a correct-target/wrong-path sibling, wrong arity, and an unknown name are one
+parameterized rejection invariant; the existing valid evaluator cases remain
+green. This tightens Phase 3 §6.3's deterministic plan-commit validation and
+does not amend its validator set or stop lines. The wording was probed against
+the real model with the production context classes present; it returned
+`observation_equals(latest, output.iso8601, "2026-08-21T13:00:00-04:00")`
+and the equivalent `output.weekday` comparison on the first planning call.
+
 ## docling-mcp ratified for local document reading, contained by a first-party launcher (2026-08-12)
 
 Operator direction: install docling and integrate it as a tool for reading

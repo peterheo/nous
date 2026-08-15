@@ -679,18 +679,35 @@ async def test_a_false_precondition_never_leaves_the_side_effect_as_the_only_leg
     ], "the mutation must never be dispatched to satisfy a criterion"
 
 
-async def test_an_unregistered_validator_is_rejected_with_the_set_it_could_have_used(runtime):
-    """A closed set the planner is never shown is a trap, not a contract.
+@pytest.mark.parametrize(
+    ("invalid_validator", "expected_rule"),
+    [
+        ("calendar_event_created", "P2_VALIDATOR_REGISTERED"),
+        ("file_exists()", "P2_VALIDATOR_CALL"),
+        (
+            "observation_equals(target, latest.output.iso8601, 2026-08-21T13:00:00-04:00)",
+            "P2_VALIDATOR_CALL",
+        ),
+        (
+            "observation_equals(latest, latest.output.iso8601, 2026-08-21T13:00:00-04:00)",
+            "P2_VALIDATOR_CALL",
+        ),
+    ],
+)
+async def test_an_invalid_validator_is_rejected_with_the_shape_it_could_have_used(
+    runtime, invalid_validator, expected_rule
+):
+    """A named validator whose call can never resolve is not a valid plan.
 
-    `validator` is a free-form string in the plan schema and no prompt named
-    the four registered validators, so a planner pushed toward deterministic
-    verification could only guess. The rejection then carried a bare rule id,
-    leaving the one allowed retry with nothing to repair against — the same
-    empty-detail failure already fixed for P2_EVIDENCE_REQUIRED. task_767bf643
-    (2026-07-29) died at zero steps and zero revisions this way.
+    This covers the closed name set that killed task_767bf643 and the distinct
+    call-shape fault from task_5cb59381: its two successful `next_occurrence`
+    receipts were invisible because the committed validator used the signature
+    placeholder `target` as an action ID and repeated `latest` in the path.
+    Both faults must be rejected before a plan or tool action commits, with the
+    one allowed retry told the exact legal shape.
     """
     database, registry, _ = runtime
-    invented = {
+    invalid = {
         "steps": [
             {
                 "description": "Read the note",
@@ -699,14 +716,14 @@ async def test_an_unregistered_validator_is_rejected_with_the_set_it_could_have_
                     {
                         "text": "The note exists",
                         "verification": "deterministic",
-                        "validator": "calendar_event_created",
+                        "validator": invalid_validator,
                     }
                 ],
             }
         ]
     }
     fake = FakeLLM(dimension=8)
-    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [invented, READ_PLAN])
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [invalid, READ_PLAN])
     task = new_task(database, goal="Read note.txt")
     tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
 
@@ -722,17 +739,20 @@ async def test_an_unregistered_validator_is_rejected_with_the_set_it_could_have_
     rejection = next(
         event for event in events.list_events(database) if event.type == "plan_rejected"
     )
-    assert rejection.payload["rule_id"] == "P2_VALIDATOR_REGISTERED"
-    assert rejection.payload["rejected_validator"] == "calendar_event_created"
-    assert rejection.payload["registered_validators"] == [
-        "file_contains(path, text)",
-        "file_exists(path)",
-        "observation_equals(target, path, expected)",
-        "observation_field_true(target, path)",
-    ]
-    # The repair that actually applies to a tool result, since three of the
-    # four validators are file checks and the fourth needs a receipt path.
-    assert "observational" in rejection.payload["repair"]
+    assert rejection.payload["rule_id"] == expected_rule
+    assert rejection.payload["rejected_validator"] == invalid_validator
+    if expected_rule == "P2_VALIDATOR_REGISTERED":
+        assert rejection.payload["registered_validators"] == [
+            "file_contains(path, text)",
+            "file_exists(path)",
+            "observation_equals(target, path, expected)",
+            "observation_field_true(target, path)",
+        ]
+        # The repair that actually applies to a tool result, since three of the
+        # four validators are file checks and the fourth needs a receipt path.
+        assert "observational" in rejection.payload["repair"]
+    else:
+        assert "observation_equals(latest, output.iso8601" in rejection.payload["repair"]
     assert committed is not None
 
 
@@ -803,6 +823,8 @@ def test_the_planner_is_told_which_validators_exist():
     prompt = _planner_prompt(["read_file"])
 
     assert "observation_field_true(target, path)" in prompt
+    assert "observation_equals(latest, output.iso8601" in prompt
+    assert "must not start with latest." in prompt
     for name in validators.REGISTERED:
         assert name in prompt
 
@@ -865,6 +887,21 @@ def _planner_prompt_task():
                     **READ_PLAN["steps"][0],
                     "completion_criteria": [
                         {"text": "x", "verification": "deterministic", "validator": "invented"}
+                    ],
+                }
+            ],
+        ),
+        (
+            "P2_VALIDATOR_CALL",
+            [
+                {
+                    **READ_PLAN["steps"][0],
+                    "completion_criteria": [
+                        {
+                            "text": "x",
+                            "verification": "deterministic",
+                            "validator": "observation_equals(target, latest.output.iso8601, x)",
+                        }
                     ],
                 }
             ],

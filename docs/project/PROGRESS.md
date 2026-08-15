@@ -1,5 +1,39 @@
 # Progress
 
+## Registered validator calls are now executable before a plan can commit (2026-08-14)
+
+Repaired the completion loop exposed by live task `task_5cb59381`. Both
+`next_occurrence` actions returned the requested
+`2026-08-21T13:00:00-04:00`, but the plan had committed
+`observation_equals(target, latest.output.iso8601, ...)`: `target` was treated
+as an action ID, the receipt-relative path incorrectly repeated `latest`, and
+the correct receipts therefore read as `observation not found`. Two successful
+calls, two identical completion refusals, and two unchanged rejected revisions
+left the appointment task parked without dispatching the calendar update.
+
+Plan commit now validates every registered call's arity and, for receipt
+validators, the target and receipt-relative path. An invalid call is rejected
+as `P2_VALIDATOR_CALL` before any plan or action commits, and its retry detail
+shows the executable form. The planner now distinguishes observational
+`latest.output.*` evidence from deterministic `output.*` validator paths with
+a concrete example. Explicit durable `action_<8 hex>` targets remain valid, as
+Phase 3 permits. The production incident was captured in the existing
+parameterized plan-rejection invariant and made red before the repair; the
+validator and agent-flow scope passes 46 tests. A real-model planning probe
+with core memory, retrieved memory, prior receipt shapes, and the current-time
+block then produced the executable form on its first call for both timestamp
+and weekday equality; the three deployed chat prompt probes also passed (the
+session-dependent fourth skipped by design). Rebuilt and restarted the scoped
+`nous` service from this tree; deployed source hashes match, startup is clean,
+and the worker is alive with empty running/queued counts. `/health` remains
+degraded only for the three pre-existing dead jobs from August 1/6, not this
+repair. Startup reconciliation expired the original task because its deadline
+had already passed; its only actions remain the two completed
+`next_occurrence` reads, with no calendar update dispatched.
+
+**Removed:** name-only acceptance of registered-but-unexecutable validator
+calls. No validator, action-ID lookup, or equality gate was removed.
+
 ## Nous can read PDFs, through a contained third-party MCP server (2026-08-12)
 
 Operator direction was "install docling and integrate it as a tool for reading

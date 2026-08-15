@@ -83,9 +83,13 @@ _VALIDATOR_GUIDANCE = (
     + ". This set is closed and no other validator name exists, so a plausible-sounding one is "
     "always rejected. Three of the four inspect workspace files; only "
     "observation_field_true(target, path) and observation_equals(target, path, expected) read a "
-    'tool receipt, and both take target "latest" with the same paths observational evidence '
-    "uses. To verify a tool result, prefer an observational criterion with an evidence path — it "
-    "covers every case these validators do."
+    'tool receipt. Use the literal target "latest" unless naming an action ID already present in '
+    "the task observations. Their path is relative to the receipt envelope and must not start "
+    "with latest. For example: observation_equals(latest, output.iso8601, "
+    '"2026-08-21T13:00:00-04:00") or observation_field_true(latest, output.ok). '
+    "Observational evidence includes its target in the evidence string instead — for example, "
+    "latest.output.iso8601. To verify a tool result without comparing an exact value, prefer an "
+    "observational criterion with an evidence path."
 )
 _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "\nInformation sufficiency rule: A successful lookup or search receipt proves tool execution, "
@@ -451,6 +455,33 @@ def validate_plan(
                         ),
                     },
                 )
+            if verification == "deterministic":
+                validator = criterion["validator"]
+                syntax_error = validators.call_syntax_error(validator)
+                if syntax_error is not None:
+                    raise PlanRejected(
+                        "P2_VALIDATOR_CALL",
+                        {
+                            "rejected_validator": validator,
+                            "reason": syntax_error,
+                            "requirement": (
+                                "A registered validator must use its exact argument count. "
+                                "Receipt validators take latest or a durable action ID as their "
+                                "first argument and a receipt-relative path as their second; "
+                                "that path does not include latest."
+                            ),
+                            "repair": (
+                                "Use the registered signature with all of its arguments. For an "
+                                "exact receipt comparison, use observation_equals(latest, "
+                                'output.iso8601, "2026-08-21T13:00:00-04:00") and replace the '
+                                "last argument with the criterion's actual expected value; for "
+                                "a boolean receipt field, use observation_field_true(latest, "
+                                "output.ok). For a presence check that does not compare an exact "
+                                "value, change the criterion to observational and use an evidence "
+                                "path such as latest.ok."
+                            ),
+                        },
+                    )
             if verification == "observational" and not isinstance(criterion.get("evidence"), str):
                 # An empty detail left the repair prompt reading "rejected by
                 # P2_EVIDENCE_REQUIRED: {}", so a planner that had just had its

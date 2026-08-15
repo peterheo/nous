@@ -14,6 +14,10 @@ from harness.store.db import Database
 from harness.tools.gateway import PathDeniedError, resolve_workspace_path
 
 _CALL = re.compile(r"^(?P<name>[a-z_]+)\((?P<arguments>.*)\)$")
+_ACTION_ID = re.compile(r"^action_[0-9a-f]{8}$")
+_RECEIPT_PATH = re.compile(
+    r"^(?:error|ok|tool_id|truncated|(?:output|reconciliation)(?:\.[A-Za-z0-9_-]+)*)$"
+)
 
 # The closed set of deterministic validators, with the arity `evaluate` accepts.
 # Written as signatures because this is what the planner is shown and what a
@@ -28,6 +32,7 @@ SIGNATURES = {
     "observation_field_true": "observation_field_true(target, path)",
 }
 REGISTERED = frozenset(SIGNATURES)
+_ARITIES = {name: signature.count(",") + 1 for name, signature in SIGNATURES.items()}
 
 # `latest` resolved to nothing: no tool has run for this step in any plan
 # version. Distinct from a named action id that does not exist, because this one
@@ -112,6 +117,37 @@ def _literal(value: str) -> Any:
         return json.loads(value)
     except json.JSONDecodeError:
         return value.strip().strip("'\"")
+
+
+def call_syntax_error(value: str) -> str | None:
+    """Return why a registered validator call cannot execute as written.
+
+    Registration answers only whether the validator name exists. Plans also
+    need a viable call: exact arity, a real receipt target rather than a
+    signature placeholder, and a path relative to the receipt envelope. Keep
+    named action IDs valid because the Phase 3 contract permits them, while
+    rejecting arbitrary prose that runtime would otherwise treat as an ID.
+    """
+    name, arguments = _arguments(value)
+    expected = _ARITIES.get(name)
+    if expected is None:
+        return "validator is not registered"
+    if len(arguments) != expected:
+        return f"expected {expected} arguments, received {len(arguments)}"
+    if name not in {"observation_equals", "observation_field_true"}:
+        return None
+
+    target = _literal(arguments[0])
+    if not isinstance(target, str) or (target != "latest" and _ACTION_ID.fullmatch(target) is None):
+        return 'receipt target must be "latest" or an action_<8 hex> ID'
+
+    path = _literal(arguments[1])
+    if not isinstance(path, str):
+        return "receipt path must be a string"
+    normalized = path.removeprefix("$.").strip(".")
+    if _RECEIPT_PATH.fullmatch(normalized) is None:
+        return "receipt path must be relative to the receipt envelope"
+    return None
 
 
 def _safe_path(workspace: Path, value: str) -> Path:
