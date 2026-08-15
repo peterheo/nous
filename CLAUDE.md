@@ -265,6 +265,17 @@ skill has each registration point and what it rejects.
   `TERMINAL_STATUSES` plus the two that need the human; then a status nobody
   thought of defaults to waiting, which degrades to a fallback rather than to a
   confident wrong answer.
+- **A bound that counts history starves whatever lives longest.** The chat
+  origination cap compared `[chat].auto_task_max_per_session` against every
+  task a session had ever created, terminal rows included, so three *settled*
+  tasks blocked a conversation for the rest of its life. It surfaced on the
+  phone and nowhere else: a §6.5a conversation session re-pins one
+  `session_id` and runs hands-free until the human taps out, while a REPL
+  churns sessions often enough to hide it. Eight live sessions were sitting at
+  the cap with nothing running. Ask what a limit is counting — state or
+  history. A concurrency bound filters `TERMINAL_STATUSES`; one that does not
+  is a lifetime quota wearing a concurrency limit's name, and the interface
+  holding sessions open longest is where it will be found first.
 
 ## Tests
 
