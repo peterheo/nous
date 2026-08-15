@@ -1,5 +1,40 @@
 # Progress
 
+## MB8: the 48 seconds are narrated now, harness and CLI (2026-08-15)
+
+Ratified this morning, built this afternoon. `POST /chat` negotiates on
+`Accept`: `text/event-stream` gets frames, everything else is byte-identical to
+before. No new route, so §5.1's scope table and `COMPANION_ROUTES` are
+untouched, and there is still exactly one `commit_turn` call site — `_run_turn`
+was lifted to module scope and both deliveries call it with an emitter that is a
+no-op on the JSON path.
+
+The reason this was deferred for months is the first test in the file: a reply
+must be visible to a client if and only if it is durable. With `commit_turn`
+patched to raise, the streamed body carries no `turn` frame, no fragment of the
+reply, and the transcript stays empty — the terminal frame is `error` with
+status 409.
+
+**The idle-gate hazard §4.3 predicted is real, and I nearly concluded the
+opposite.** A first probe seemed to show the old middleware holding the gate
+correctly; it was gating `FakeLLM.chat` while a non-smalltalk turn answers
+through `chat_structured`, so the turn had finished before the sample. With both
+entry points gated the red/green is unambiguous, and the middleware now wraps
+`response.body_iterator` so accounting spans the generator. An unreproducible
+hazard and a badly instrumented test look identical from outside, which is the
+part worth remembering.
+
+Live through the path the phone uses — `tailscale serve` → `…ts.net/nous` — a
+weather turn emitted `accepted`, eleven `task` frames tracking
+queued → planning → running → waiting_for_tool across both plan steps with their
+descriptions, then `completed`, then one terminal `turn` at 48s. The CLI, driven
+through a real pty, rewrites one progress line with `\r` and erases it, leaving
+the scrollback holding only `you>` and `assistant>`; piped, it is unchanged.
+Evidence in `build_history/mobile/verification/MB8_HARNESS_VERIFICATION_2026-08-15.md`.
+
+The `nous-mobile` half is not built, and no device build has ever been verified,
+so §11 Q3's hardware spike is still owed before that half can be called green.
+
 ## The prompt cache is not a latency lever, and the health signal caught its own bug (2026-08-15)
 
 `llama-server` holds 8.3 GiB resident and 6.3 GiB swapped on a 15 GiB box, with

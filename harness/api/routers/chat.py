@@ -6,11 +6,12 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from harness.api.dependencies import require_operator_context
 from harness.api.models import ChatRequest, ChatResponse, TaskRef
@@ -144,6 +145,111 @@ def _is_settled(task: Any) -> bool:
     return task.status in tasks.TERMINAL_STATUSES or task.status in _NEEDS_THE_HUMAN
 
 
+# A comment line every 15 s so an intermediary sees bytes on a response that is
+# deliberately silent for most of a minute. Measured on the path the phone uses
+# — `tailscale serve` proxying `…ts.net/nous` — which tolerated 51.5 s of total
+# silence and answered 200, so this is conservative for *this* deployment and
+# exists for the networks it is not measured on.
+_HEARTBEAT_S = 15.0
+
+# The two frames that may end a stream. Named rather than inlined because
+# "exactly one of these, in last position" is the rule every client's error
+# handling is written against.
+_TERMINAL_EVENTS = frozenset({"turn", "error"})
+
+Emit = Callable[[str, dict[str, Any]], None]
+
+
+def _noop_emit(event: str, payload: dict[str, Any]) -> None:
+    """The JSON path's emitter. One pipeline, one commit site, no second copy."""
+
+
+def _frame(event: str, payload: dict[str, Any]) -> str:
+    """One SSE frame. `json.dumps` escapes newlines, so a payload cannot forge
+    a frame boundary out of its own content."""
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return f"event: {event}\ndata: {body}\n\n"
+
+
+async def _stream_turn(
+    run_turn: Callable[[Emit], Awaitable[tuple[str, dict[str, Any]]]],
+    *,
+    trace_id: str,
+) -> Any:
+    """Frames from one turn, terminal last, on the response it already owed.
+
+    The pipeline runs as a task and pushes progress into a queue; the terminal
+    it returns is pushed on the same queue so ordering is a property of the
+    queue rather than of a race between "is it done" and "is the queue empty".
+
+    An unexpected exception becomes a terminal `error` frame rather than a
+    truncated stream, because a stream that simply stops is indistinguishable
+    from a dropped connection — and the two have different remedies.
+    """
+    queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+    async def drive() -> None:
+        try:
+            terminal = await run_turn(lambda event, payload: queue.put_nowait((event, payload)))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the frame is the report
+            fields = describe_error(error)
+            _log.error(
+                "streamed turn failed for trace %s (%s): %s",
+                trace_id,
+                fields["error_type"],
+                fields["error_detail"],
+            )
+            terminal = ("error", {"detail": "storage failure", "status": 500, "trace_id": trace_id})
+        queue.put_nowait(terminal)
+        queue.put_nowait(None)
+
+    runner = asyncio.create_task(drive())
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_S)
+            except TimeoutError:
+                yield ": keep-alive\n\n"
+                continue
+            if item is None:
+                return
+            yield _frame(*item)
+    finally:
+        # A client that walked away cancels the generator; the turn it started
+        # is cancelled with it rather than left running against a dead socket.
+        if not runner.done():
+            runner.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await runner
+
+
+def _task_progress(database: Database, task: Any) -> dict[str, Any]:
+    """Project a task row into a progress frame.
+
+    Identifiers, durable status, the plan step, and the registry tool id — the
+    §9 list, and nothing outside it. The goal is the user's own message
+    verbatim (the 2026-08-09 no-goal-field rule), so it discloses nothing the
+    client did not send. Every field here is already readable by a companion
+    token through `GET /task/{id}`; this is a push of existing state, not a new
+    window onto it.
+    """
+    payload: dict[str, Any] = {"task_id": task.task_id, "status": task.status}
+    steps = tasks.get_steps(database, task.plan_id) if task.plan_id else []
+    active = next((step for step in steps if step.status == "active"), None)
+    if active is not None:
+        payload["step"] = {
+            "seq": active.seq,
+            "of": len(steps),
+            "description": active.description,
+        }
+    if task.pending_action_id:
+        with suppress(Exception):
+            payload["tool_id"] = tasks.get_action(database, task.pending_action_id).tool_id
+    return payload
+
+
 @dataclass(frozen=True, slots=True)
 class Origination:
     """What a turn's `start_task` decision produced.
@@ -193,6 +299,7 @@ async def generate_response(
     gateway: ToolGateway | None = None,
     start_task: Callable[[], Awaitable[Origination]] | None = None,
     max_tool_rounds: int = 1,
+    emit: Emit = _noop_emit,
 ) -> str:
     """Produce the assistant reply per BUILD_SPEC §6.1 step 5 and its failure rule.
 
@@ -239,6 +346,7 @@ async def generate_response(
             tool_id = control.get("tool_id")
             if action != "call_tool" or gateway is None or not isinstance(tool_id, str):
                 break
+            emit("tool", {"tool_id": tool_id, "round": _round + 1})
             result = await gateway.execute(
                 tool_id,
                 control.get("arguments", {}),
@@ -266,7 +374,13 @@ async def _decide(llm: LLMProvider, messages: list[Message]) -> dict[str, Any] |
     return None
 
 
-async def _await_task(services: Services, *, task_id: str, deadline_s: float) -> Any:
+async def _await_task(
+    services: Services,
+    *,
+    task_id: str,
+    deadline_s: float,
+    on_change: Callable[[Any], None] | None = None,
+) -> Any:
     """Wait for a just-started task, or return it as it stands at the deadline.
 
     The turn cannot simply block. `/chat` counts as an active chat for its
@@ -282,6 +396,8 @@ async def _await_task(services: Services, *, task_id: str, deadline_s: float) ->
     would have to copy all of that and would drift from it.
     """
     task = tasks.get(services.database, task_id)
+    if on_change is not None:
+        on_change(task)
     if deadline_s <= 0:
         return task
     ends_at = time.monotonic() + deadline_s
@@ -289,6 +405,12 @@ async def _await_task(services: Services, *, task_id: str, deadline_s: float) ->
         while time.monotonic() < ends_at:
             await asyncio.sleep(_TASK_POLL_S)
             task = tasks.get(services.database, task_id)
+            # Watching the row more attentively is all this adds. It still does
+            # not drive iterations: the worker's `agent_step` branch owns
+            # schedule surfacing, initiative, job failure and dead-job cleanup,
+            # and a second driver would have to copy every one of them.
+            if on_change is not None:
+                on_change(task)
             if _is_settled(task):
                 break
     return task
@@ -469,150 +591,234 @@ def _assemble_messages(
     )
 
 
-def build_router(services: Services) -> APIRouter:
+async def _run_turn(
+    services: Services,
+    request: ChatRequest,
+    *,
+    session: Any,
+    turns: list[Any],
+    trace_id: str,
+    emit: Emit,
+) -> tuple[str, dict[str, Any]]:
+    """The whole turn, once. Both delivery paths call this and nothing else.
+
+    Lifted out of the route handler when streaming arrived: a second copy of
+    this pipeline is exactly the parallel path the house rules forbid, and it
+    would drift from the commit contract inside one milestone.
+    """
     database = services.database
     settings = services.settings
-    router = APIRouter()
-
-    @router.post("/chat", response_model=ChatResponse)
-    async def chat(request: ChatRequest, http_request: Request):
-        trace_id = new_id("trace")
-        if request.partition is not None:
-            require_operator_context(http_request)
-        session, turns = _load_session(database, request, trace_id=trace_id)
-
-        route = decide(request.message)
-        retrieved: list[ContextItem] = []
-        if route.use_retrieval:
-            retrieved = await _retrieve(
-                services,
-                route=route,
-                partition=session.partition,
-                trace_id=trace_id,
-                session_id=session.session_id,
-            )
-        # A task is worth a control call even with no tools offered; "hi" is
-        # not. The extraction prefilter already draws that line, so the cost of
-        # origination stays off the shortest turns.
-        auto_task = settings.chat.auto_task and not is_transient_smalltalk(request.message)
-
-        own_tasks = [
-            ContextItem("task_result", task.task_id, _render_own_task(task))
-            for task in tasks.session_tasks(database, session.session_id)
-        ]
-
-        messages = _assemble_messages(
+    route = decide(request.message)
+    retrieved: list[ContextItem] = []
+    if route.use_retrieval:
+        retrieved = await _retrieve(
             services,
-            settings=settings,
             route=route,
-            session=session,
-            turns=turns,
-            retrieved=retrieved,
-            message=request.message,
-            auto_task=auto_task,
-            own_tasks=own_tasks,
-        )
-
-        originated: TaskRef | None = None
-
-        async def originate() -> Origination:
-            """Create the task this turn asked for, then wait for it.
-
-            The cap is enforced here rather than in the prompt: a limit the
-            model is merely told about is not a limit. The goal is
-            ``request.message`` and nothing else — see DECISIONS.md 2026-08-09.
-            """
-            started = tasks.count_for_session(database, session.session_id)
-            if started >= settings.chat.auto_task_max_per_session:
-                return Origination(
-                    reply=(
-                        f"This conversation has already started {started} tasks, which is the "
-                        "limit. Start a new conversation, or wait for that work to finish."
-                    )
-                )
-            task = tasks.create(
-                database,
-                goal=request.message,
-                budgets=settings.agent.budget_snapshot(),
-                session_id=session.session_id,
-                trace_id=trace_id,
-            )
-            with transaction(database) as connection:
-                events.append(
-                    connection,
-                    trace_id=trace_id,
-                    session_id=session.session_id,
-                    event_type="chat_task_originated",
-                    payload={"task_id": task.task_id},
-                )
-            nonlocal originated
-            originated = TaskRef(task_id=task.task_id, goal=task.goal)
-            task = await _await_task(
-                services, task_id=task.task_id, deadline_s=settings.chat.inline_task_wait_s
-            )
-            if not _is_settled(task):
-                return Origination(
-                    reply=(
-                        f"I started a task for that: {task.task_id}. It's still running — "
-                        "ask me again in a moment and I'll tell you what it found."
-                    )
-                )
-            # Finished, parked, or dead: whichever it is, the model is told
-            # from the durable row and says it in its own words this turn.
-            return Origination(observation=_render_own_task(task))
-
-        reply = await generate_response(
-            services.llm,
-            database,
-            messages=messages,
+            partition=session.partition,
             trace_id=trace_id,
             session_id=session.session_id,
-            request_control=bool(route.candidate_tools) or auto_task,
-            candidate_tools=route.candidate_tools,
-            gateway=services.gateway,
-            start_task=originate if auto_task else None,
-            max_tool_rounds=settings.chat.max_tool_rounds,
         )
+    # A task is worth a control call even with no tools offered; "hi" is
+    # not. The extraction prefilter already draws that line, so the cost of
+    # origination stays off the shortest turns.
+    auto_task = settings.chat.auto_task and not is_transient_smalltalk(request.message)
 
-        try:
-            commit = sessions.commit_turn(
-                database,
-                session_id=session.session_id,
-                expected_version=session.version,
-                user_content=request.message,
-                assistant_content=reply,
+    own_tasks = [
+        ContextItem("task_result", task.task_id, _render_own_task(task))
+        for task in tasks.session_tasks(database, session.session_id)
+    ]
+
+    messages = _assemble_messages(
+        services,
+        settings=settings,
+        route=route,
+        session=session,
+        turns=turns,
+        retrieved=retrieved,
+        message=request.message,
+        auto_task=auto_task,
+        own_tasks=own_tasks,
+    )
+
+    originated: TaskRef | None = None
+
+    async def originate() -> Origination:
+        """Create the task this turn asked for, then wait for it.
+
+        The cap is enforced here rather than in the prompt: a limit the
+        model is merely told about is not a limit. The goal is
+        ``request.message`` and nothing else — see DECISIONS.md 2026-08-09.
+        """
+        started = tasks.count_for_session(database, session.session_id)
+        if started >= settings.chat.auto_task_max_per_session:
+            return Origination(
+                reply=(
+                    f"This conversation has already started {started} tasks, which is the "
+                    "limit. Start a new conversation, or wait for that work to finish."
+                )
+            )
+        task = tasks.create(
+            database,
+            goal=request.message,
+            budgets=settings.agent.budget_snapshot(),
+            session_id=session.session_id,
+            trace_id=trace_id,
+        )
+        with transaction(database) as connection:
+            events.append(
+                connection,
                 trace_id=trace_id,
-                injected_memory_ids=[item.source_id for item in retrieved],
+                session_id=session.session_id,
+                event_type="chat_task_originated",
+                payload={"task_id": task.task_id},
             )
-        except sessions.VersionConflict:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": "session changed while the response was generated; retry",
-                    "trace_id": trace_id,
-                },
-            )
-        except Exception as error:  # §6.1: any storage failure → 500 + trace_id, nothing partial
-            # The store is the failing component here, so the event table is
-            # exactly the channel that may be unavailable: log to stderr.
-            fields = describe_error(error)
-            _log.error(
-                "turn commit failed for trace %s (%s): %s",
-                trace_id,
-                fields["error_type"],
-                fields["error_detail"],
-            )
-            return JSONResponse(
-                status_code=500,
-                content={"detail": "storage failure", "trace_id": trace_id},
-            )
+        nonlocal originated
+        originated = TaskRef(task_id=task.task_id, goal=task.goal)
+        # Emit only on change, and only the projection `_task_progress` allows.
+        # A frame per poll would be 180 identical frames across one wait.
+        last: dict[str, Any] = {}
 
-        return ChatResponse(
+        def on_change(current: Any) -> None:
+            nonlocal last
+            frame = _task_progress(database, current)
+            if frame == last:
+                return
+            # The goal rides the first frame only, and is compared out: with it
+            # in the comparison, dropping it made frame two differ from frame
+            # one and emit a second `queued` that said nothing new.
+            emit("task", frame if last else {**frame, "goal": current.goal})
+            last = frame
+
+        task = await _await_task(
+            services,
+            task_id=task.task_id,
+            deadline_s=settings.chat.inline_task_wait_s,
+            on_change=on_change,
+        )
+        if not _is_settled(task):
+            return Origination(
+                reply=(
+                    f"I started a task for that: {task.task_id}. It's still running — "
+                    "ask me again in a moment and I'll tell you what it found."
+                )
+            )
+        # Finished, parked, or dead: whichever it is, the model is told
+        # from the durable row and says it in its own words this turn.
+        return Origination(observation=_render_own_task(task))
+
+    reply = await generate_response(
+        services.llm,
+        database,
+        messages=messages,
+        trace_id=trace_id,
+        session_id=session.session_id,
+        request_control=bool(route.candidate_tools) or auto_task,
+        candidate_tools=route.candidate_tools,
+        gateway=services.gateway,
+        start_task=originate if auto_task else None,
+        max_tool_rounds=settings.chat.max_tool_rounds,
+        emit=emit,
+    )
+
+    try:
+        commit = sessions.commit_turn(
+            database,
+            session_id=session.session_id,
+            expected_version=session.version,
+            user_content=request.message,
+            assistant_content=reply,
+            trace_id=trace_id,
+            injected_memory_ids=[item.source_id for item in retrieved],
+        )
+    except sessions.VersionConflict:
+        return (
+            "error",
+            {
+                "detail": "session changed while the response was generated; retry",
+                "status": 409,
+                "trace_id": trace_id,
+            },
+        )
+    except Exception as error:  # §6.1: any storage failure → 500 + trace_id, nothing partial
+        # The store is the failing component here, so the event table is
+        # exactly the channel that may be unavailable: log to stderr.
+        fields = describe_error(error)
+        _log.error(
+            "turn commit failed for trace %s (%s): %s",
+            trace_id,
+            fields["error_type"],
+            fields["error_detail"],
+        )
+        return ("error", {"detail": "storage failure", "status": 500, "trace_id": trace_id})
+
+    # Only now, after `commit_turn` returned, may the reply be
+    # named on the wire. This is the §5.1 biconditional: visible if and
+    # only if durable.
+    return (
+        "turn",
+        ChatResponse(
             session_id=session.session_id,
             turn_id=commit.assistant_turn.turn_id,
             response=reply,
             trace_id=trace_id,
             task=originated,
+        ).model_dump(),
+    )
+
+
+def build_router(services: Services) -> APIRouter:
+    database = services.database
+    router = APIRouter()
+
+    @router.post("/chat", response_model=ChatResponse)
+    async def chat(request: ChatRequest, http_request: Request):
+        """One turn, delivered as a body or as frames on the same response.
+
+        Content negotiation rather than a second route: §5.1's scope table
+        classes routes, so a `/chat/stream` would be a new row in it, a new
+        entry in `COMPANION_ROUTES`, and a new thing for the deny-by-default
+        classing test to prove. The companion token already reaches
+        `("POST", "/chat")` and that is unchanged.
+
+        There is one pipeline and one commit site. `run_turn` below is the
+        whole of it; the two paths differ only in how its terminal is
+        delivered, which is what keeps the streamed and unstreamed turn from
+        drifting apart.
+        """
+        trace_id = new_id("trace")
+        if request.partition is not None:
+            require_operator_context(http_request)
+        wants_stream = "text/event-stream" in http_request.headers.get("accept", "")
+        session, turns = _load_session(database, request, trace_id=trace_id)
+
+        async def run_turn(emit: Emit) -> tuple[str, dict[str, Any]]:
+            # `accepted` first, and it carries the session id: on turn 1 the
+            # client otherwise has nothing to correlate against until the turn
+            # ends (`session_id` is null in the request).
+            emit("accepted", {"session_id": session.session_id, "trace_id": trace_id})
+            return await _run_turn(
+                services,
+                request,
+                session=session,
+                turns=turns,
+                trace_id=trace_id,
+                emit=emit,
+            )
+
+        if wants_stream:
+            return StreamingResponse(
+                _stream_turn(run_turn, trace_id=trace_id),
+                media_type="text/event-stream",
+                # The turn is long and deliberately silent; nothing between
+                # here and the client may buffer it into a single write.
+                headers={"cache-control": "no-store", "x-accel-buffering": "no"},
+            )
+        event, payload = await run_turn(_noop_emit)
+        if event == "turn":
+            return ChatResponse(**payload)
+        return JSONResponse(
+            status_code=payload["status"],
+            content={key: value for key, value in payload.items() if key != "status"},
         )
 
     return router

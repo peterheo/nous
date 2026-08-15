@@ -173,13 +173,53 @@ def create_app(
 
     @app.middleware("http")
     async def track_chat_activity(request: Request, call_next):
+        """Hold the idle gate for the whole life of a chat turn.
+
+        `call_next` returns when the response *starts*, which for a streamed
+        turn is before a single byte of the body generator has run. Ending the
+        accounting there would mark every streamed turn inactive for its entire
+        life, and `can_run_p1`/`can_run_p2` (`jobs/worker.py`) would let
+        background work run against a live interactive turn — the hazard
+        `DESIGN_CHAT_PROGRESS_STREAM.md` §4.3 named. The generator is wrapped
+        rather than a second accounting site added, so a turn still starts and
+        finishes in exactly one place.
+
+        `_await_task`'s deliberate `yielded_to_background()` window is
+        unaffected: it releases and reclaims the gate inside this span, which
+        is what lets a turn wait on the worker without waiting on itself.
+        """
         if request.url.path != "/chat":
             return await call_next(request)
         services.activity.chat_started()
+        finished = False
+
+        def finish() -> None:
+            nonlocal finished
+            if not finished:
+                finished = True
+                services.activity.chat_finished()
+
         try:
-            return await call_next(request)
-        finally:
-            services.activity.chat_finished()
+            response = await call_next(request)
+        except BaseException:
+            finish()
+            raise
+        iterator = getattr(response, "body_iterator", None)
+        if iterator is None:
+            finish()
+            return response
+
+        async def spanning():
+            try:
+                async for chunk in iterator:
+                    yield chunk
+            finally:
+                # A client that disconnects mid-stream closes the generator, so
+                # this is also the abandoned-turn path.
+                finish()
+
+        response.body_iterator = spanning()
+        return response
 
     for module in _ROUTER_MODULES:
         app.include_router(module.build_router(services))
