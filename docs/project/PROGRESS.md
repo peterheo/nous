@@ -25,9 +25,12 @@ hazard and a badly instrumented test look identical from outside, which is the
 part worth remembering.
 
 Live through the path the phone uses — `tailscale serve` → `…ts.net/nous` — a
-weather turn emitted `accepted`, eleven `task` frames tracking
+weather turn emitted `accepted`, ten `task` frames tracking
 queued → planning → running → waiting_for_tool across both plan steps with their
-descriptions, then `completed`, then one terminal `turn` at 48s. The CLI, driven
+descriptions, then `completed`, then one terminal `turn` at 48s. (The first
+such run emitted eleven, one of them a second `queued` that said nothing new:
+the goal rode the first frame and was being compared along with it, so dropping
+it made frame two differ. The goal is now compared out.) The CLI, driven
 through a real pty, rewrites one progress line with `\r` and erases it, leaving
 the scrollback holding only `you>` and `assistant>`; piped, it is unchanged.
 Evidence in `build_history/mobile/verification/MB8_HARNESS_VERIFICATION_2026-08-15.md`.
