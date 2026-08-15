@@ -429,6 +429,43 @@ retrieval, and the interactive shell renders its counts or degradation reason. L
 add one deterministic subject-key query for `profile.home_city`; this bounded expansion does not add
 a reranker or semantic reviewer.
 
+Post-build amendment (2026-08-15): a planning call's TOOL SCHEMAS list is
+**empty**. This narrows the 2026-07-15 amendment above, which scoped callable
+schemas "by goal during planning and by the durable active-step allowlist during
+decisions"; the decision half is untouched, and the planning half becomes the
+empty set. Nothing else in §6.2 moves.
+
+Rationale: planning proposes a plan. It calls no tool and writes no arguments,
+so a signature is a description of an operation the call cannot perform.
+Measured against the live registry 2026-08-15: the block was 4,504 tokens of a
+13,393-token plan prompt — 34 tools described where the committed plan named 3
+— and that call was the single largest cost in the task, 15.11s of 47.55s, of
+which 11.24s was prefill. Re-measured cold-to-cold after the change: 6,490
+tokens processed, 9.68s total.
+
+Empty rather than absent, because the execution contract is verbatim and
+references the list: "an empty TOOL SCHEMAS list only means the current step may
+not call a tool", and capability questions are answered from the catalog. An
+absent block would leave that sentence pointing at nothing. Empty is also the
+true statement — during planning no step is active, so the callable set is
+genuinely empty, which is the same fact the contract already spells out.
+
+§6.3's "the prompt and schema carry the same exact allowlist" is unaffected and
+is what bounds this: the allowlist still reaches the planner by identity,
+through the informational capability catalog's `available_for_current_goal`
+flags and the planning instruction's explicit tool-ID list, and the plan schema
+still constrains the tool-ID field to the same set. Naming a tool needs
+identity; calling one needs a signature. `P1_TOOL_ALLOWED` and
+`tools/gateway.py` continue to enforce the allowlist independently of what any
+prompt shows. The 2026-08-08 (third) receipt-path offer stays planning-only and
+unchanged — it projects *output* shape, which is what an observational criterion
+needs and what a signature never carried.
+
+Verified live before landing rather than reasoned about: eight real goals across
+two deploys, plans formed with correct tool identities in every one, and the
+weather goal produced a byte-identical plan shape to its pre-change baseline —
+same two steps, same tools, same criterion classes.
+
 ### 6.3 Plan Production and Validation
 
 On `queued → planning`, ONE `chat_structured` call with the plan schema:

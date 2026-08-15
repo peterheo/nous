@@ -691,7 +691,21 @@ async def produce(
             settings=context_settings,
             task=task,
             steps=tasks.get_steps(database, task.plan_id),
-            tool_schemas=registry.schemas(allowed_tools),
+            # Empty, not goal-wide. Planning proposes a plan; it calls nothing
+            # and writes no arguments, so the callable set is genuinely empty —
+            # which is the case §6.2's contract block already spells out ("an
+            # empty TOOL SCHEMAS list only means the current step may not call a
+            # tool", and capability questions are answered from the catalog).
+            # Signatures are what calling a tool needs; naming one needs the
+            # allowlist, which reaches the planner by identity through the
+            # catalog and this call's instruction — §6.3's "the prompt and
+            # schema carry the same exact allowlist", intact.
+            #
+            # Sending all 34 authorized signatures to a call that can invoke
+            # none of them cost 4,504 tokens of a 13,393-token plan prompt,
+            # measured against the live registry on 2026-08-15 — 11.2s of cold
+            # prefill on task_aa4f446e, whose plan named 3 of the 34.
+            tool_schemas=[],
             capability_catalog=capability_catalog,
             core_memory=core_value.content if core_value else None,
             retrieved_memories=retrieved_memories,

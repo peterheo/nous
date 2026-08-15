@@ -146,6 +146,40 @@ async def test_the_execution_contract_leads_every_decision_prompt(runtime):
     assert decision_calls[0][1][0]["content"].startswith(EXECUTION_CONTRACT)
 
 
+async def test_the_planning_call_offers_no_callable_signatures(runtime):
+    """Planning names tools; it never calls one, so its callable set is empty.
+
+    `plan.py` passed `registry.schemas(allowed_tools)` — a signature for every
+    tool authorized for the goal — to a call that has no active step and writes
+    no arguments. Measured against the live registry on 2026-08-15 that was
+    4,504 tokens of a 13,393-token plan prompt, 34 tools described where the
+    committed plan named 3, and 11.2s of cold prefill on task_aa4f446e.
+
+    Empty rather than absent: §6.2's verbatim contract already defines this
+    case — "an empty TOOL SCHEMAS list only means the current step may not call
+    a tool" — and points capability questions at the catalog, so the sentence
+    still resolves against something. §6.3's "the prompt and schema carry the
+    same exact allowlist" is unaffected and asserted here: the allowlist reaches
+    the planner by identity, which is what naming a tool takes. Signatures are
+    what calling one takes, and that is the decision loop's job.
+    """
+    database, _, _ = runtime
+    fake = scripted(repeat={"decision": "finish", "result": "Nothing to do."})
+    task = new_task(database)
+
+    await drive(runtime, fake, task.task_id, iterations=1)
+
+    plan_calls = [c for c in fake.structured_calls if c[0] == PLAN_SCHEMA_NAME]
+    assert plan_calls, "the fixture must actually reach a planning call"
+    prompt = "\n\n".join(message["content"] for message in plan_calls[0][1])
+
+    assert "[TOOL SCHEMAS callable_for_active_step=true]\n[]" in prompt
+    # A signature that leaked through would bring its parameters with it.
+    assert "input_schema" not in prompt and "properties" not in prompt
+    # The allowlist itself still reaches the planner, by identity.
+    assert "read_file" in prompt and "web_search" not in prompt.split("[PLAN]")[0]
+
+
 async def test_asking_the_user_parks_the_task_rather_than_guessing(runtime):
     database, _, _ = runtime
     fake = scripted(decisions=[{"decision": "ask_user", "message": "Which note did you mean?"}])

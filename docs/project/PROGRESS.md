@@ -1,5 +1,52 @@
 # Progress
 
+## A weather answer took 48 seconds, and 4,504 tokens of it described tools the plan could not call (2026-08-15)
+
+The operator asked why. `task_aa4f446e` measured 47.55s: 26.07s of it was
+prefill — more than decoding, tool calls, retrieval, SQLite and the job queue
+combined — 13.20s decode, 4.09s waiting on the internet, 4.19s harness. Eight
+model calls read 27,824 prompt tokens to emit 853. The largest single item was
+the planning call at 15.11s, a 13,393-token prompt with no cache reuse at all,
+and 4,504 tokens of that prompt were JSON input signatures for all 34 tools
+authorized to the goal. The plan named three.
+
+**Removed:** the `[TOOL SCHEMAS]` content of the planning call — one line,
+`agent/plan.py` now passes `tool_schemas=[]`. Planning proposes a plan; it calls
+nothing and writes no arguments, so a signature describes an operation that call
+cannot perform. Empty rather than absent: the first shape omitted the block and
+was withdrawn on reading §6.2, whose verbatim contract references the list ("an
+empty TOOL SCHEMAS list only means the current step may not call a tool") and
+would have been left pointing at nothing. §6.3's allowlist MUST is untouched —
+identity still reaches the planner through the capability catalog and the
+instruction's tool-ID line, and `P1_TOOL_ALLOWED` and the gateway enforce it
+independently of any prompt. Cold-to-cold on the deployment: 13,393 → 6,490
+tokens processed, 15.11s → 9.68s, of which ~3.8s is this change.
+
+Probed live over eight real goals across two deploys, because the fake LLM
+cannot answer whether a planner still names tools well: correct tool identities
+in every one, and the weather goal reproduced its pre-change plan shape exactly.
+Two probe failures were chased to pre-existing causes and left unrepaired —
+`path_denied` on `list_directory` burning three strikes (also 2026-08-01 and
+2026-07-20), and a `P5_REVISION_CHANGES_NOTHING` park on a step mixing a search
+tool with its fetch fallbacks (that shape appears 27 times since 2026-07-27,
+twice on 2026-08-15 before the deploy).
+
+**Three sibling levers were proposed and not taken, two of them mine to
+withdraw.** Removing the `complete_step` model round-trip would have saved 8.4s
+of the 47.55s and was wrong: `build_decision_instruction`'s `active_step_ready`
+branch asks whether an observation is *semantically* sufficient, which
+`evaluate_criteria` cannot, and this very task is the counterexample — exa
+satisfied both of step 2's criteria mechanically while returning Weather
+Underground navigation chrome, and the model rejected it and called firecrawl
+instead. Auto-completion would have finished on nav chrome. Speculative decoding
+was proposed before reading `run-llm.sh` and is already in force since
+2026-08-01 (0.68 draft acceptance observed on the plan call). Prompt-cache
+tuning is now diagnosed precisely — the cache runs at its 8192 MiB ceiling with
+67 evictions in a day, and 23 of 204 requests were fully cold at a cost of
+50.2s — but the remedy is blocked: the host is 13 GiB into swap on 15 GiB of
+RAM, so `--cache-ram` cannot go up. Evidence in
+`build_history/phase3/verification/PLANNING_TOOL_SCHEMAS_VERIFICATION_2026-08-15.md`.
+
 ## The harness was re-measured against Qwen3.8-27B, and needed nothing (2026-08-14)
 
 The operator swapped the generation model to Qwen3.8-27B earlier today, at the

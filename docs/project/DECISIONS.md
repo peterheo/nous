@@ -1,5 +1,65 @@
 # Decisions
 
+## The planning call offers no callable tool signatures (2026-08-15)
+
+Amends `BUILD_SPEC_PHASE3.md` §6.2 (post-build amendment, same date), narrowing
+the 2026-07-15 amendment's "callable schemas remain restricted by goal during
+planning" to the empty set. The decision-loop half — schemas scoped to the
+durable active-step allowlist — is untouched, as is §6.3.
+
+Origin was a latency question, not a design one: the operator asked why a
+weather answer took 48 seconds. `task_aa4f446e` measured 47.55s, of which 39.28s
+was inside the model and **26.07s was prefill** — more than decoding, tool
+calls, retrieval, SQLite and the job queue combined. The single largest item was
+the planning call at 15.11s, a 13,393-token prompt with zero cache reuse. Of
+that prompt, 4,504 tokens were JSON input signatures for all 34 tools authorized
+to the goal, measured against the live registry. The committed plan named three.
+
+The repair is a removal, and it is one line: `agent/plan.py` passes
+`tool_schemas=[]` where it passed `registry.schemas(allowed_tools)`. A plan
+proposes; it calls nothing and writes no arguments, so a signature describes an
+operation that call cannot perform. Identity is what naming a tool takes, and
+identity still arrives twice — the capability catalog's
+`available_for_current_goal` flags and the instruction's explicit tool-ID line —
+so §6.3's "the prompt and schema carry the same exact allowlist" holds
+unchanged, and `P1_TOOL_ALLOWED` and the gateway still enforce it independently
+of the prompt.
+
+**Empty, not absent.** The first shape tried omitted the block outright and was
+withdrawn on reading §6.2: the verbatim execution contract references the list
+("an empty TOOL SCHEMAS list only means the current step may not call a tool"),
+so an absent block leaves a MUST-carried sentence pointing at nothing. Empty is
+also simply true during planning, and it reduced the change from a signature
+change plus conditional message assembly to a single argument.
+
+Measured cold-to-cold on the live deployment: plan prompt 13,393 → 6,490 tokens
+processed, plan call 15.11s → 9.68s. The 4,504-token share is ~3.8s at the
+measured 1,177 tok/s prefill rate; the remainder of the gap is an empty
+prior-session block in the probe session and is not claimed for this change.
+
+Verified live rather than offline, per `tests/CLAUDE.md`: eight real goals across
+two deploys planned with correct tool identities in every case, and the weather
+goal reproduced its pre-change plan byte-for-byte in shape — two steps, same
+tools, same criterion classes. Two probe failures were investigated and both
+predate the change: `path_denied` on `list_directory` (also 2026-08-01 and
+2026-07-20) and a `P5_REVISION_CHANGES_NOTHING` park on a step mixing a search
+tool with its fetch fallbacks (that step shape appears 27 times since
+2026-07-27, twice on 2026-08-15 before the deploy).
+
+**Three sibling levers were considered and not taken.** Removing the
+`complete_step` model round-trip (8.4s of the 47.55s) was proposed and
+**withdrawn**: `build_decision_instruction`'s `active_step_ready` branch asks a
+question `evaluate_criteria` cannot — whether the observation is *semantically*
+sufficient — and `task_aa4f446e` is the counterexample, where
+`mcp.exa.get_contents` satisfied both of step 2's criteria mechanically
+(`latest.output`, `latest.ok`) while returning Weather Underground navigation
+chrome, and the model rejected it and called `mcp.firecrawl.scrape` instead.
+Auto-completion would have finished that step on nav chrome. Speculative
+decoding was proposed and withdrawn as **already in force** — `--spec-type
+draft-mtp` since 2026-08-01, re-verified on the 3.8 swap, 0.68 draft acceptance
+observed on the plan call. Prompt-cache tuning is diagnosed but not actioned;
+see PROGRESS.md and the verification record.
+
 ## Qwen3.8-27B is the generation model, and the harness needs no change for it (2026-08-14)
 
 Operator swapped `/root/run-llm.sh` to `Qwen3.8-27B-UD-Q4_K_XL` (unsloth), with
