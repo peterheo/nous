@@ -1,5 +1,36 @@
 # Decisions
 
+## Exa stays: the content-fetch trial is settled on production evidence (2026-08-15)
+
+`mcp.exa` was registered 2026-07-19 as a trial "against ratified web_search;
+keep/drop by comparison protocol in DECISIONS", and the comparison was never
+run. This settles it: **keep**, on the 140 real calls the store already held.
+
+I proposed dropping it earlier today and was wrong. That proposal came from one
+sample — in `task_aa4f446e`, `mcp.exa.get_contents` returned Weather Underground
+navigation chrome tagged `source: "cached"`, the model rejected it and called
+`mcp.firecrawl.scrape` instead, and I attributed ~5.5s of round-trips to a
+redundant backend. Across the corpus that reading does not hold.
+
+| | calls | completed | median output | thin (<400B) |
+|---|---:|---:|---:|---:|
+| `mcp.exa.get_contents` | 74 | 57 (77%) | 4,495 B | 17 |
+| `mcp.firecrawl.scrape` | 66 | 49 (74%) | 6,787 B | 20 |
+
+Within three points on success, and the paired usage is what decides it. Of 74
+tasks that called either backend, 21 called both; in 10 of those the second ran
+*only because the first had failed*, and the rescue went both ways — **firecrawl
+rescued exa 6 times, exa rescued firecrawl 4 times**. Neither is a passenger.
+Solo usage is near-even (firecrawl 25, exa 28), and the model picks exa first
+about as often as firecrawl (12 against 9), with no evidence either order is
+better.
+
+So the redundancy `augment_fetch_steps` was built for (DECISIONS.md 2026-07-24,
+2026-07-27) is doing real work: four tasks completed only because exa was there.
+Dropping it to save a round-trip would have traded four rescues for one bad
+sample. `web_fetch` has never been called at all — recorded, not acted on, since
+it reaches only the egress allowlist's infrastructure hosts by design.
+
 ## Three repairs found by probing the planning change (2026-08-15)
 
 All three surfaced while live-probing the change below, and all three predate
