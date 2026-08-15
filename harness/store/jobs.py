@@ -122,16 +122,24 @@ def status_counts(database: Database) -> dict[str, int]:
 def dead_needing_attention(database: Database) -> int:
     """Dead jobs an operator could still act on.
 
-    A dead job whose task has already reached a terminal status can accomplish
-    nothing: the only remedy the system offers is `requeue`, and requeuing an
-    `agent_step` for a task the state machine has closed does no work. Counting
-    it as a degradation makes `/health` report a condition nobody can clear —
-    three such rows from 2026-08-01 and 2026-08-06 held the container unhealthy
-    for 159 consecutive checks, which is long enough that the signal stopped
-    distinguishing a new fault from the old ones.
+    A dead `agent_step` whose task has already reached a terminal status can
+    accomplish nothing: the only remedy the system offers is `requeue`, and
+    requeuing an iteration for a task the state machine has closed does no work.
+    Counting it as a degradation makes `/health` report a condition nobody can
+    clear — three such rows from 2026-08-01 and 2026-08-06 held the container
+    unhealthy for 159 consecutive checks, which is long enough that the signal
+    stopped distinguishing a new fault from the old ones.
 
-    Every other dead job still counts, including one whose payload names no
-    task at all: the default is that a dead job needs a human.
+    **Only `agent_step`.** Every other kind still counts even when its task is
+    terminal, because their work outlives the task: a dead `extract` means the
+    turn's memories were never written, and requeuing it does the extraction. An
+    earlier version of this exemption keyed on the terminal task alone, and two
+    dead `extract` rows for *completed* tasks — created when `llama-gen` was
+    restarted mid-extraction on 2026-08-15 — were reported as healthy. Losing
+    memory extraction is exactly what this signal exists to surface.
+
+    A dead job whose payload names no task also still counts: the default is
+    that a dead job needs a human.
     """
     # Imported here because `tasks` imports this module; the terminal set has
     # one owner and duplicating it here is how two allowlists start to drift.
@@ -140,10 +148,11 @@ def dead_needing_attention(database: Database) -> int:
     placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
     with closing(database.connect()) as connection:
         row = connection.execute(
-            "SELECT COUNT(*) AS count FROM jobs WHERE status = 'dead' AND NOT EXISTS ("
-            "  SELECT 1 FROM tasks WHERE tasks.task_id ="
-            "    json_extract(jobs.payload, '$.task_id')"
-            f"    AND tasks.status IN ({placeholders}))",
+            "SELECT COUNT(*) AS count FROM jobs WHERE status = 'dead' AND NOT ("
+            "  kind = 'agent_step' AND EXISTS ("
+            "    SELECT 1 FROM tasks WHERE tasks.task_id ="
+            "      json_extract(jobs.payload, '$.task_id')"
+            f"      AND tasks.status IN ({placeholders})))",
             tuple(sorted(TERMINAL_STATUSES)),
         ).fetchone()
     return int(row["count"])

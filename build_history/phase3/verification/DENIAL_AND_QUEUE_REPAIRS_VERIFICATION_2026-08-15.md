@@ -86,9 +86,32 @@ WAL size: 0 bytes
 
 `ok`, with `dead=3` still reported — the rows are visible, they are simply not a
 live degradation. `dead_actionable` joins the report beside the raw count.
-`jobs discard <id>` now exists as the counterpart to `requeue`; the three rows
-are left in place, since clearing them is an operator act and the signal no
-longer depends on it.
+`jobs discard <id>` now exists as the counterpart to `requeue`.
+
+### C.1 — the exemption was too broad, and the box said so within the hour
+
+Restarting `llama-gen` for the `--cache-ram` experiment killed two `extract`
+jobs mid-flight. Their tasks had **completed**, so the first rule excused them
+and `/health` read `ok` while two turns' memories had silently gone unwritten.
+
+Requeuing a dead `extract` still performs the extraction — its work outlives its
+task — whereas requeuing an `agent_step` for a closed task does nothing. The
+exemption is now `agent_step` only; every other kind counts regardless of task
+status, as does a dead job naming no task.
+
+After the correction, with the same five rows on disk:
+
+```
+status degraded   dead 5   dead_actionable 3
+```
+
+The three: two `extract` for completed tasks (2026-08-15, requeued — both ran)
+and one `extract` for an expired task (2026-08-06, left for an operator
+judgment). The two 2026-08-01/08-06 `agent_step` orphans stay excused. Final
+state `dead 3, dead_actionable 1`.
+
+This is the signal doing the job it was repaired for, on a fault created after
+the repair by an unrelated cause.
 
 ## What was removed
 

@@ -176,14 +176,19 @@ def test_a_dead_job_for_a_closed_task_needs_no_attention_and_can_be_dropped(data
     orphan = kill("agent_step", {"task_id": closed.task_id})
     kill("agent_step", {"task_id": live.task_id})
     kill("consolidate", {})
+    # `extract` outlives its task: a dead one means the turn's memories were
+    # never written, and requeuing it still does that work. Keying the exemption
+    # on the terminal task alone reported two such rows as healthy on
+    # 2026-08-15, after llama-gen was restarted mid-extraction.
+    kill("extract", {"task_id": closed.task_id})
 
-    assert jobs.status_counts(database)["dead"] == 3
-    # The orphan is excused; a live task's job and a task-less job are not — a
-    # dead job needs a human unless it provably cannot accomplish anything.
-    assert jobs.dead_needing_attention(database) == 2
+    assert jobs.status_counts(database)["dead"] == 4
+    # Only the closed task's `agent_step` is excused. A live task's iteration, a
+    # task-less job, and any non-agent_step work still need a human.
+    assert jobs.dead_needing_attention(database) == 3
 
     jobs.discard(database, orphan)
-    assert jobs.status_counts(database)["dead"] == 2
+    assert jobs.status_counts(database)["dead"] == 3
     assert jobs.get(database, orphan) is None
 
     queued = jobs.enqueue(database, kind="extract", payload={})

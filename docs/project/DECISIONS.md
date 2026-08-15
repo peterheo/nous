@@ -1,5 +1,53 @@
 # Decisions
 
+## `--cache-ram` stays at its 8192 MiB default; the swap hypothesis is falsified (2026-08-15)
+
+Measured and **not** adopted, per `run-llm.sh`'s standing rule that flags are
+measured before adoption and never retried from theory. Recorded so it is not
+retried from theory either.
+
+The hypothesis was mine and it was wrong. `llama-server` holds 8.3 GiB resident
+and 6.3 GiB swapped on a 15 GiB box, with the ~8 GiB prompt cache its largest
+swappable allocation — so, I reasoned, half the cache that exists to avoid
+recomputation is on disk, a "hit" faults from there, and a *smaller* resident
+cache might be faster. 4096 MiB was chosen because ~4 GiB is roughly what the
+box actually keeps resident.
+
+Both arms ran the same three goals twice from a cold `llama-gen`:
+
+| | 8192 (default) | 4096 |
+|---|---:|---:|
+| requests | 63 | 60 |
+| prefill total | 173.8s | 192.8s |
+| prefill per request | 2.76s | 3.21s |
+| **ms per token re-read** | **0.945** | **0.928** |
+| KV reuse | 59.5% | 55.7% |
+| fully cold | 5 (13.1s) | 5 (13.2s) |
+| peak cache | 5 prompts, 8,140 MiB | 2 prompts, 3,846 MiB |
+| RAM available after | 2,666 MiB | 5,984 MiB |
+| `llama-gen` RSS | 8.2 GiB | 4.7 GiB |
+
+The per-token rate is the answer: **0.945 ms against 0.928 ms — identical.** A
+swapped-out cache is not measurably slower to restore, so the premise fails. The
+whole difference in total prefill is reuse: a smaller cache holds fewer
+prefixes, 55.7% against 59.5%, so 23,820 more tokens had to be re-read. The
+mechanism is clean and it points the wrong way for latency.
+
+What 4096 does buy is **3.5 GiB of RSS and 3.3 GiB of available RAM** for ~16%
+more prefill time. That is a real trade and worth remembering if memory pressure
+ever bites something else on this box — unsloth studio shares it — but it is not
+a speed win, and this thread was about speed. Reverted;
+`/root/run-llm.sh.bak-2026-08-15` holds the arm's version.
+
+Going *higher* than 8192 was not tried: available RAM at 8192 was already 2.7
+GiB with `llama-gen` 4.1 GiB into swap, and a larger cache on this box risks
+thrashing services it shares with rather than winning back reuse.
+
+**The residual finding stands and is not a cache problem.** 23 of 204 requests
+over 2026-08-14 were fully cold at a cost of 50.2s, and evictions do happen (67
+that day). But cold calls cost the same 13.1s in both arms, so the cache size is
+not what determines them.
+
 ## Exa stays: the content-fetch trial is settled on production evidence (2026-08-15)
 
 `mcp.exa` was registered 2026-07-19 as a trial "against ratified web_search;
@@ -87,10 +135,22 @@ does no work for a task the state machine has already closed. Three such rows
 from 2026-08-01 and 2026-08-06 held the container unhealthy for 159 consecutive
 checks — long enough that the signal no longer distinguished a new fault from
 the old ones. Repaired first: `jobs.dead_needing_attention` excludes only dead
-jobs whose payload names an already-terminal task, and everything else still
-counts, including a dead job naming no task at all — the default is that a dead
-job needs a human. The raw count still travels in the report beside a new
-`dead_actionable`, so the rows stay visible rather than being hidden by the fix.
+`agent_step` jobs whose payload names an already-terminal task, and everything
+else still counts, including a dead job naming no task at all — the default is
+that a dead job needs a human. The raw count still travels in the report beside
+a new `dead_actionable`, so the rows stay visible rather than being hidden by
+the fix.
+
+*Corrected the same day, before landing anywhere else.* The exemption first
+keyed on the terminal task alone, regardless of job kind. Restarting `llama-gen`
+for the cache experiment below killed two `extract` jobs mid-flight, whose tasks
+had *completed* — so their turns' memories were never written, and `/health`
+reported `ok`. That is precisely the loss this signal exists to surface:
+requeuing a dead `extract` still does the extraction, so its work outlives its
+task, while requeuing an `agent_step` for a closed task does nothing. The
+exemption is now `agent_step` only. Both jobs were requeued and ran; the one
+remaining actionable row is a 2026-08-06 `extract` for an expired task, left for
+an operator judgment rather than cleared.
 Then augmented: `jobs.discard` and `jobs discard <id>`, the counterpart to
 `requeue` and the reason a dead row was previously permanent. `/health` now
 reports `ok` with `dead=3` still shown.

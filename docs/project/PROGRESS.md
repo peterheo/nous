@@ -1,5 +1,31 @@
 # Progress
 
+## The prompt cache is not a latency lever, and the health signal caught its own bug (2026-08-15)
+
+`llama-server` holds 8.3 GiB resident and 6.3 GiB swapped on a 15 GiB box, with
+the ~8 GiB prompt cache its largest swappable allocation, so I expected a
+*smaller* cache to be faster — fewer entries, but resident ones instead of
+paging from disk. Two arms, same three goals twice each, both from a cold
+`llama-gen`. **Wrong.** Prefill costs 0.945 ms per token re-read at 8192 MiB and
+0.928 ms at 4096 — identical, so a swapped-out cache is not measurably slower to
+restore and the premise fails. The whole difference is reuse: 59.5% against
+55.7%, 23,820 more tokens re-read, 173.8s against 192.8s total. 4096 buys 3.5
+GiB of RSS back for ~16% more prefill, which is a real trade for a cramped box
+but not a speed win. Reverted to the 8192 default and recorded so it is not
+retried from theory.
+
+Restarting `llama-gen` for that experiment then killed two `extract` jobs
+mid-flight, and **the health repair from earlier today reported `ok` when it
+should not have.** Their tasks had completed, so the terminal-task exemption
+excused them — while two turns' memories had silently gone unwritten. Requeuing
+a dead `extract` still does the extraction; requeuing an `agent_step` for a
+closed task does nothing. The exemption is now `agent_step` only, every other
+kind counts regardless of task status, and the corrected signal immediately read
+`degraded / dead_actionable 3`. Both jobs were requeued and ran. One actionable
+row remains — a 2026-08-06 `extract` for an expired task — left deliberately for
+an operator judgment rather than cleared, which is the whole point of a signal
+that discriminates.
+
 ## Probing the planning change found three older faults, and all three are fixed (2026-08-15)
 
 Eight live goals were run to prove the planning change below did not make plans
