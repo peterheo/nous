@@ -98,8 +98,15 @@ def test_the_model_cannot_author_the_goal(database, fake_llm):
     assert [task.goal for task in tasks.list_all(database)] == [WEATHER]
 
 
-def test_origination_is_bounded_per_conversation(database, fake_llm):
-    """A confused model or an injection loop cannot spawn without limit."""
+def test_origination_is_bounded_per_conversation(database, fake_llm, trace_id):
+    """A confused model or an injection loop cannot spawn without limit.
+
+    The bound is on work in flight, never on work the conversation has ever
+    done. Counting settled rows made it one-way: a conversation that lives
+    long enough — the shape the phone holds open across a whole hands-free
+    session — spent its originations once and never got one back, however
+    long it waited, which is the opposite of what the refusal promised.
+    """
     wants_task(fake_llm)
     client = client_for(database, fake_llm, auto_task=True, auto_task_max_per_session=2)
     session_id = client.post("/chat", json={"message": WEATHER}).json()["session_id"]
@@ -109,7 +116,13 @@ def test_origination_is_bounded_per_conversation(database, fake_llm):
 
     assert len(tasks.list_all(database)) == 2
     # The turn at the cap explains itself rather than failing or pretending.
-    assert "already" in response.json()["response"].lower()
+    assert "still running" in response.json()["response"].lower()
+
+    # One settles, and the slot it held comes back to the conversation.
+    tasks.transition(database, tasks.list_all(database)[0].task_id, "cancelled", trace_id=trace_id)
+    client.post("/chat", json={"message": WEATHER, "session_id": session_id})
+
+    assert len(tasks.list_all(database)) == 3
 
 
 def test_smalltalk_does_not_pay_for_a_control_call(database, fake_llm):

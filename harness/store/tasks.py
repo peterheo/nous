@@ -362,16 +362,26 @@ def list_all(database: Database, *, status: str | None = None) -> list[Task]:
     return [_task(row) for row in rows]
 
 
-def count_for_session(database: Database, session_id: str) -> int:
-    """How much durable work one conversation has already put in the queue.
+def count_in_flight_for_session(database: Database, session_id: str) -> int:
+    """How much durable work one conversation has in the queue *right now*.
 
-    Counts every task in the session, not only chat-originated ones: the bound
-    that matters is what this conversation has committed the worker to, and a
-    caller who can also reach `POST /task` gains nothing by being counted twice.
+    Counts every non-terminal task in the session, not only chat-originated
+    ones: the bound that matters is what this conversation is currently making
+    the worker carry, and a caller who can also reach `POST /task` gains
+    nothing by being counted twice.
+
+    Settled work is excluded deliberately. Counting it made the origination
+    cap one-way — a conversation that lives long enough spent its allowance
+    once and never recovered it, which starves exactly the long-lived shape a
+    hands-free mobile session holds open, and made the refusal's "wait for
+    that work to finish" false. The bound is on concurrency, not on history.
     """
+    placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
     with closing(database.connect()) as connection:
         row = connection.execute(
-            "SELECT COUNT(*) AS total FROM tasks WHERE session_id = ?", (session_id,)
+            "SELECT COUNT(*) AS total FROM tasks "  # noqa: S608
+            f"WHERE session_id = ? AND status NOT IN ({placeholders})",
+            (session_id, *sorted(TERMINAL_STATUSES)),
         ).fetchone()
     return int(row["total"])
 

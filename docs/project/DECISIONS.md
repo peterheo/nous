@@ -1,5 +1,41 @@
 # Decisions
 
+## The origination cap counts work in flight, not work ever done (2026-08-15)
+
+`[chat].auto_task_max_per_session` was enforced against
+`SELECT COUNT(*) FROM tasks WHERE session_id = ?` — no status filter — so
+completed, failed, cancelled, and expired rows kept occupying the allowance
+forever. The cap was a lifetime quota wearing a concurrency limit's name.
+
+**The defect is what it does to a long-lived conversation, which is the shape
+the phone holds open.** `nous-mobile` re-pins the session from each reply
+(`src/voice/conversation.ts:127`) and a §6.5a conversation session runs
+hands-free until the human taps out, so three originations across an
+afternoon left every later turn permanently unable to act. A terminal REPL
+session churns often enough to hide this; the phone does not, which is why it
+surfaced there first.
+
+**The refusal was also false.** It said "wait for that work to finish" —
+naming an alternative that could never work, the failure mode `CLAUDE.md`
+already records against recovery messages. It now reports what is running and
+names two alternatives that are both true: wait for one to settle, or start a
+new conversation.
+
+Repaired rather than augmented: no flag, no second counter, no config switch
+to choose semantics. `count_for_session` is renamed
+`count_in_flight_for_session` and excludes `TERMINAL_STATUSES`, because a
+stale name is how the next reader re-derives the wrong bound.
+
+**This is not a spec amendment.** `BUILD_SPEC.md` §6.1's 2026-08-09 amendment
+requires that origination "MUST be capped per session by
+`[chat].auto_task_max_per_session`, enforced in code rather than by prompt",
+and that remains exactly true. What changes is what the number counts, and
+with it the 2026-08-09 entry's "caps durable work per conversation" bullet
+below, which should now be read as *concurrent* durable work. The safety
+property it was written for is untouched: a confused model or an injection
+loop still cannot exceed the cap, because tasks it spawns are in flight by
+definition and settle only by doing bounded work. The value stays 3.
+
 ## The chat progress stream is ratified as MB8 (2026-08-15)
 
 Ratifies `docs/design/DESIGN_CHAT_PROGRESS_STREAM.md` on the M17 amendment

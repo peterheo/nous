@@ -1,5 +1,28 @@
 # Progress
 
+## The origination cap stops being a lifetime quota (2026-08-15)
+
+Reported from the phone as "a task limit of 3", which it was — but not the
+limit anyone intended. `tasks.count_for_session` counted every row the session
+had ever created, terminal ones included, so the three originations were spent
+permanently and no amount of waiting returned them. The refusal said "wait for
+that work to finish", which was never once true.
+
+`count_in_flight_for_session` now excludes `TERMINAL_STATUSES`, and the refusal
+reports what is actually running. Nothing was added to keep the old counting
+alive — no flag, no second path — and the value stays 3, because with the
+counter fixed the number is a concurrency ceiling and 3 is a reasonable one.
+
+Red before green in both halves, in the test that already owned this invariant
+(`test_origination_is_bounded_per_conversation`): the wording assertion failed
+first, then the settlement assertion failed on its own after the message was
+corrected, proving the counter and not just the prose. The bound itself is
+unchanged and still proven by the same test — the three in-flight tasks it
+creates are all non-terminal, so the injection-loop property never depended on
+counting settled work. Full suite 690 passed, ruff clean.
+
+Not yet deployed: the container bakes the source, so this needs a rebuild.
+
 ## MB8: the 48 seconds are narrated now, harness and CLI (2026-08-15)
 
 Ratified this morning, built this afternoon. `POST /chat` negotiates on

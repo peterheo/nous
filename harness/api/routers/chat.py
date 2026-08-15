@@ -649,12 +649,13 @@ async def _run_turn(
         model is merely told about is not a limit. The goal is
         ``request.message`` and nothing else — see DECISIONS.md 2026-08-09.
         """
-        started = tasks.count_for_session(database, session.session_id)
-        if started >= settings.chat.auto_task_max_per_session:
+        in_flight = tasks.count_in_flight_for_session(database, session.session_id)
+        if in_flight >= settings.chat.auto_task_max_per_session:
             return Origination(
                 reply=(
-                    f"This conversation has already started {started} tasks, which is the "
-                    "limit. Start a new conversation, or wait for that work to finish."
+                    f"{in_flight} tasks from this conversation are still running, which is "
+                    "the limit. Ask me again once one of them finishes, or start a new "
+                    "conversation."
                 )
             )
         task = tasks.create(

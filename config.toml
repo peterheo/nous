@@ -92,7 +92,9 @@ current_request_reserved = 4000
 # goal, which is the user's message verbatim — so injected context can at
 # worst start a task on the operator's own words. Off is byte-identical to
 # the pre-amendment turn. The cap is per conversation and enforced in code,
-# not in the prompt.
+# not in the prompt. It counts tasks still in flight, so a conversation gets
+# a slot back when one settles rather than spending an allowance for life
+# (DECISIONS.md 2026-08-15).
 auto_task = true
 auto_task_max_per_session = 3
 # How long the turn waits for the task it just started before answering

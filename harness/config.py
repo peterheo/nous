@@ -276,8 +276,9 @@ class ChatSettings(_Config):
 
     Off is the shipped default and is byte-identical to the pre-amendment
     turn. The cap is per conversation rather than per day: it bounds what one
-    session can put in the queue, which is the bound that matters when the
-    thing being bounded is a model deciding.
+    session has in the queue at once, which is the bound that matters when the
+    thing being bounded is a model deciding. Concurrency, not history — a
+    settled task releases its slot (DECISIONS.md 2026-08-15).
     """
 
     auto_task: bool = False
