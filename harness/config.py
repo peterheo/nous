@@ -99,8 +99,10 @@ class JobSettings(_Config):
     # 32s from process start to serving on 2026-08-06, and every request inside
     # that window returns 503. The previous setting — two attempts, no delay —
     # spent both on the next 250ms poll and killed `task_a86c2e43` 1.5s in.
-    # Provisional: one measurement on one model, and it needs re-measuring if
-    # the model or the host changes.
+    # Re-measured on the Qwen3.8-27B swap (2026-08-14) and unchanged at ~30s,
+    # which is what that instruction to re-measure on a model change asked for.
+    # Still provisional: two measurements on one host, same quantization and
+    # window both times.
     retry_backoff_s: float = Field(default=8.0, ge=0)
     # The maintenance scan runs at most this often. Summaries and consolidation
     # are minutes-scale processes; the idle worker used to re-scan every session

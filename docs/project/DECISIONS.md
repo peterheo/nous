@@ -1,5 +1,61 @@
 # Decisions
 
+## Qwen3.8-27B is the generation model, and the harness needs no change for it (2026-08-14)
+
+Operator swapped `/root/run-llm.sh` to `Qwen3.8-27B-UD-Q4_K_XL` (unsloth), with
+`--temp` 0.6 → 0.4 and `--top-p` 0.95 → 0.9. The served model and its flags are
+deployment rather than spec-governed scope, but the *identity* of the generation
+model is a recorded decision — this supersedes "Qwen3.6-27B stays the generation
+model" (2026-08-10). Rollback is `/root/run-llm.sh.bak-2026-08-14`.
+
+Every harness assumption calibrated against 3.6 was re-measured rather than
+re-derived, because none of them is offline-provable: the fake LLM answers what
+it was scripted to answer. Four held — the `json_schema` grammar is in force
+(16-token document against a one-document schema), thinking stays off so
+`reasoning_headroom_tokens = 0` is still correct (no `reasoning_content`
+returned), cold start is ~30s against 32s so the `[jobs]` 56s retry span still
+covers it, and all four `tests/live/test_chat_probes.py` probes pass, including
+the session-dependent fourth against a hand-seeded completed task. The prompt
+clauses in `api/routers/chat.py` were shaped against 3.6 by live probe and
+carry an explicit instruction to reword only on fresh evidence; that evidence
+was re-gathered rather than assumed to transfer.
+
+**Two candidate changes were measured and rejected — no augmentation.**
+
+*Per-request `reasoning_effort`.* 3.8 exposes it, and `run-llm.sh` named the
+harness work it would need (per-call-kind headroom). On the real plan call at
+the deployed 900-token cap, every effort level spent the entire budget on
+reasoning and returned an unterminated document — the Muse-Glimmer failure
+reproduced on 3.8. The levels barely differ in reasoning volume (3770 / 3889 /
+4036 chars), so the knob does not throttle the thing that would have made
+per-kind headroom tractable. Given 4096 tokens of headroom, `low` planned worse
+than no thinking (it skipped search and scraped a URL invented from the model's
+prior) and `medium` matched the baseline plan for 4.2x the latency. There is no
+measured quality gain to buy. `reasoning_headroom_tokens` stays a single scalar
+at 0.
+
+*A `[llm]` sampling section.* `llm/client.py:chat` sends no sampling parameters,
+so the plain final call of every chat turn inherits the deployment's. That is
+the only surface the temp change reaches — structured calls pin `temperature: 0`
+and are greedy, verified by five byte-identical runs of the real plan call.
+Measured at 0.4/0.9 against 0.6/0.95: four distinct generations each, no
+degeneration, no collapse in variety, latency within noise. Pinning it in config
+would duplicate a control the deployment already owns and create a second place
+for the two to disagree, for no measured gain.
+
+**Recorded, not repaired:** the relevance judge is a generation call
+(`memory/retrieval.py:161`), so retrieval admission moved with the model even
+though the embedding model did not. Its 2026-07-12 A/B label set
+(`data/injection_judgments.jsonl`, still referenced by `eval/relevance.py` and
+`eval/review.py`) is not on disk anywhere on this host. An equivalent rebuilt
+from the golden facts scores recall 50/50 and precision 50/50, but that set is a
+ceiling test. A 12-case precision-sensitive set scored 10/12 with zero forbidden
+admissions and two missed admissions of the same shape — a relational fact
+("Wife is named Sarah") not admitted on social questions. There is no 3.6
+baseline, so the direction is unknown and it is not worth a service swap to
+find out. Full tables, the seeded probe session, and the reproduction method:
+`build_history/operations/MODEL_SWAP_QWEN38_2026-08-14.md`.
+
 ## A registered validator name is not enough to commit its call (2026-08-14)
 
 Live task `task_5cb59381` located a deterministic plan-commit fault, not a tool

@@ -23,15 +23,25 @@ timeout_s = 120
 max_output_tokens_chat = 2048
 max_output_tokens_control = 300
 # Room for a reasoning model's thinking, added on top of every output budget
-# rather than taken out of one. Zero and inert here: llama-gen serves Qwen3.6
+# rather than taken out of one. Zero and inert here: llama-gen serves Qwen3.8
 # with `--chat-template-kwargs '{"enable_thinking": false}'`, so no reasoning
-# tokens are billed to max_tokens at all.
+# tokens are billed to max_tokens at all. Re-verified on the 2026-08-14 swap
+# from Qwen3.6: a plain generation returns no `reasoning_content`.
 #
 # 4096 is the measured value for Muse-Glimmer-30B (2026-08-10), which reasons
 # on a " to=self" turn before every answer: reasoning ran ~680 tokens on a
 # one-field judge call and ~2650 on the worst of four real plan goals, against
 # a 900-token plan cap it consumed entirely. Serving that model again means
 # setting this to 4096 and re-applying the llama.cpp patch in deploy/patches/.
+#
+# Qwen3.8 adds a per-request `reasoning_effort`, so per-call-kind thinking is
+# now expressible. It was measured on the real plan call and rejected: every
+# effort level spent the whole 900-token cap on reasoning and returned no
+# document, the levels barely differ in reasoning volume (3770/3889/4036
+# chars), and given 4096 tokens of headroom `low` planned worse than no
+# thinking at all while `medium` matched it for 4.2x the latency. Keep this a
+# single scalar at 0; the table to beat is in
+# build_history/operations/MODEL_SWAP_QWEN38_2026-08-14.md.
 reasoning_headroom_tokens = 0
 
 [embeddings]
@@ -114,6 +124,8 @@ idle_seconds_before_p2 = 10
 # bound that matters is a llama.cpp cold start — 32s for Qwen3.6-27B on
 # 2026-08-06, every request inside it a 503. Two undelayed attempts spent both
 # on the next 250ms poll and killed task_a86c2e43 1.5s after it was created.
+# Re-measured on the Qwen3.8-27B swap (2026-08-14): ~30s from process start to
+# the first idle-slot log, so the 56s span still covers a cold start.
 max_attempts = 4
 retry_backoff_s = 8.0
 # Upper bound on how often the idle worker scans for due summarize/consolidate

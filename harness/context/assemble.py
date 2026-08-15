@@ -2,12 +2,18 @@
 
 Template-safety invariant: the assembled list contains exactly one
 system-role message, at index 0. Chat templates are free to drop or
-reorder additional system messages — the deployed Qwen3.6 template
-renders only the first two and silently discards the rest (measured via
-llama.cpp `/apply-template`, 2026-07-13), which made every retrieved
-memory invisible to the model. Static blocks therefore merge into the
-leading system message and per-turn context blocks travel in a
-user-role message directly before the current request.
+reorder additional system messages — the Qwen3.6 template deployed when
+this was written rendered only the first two and silently discarded the
+rest (measured via llama.cpp `/apply-template`, 2026-07-13), which made
+every retrieved memory invisible to the model. Static blocks therefore
+merge into the leading system message and per-turn context blocks travel
+in a user-role message directly before the current request.
+
+The same measurement against Qwen3.8 (2026-08-14) renders all three of
+three system messages, merged into one block: this model does not drop
+them. The invariant is kept anyway. It costs nothing, it holds under any
+template, and relaxing it would re-open the original defect the moment
+the deployment rolls back or swaps again.
 """
 
 from __future__ import annotations

@@ -1,5 +1,44 @@
 # Progress
 
+## The harness was re-measured against Qwen3.8-27B, and needed nothing (2026-08-14)
+
+The operator swapped the generation model to Qwen3.8-27B earlier today, at the
+deployment layer only. Everything the harness believed about 3.6 was checked
+live rather than reasoned about, because none of it is offline-provable. The
+`json_schema` grammar is in force — a schema admitting one document returns it
+in 16 tokens, which is the check that would have caught the 2026-08-10 outage.
+Thinking is still off, so `reasoning_headroom_tokens = 0` is still right. Cold
+start is ~30s against 32s, so the `[jobs]` 56s retry span still outlasts one.
+And `/apply-template` now renders all three of three system messages instead of
+silently discarding the third, which means `context/assemble.py`'s
+single-system-message invariant is no longer load-bearing on this model — it is
+kept unchanged anyway, because it costs nothing and relaxing it would re-open
+the retrieved-memory-invisible defect against any rollback.
+
+All four chat probes pass, including the fourth, which needs a session whose
+task has completed: one was seeded by hand (`sess_bcdd3680` / `task_f59d56ad`,
+the Lisbon weather goal) and the probe run against it. That task settled in 57s
+across 3 actions, outside `[chat] inline_task_wait_s = 45`, so the turn gave the
+proven "still running, ask again" fallback — inside the 18–64s range measured on
+3.6, and one sample, so nothing moved.
+
+**Nothing was built.** Two candidate changes were measured and rejected on the
+measurement, and both would have added a second control path over something
+already owned elsewhere. Per-request `reasoning_effort` — 3.8's one genuinely
+new capability — spends the entire 900-token plan cap on reasoning at every
+effort level and returns no document; given 4096 tokens of headroom, `low`
+planned worse than no thinking at all and `medium` matched the baseline for 4.2x
+the latency. A `[llm]` sampling section was rejected because structured calls are
+greedy and provably unaffected (five byte-identical runs of the real plan call),
+and the plain path measured clean at the new 0.4/0.9. Recorded but not repaired:
+the relevance judge is a generation call, its original label set is gone from
+disk, and a rebuilt precision-sensitive set scored 10/12 with zero false
+admissions and two missed relational facts on social questions — with no 3.6
+baseline, the direction is unknown. Three comments asserting 3.6 measurements as
+current fact were corrected in `config.toml`, `harness/config.py`, and
+`harness/context/assemble.py`; the full evidence is in
+`build_history/operations/MODEL_SWAP_QWEN38_2026-08-14.md`.
+
 ## Registered validator calls are now executable before a plan can commit (2026-08-14)
 
 Repaired the completion loop exposed by live task `task_5cb59381`. Both
