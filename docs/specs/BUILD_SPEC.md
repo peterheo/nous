@@ -401,6 +401,27 @@ Pipeline (synchronous):
 7. Commit the turn (5.1 contract). Return
    `{session_id, turn_id, response, trace_id}`.
 
+   (Amendment 2026-08-15 — the turn's result MAY be delivered as an SSE
+   frame sequence under content negotiation on this same route, when the
+   request carries `Accept: text/event-stream`. Every other `Accept`
+   answers byte-identically to the above. Ratified with
+   `BUILD_SPEC_MOBILE.md` §0.2 item 5; design note
+   `docs/design/DESIGN_CHAT_PROGRESS_STREAM.md`. Four rules are MUST:
+   (1) an `accepted` frame is always first and carries the session id;
+   (2) there is exactly one terminal frame, always last, either `turn`
+   or `error`, and a stream ending without one is a failure the client
+   reports as such; (3) the `turn` frame's payload is byte-identical to
+   the response body above and is emitted only *after* `commit_turn`
+   has returned, and `error`'s is byte-identical to the 409/500 body
+   with the status as a field — this is what preserves 5.1's property
+   that a reply is visible to a client if and only if it is durable;
+   (4) a non-terminal frame carries task and action identifiers,
+   durable status values from `LEGAL_TRANSITIONS`, plan step text, and
+   registry tool ids, and nothing else — never tool output, never
+   retrieved memory, never model reply prose. No new route is created,
+   so the `BUILD_SPEC_MOBILE.md` §5.1 scope table and `COMPANION_ROUTES`
+   are unchanged. Token streaming of reply text remains prohibited.)
+
    (Amendment 2026-08-09 — bounded tool loop and the task reference.) Step 2's
    file/path condition is replaced: the router offers a closed set of local,
    side-effect-free builtins (`router/rules.py:CHAT_TOOLS`) on any turn that is

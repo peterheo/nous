@@ -7,7 +7,8 @@ ratification entry, which starts MB1. Rationale lives in
 `DESIGN_MOBILE_APP.md`; voice rationale in `DESIGN_VOICE_IO.md`.
 
 This spec governs two codebases: additive harness deltas in this
-repository (MB1–MB2) and the new `nous-mobile` repository (MB3–MB5).
+repository (MB1–MB2) and the new `nous-mobile` repository (MB3–MB7).
+MB8 (§0.2 item 5) spans both.
 It amends stop lines of its own only, and only those §0.2 names
 exhaustively; every stop line of every *other* ratified spec remains
 untouched. Where it and any prior spec seem to differ, the prior spec
@@ -57,9 +58,9 @@ completes without them and the voice UI remains feature-flagged off.
 
 ### 0.2 Stop-line amendments (exhaustive)
 
-No stop line of any *other* spec is amended. Four of this spec's own
-§9 lines are, at operator direction 2026-08-09 (`DECISIONS.md`), and
-nothing outside this list moves:
+No stop line of any *other* spec is amended. Five of this spec's own
+§9 lines are — four at operator direction 2026-08-09 and a fifth
+2026-08-15 (`DECISIONS.md`) — and nothing outside this list moves:
 
 1. **Auto-send of voice transcripts** — permitted inside, and only
    inside, an explicitly entered conversation session (§6.5a). Every
@@ -83,6 +84,21 @@ nothing outside this list moves:
    `NTFY_PRIVATE_MODE`; with it false the body reaches a third-party
    server in plaintext, which is an operator election recorded in
    `DECISIONS.md` and reversible by the switch alone.
+5. **"SSE/streaming in v1"** — narrowed to a *progress* stream and
+   replaced, not lifted, by the four §9 lines that now stand in its
+   place (operator direction 2026-08-15, `DECISIONS.md`; design note
+   `docs/design/DESIGN_CHAT_PROGRESS_STREAM.md`). `POST /chat` MAY
+   answer `text/event-stream` under content negotiation on the same
+   route, carrying frames that report the durable status of work the
+   turn started. What the original line was protecting is unchanged
+   and now stated explicitly: the assistant's reply still reaches a
+   client exactly once, in a single terminal frame, only after the
+   §5.1 commit has returned — so the biconditional that a reply is
+   visible if and only if it is durable survives intact. Token
+   streaming of reply text is out entirely rather than deferred.
+   No new route, so §5.1's scope table and `COMPANION_ROUTES` are
+   unchanged; no second transport; no client-side reconnection.
+   Built as **MB8**, spanning both codebases.
 
 The **provisioning ceremony** of §6.3 is replaced by build-time
 credential injection (§4, §6.3). This amends no stop line: the
@@ -117,9 +133,10 @@ conversation loop would otherwise erode:**
    (`operator`, `companion`) with deny-by-default route classing.
 2. `GET /sessions` — session discovery for multi-device resume.
 
-Explicitly deferred, not built here: SSE streaming for `/chat`
-(v1.1, its own design note — it touches the §5.1 turn-commit
-contract's visibility edge).
+3. **MB8** — a progress stream on `POST /chat` under content
+   negotiation, reporting the durable status of work a turn started.
+   Ratified 2026-08-15 (§0.2 item 5); token streaming of reply text
+   stays out entirely.
 
 **App (`nous-mobile` repo):** an iOS app — chat (typed; voice when
 available), session list, task list/detail/cancel, and the
@@ -625,8 +642,22 @@ file recorded.
 - On-device model, memory store, tool execution, or decision logic
   duplicating the harness; the app never interprets content, only
   renders it.
-- SSE/streaming in v1 (deferred to its own design note); WebSockets;
-  any second transport.
+- **Token streaming of assistant reply text.** The reply MUST reach a
+  client exactly once, in a single terminal frame, after the §5.1 turn
+  commit has returned. No partial, provisional, or pre-commit reply
+  text may be sent on any transport. Out entirely, not deferred to a
+  milestone.
+- **A second transport.** WebSockets, a long-poll channel, a push SDK,
+  or any connection that is not the client's own `POST /chat`. The
+  progress stream is frames on the response the client is already
+  waiting on.
+- **Automatic reconnection of a chat stream, on any client.** A dropped
+  stream is a failed turn the human re-sends; a client that reconnects
+  on its own can commit the turn twice.
+- **Progress frames carrying content.** A non-terminal frame may carry
+  task and action identifiers, durable status values, plan step text,
+  and registry tool ids, and nothing else. Never tool output, never
+  retrieved memory, never model reply prose.
 - Harness dependency additions; app dependency additions outside §2
   without an app-repo `DECISIONS.md` entry.
 

@@ -1,5 +1,68 @@
 # Decisions
 
+## The chat progress stream is ratified as MB8 (2026-08-15)
+
+Ratifies `docs/design/DESIGN_CHAT_PROGRESS_STREAM.md` on the M17 amendment
+pattern, at operator direction. The note was written against the deferral in
+`BUILD_SPEC_MOBILE.md` §1 and held shut by its §9; both now move, and the
+harness half is an amendment to `BUILD_SPEC.md` §6.1 step 7.
+
+**The premise was re-measured before ratifying, and it is stronger than the note
+claims.** The note argues from `DECISIONS.md` 2026-08-10's single ~42s sample
+against a 45s ceiling. Across all 24 chat-originated tasks the median is **39.0s
+and only 62% settle inside `inline_task_wait_s`** — so more than a third of
+these turns already fall through to the "still running, ask again" fallback,
+with a tail to 211s and one park at 4.2 hours. Today's planning and denial
+repairs cut the weather goal from 47.5s to ~28–33s and do not change this: the
+interface is mute for the whole of it either way.
+
+**What is ratified is the progress stream and only the progress stream.** Token
+streaming of reply text is moved from "deferred" to **prohibited outright**, and
+§9 now carries four lines in place of the one that deferred SSE: no partial or
+pre-commit reply text on any transport; no second transport; no client-side
+reconnection; and no content in a non-terminal frame. §5.1's biconditional — a
+reply is visible to a client if and only if it is durable — is what those lines
+exist to preserve, and it is now also a row in `CLAUDE.md`'s invariant table
+against `api/routers/chat.py` and `store/sessions.py:commit_turn`.
+
+**§11's four open questions are closed.**
+
+*Q1 milestone numbering* — **MB8, one milestone spanning both codebases.**
+`BUILD_SPEC_MOBILE.md` already governs two repositories that way and the halves
+are useless apart: a stream nothing consumes proves nothing. The harness half
+carries a `BUILD_SPEC.md` §6.1 amendment under an MB number, which is the one
+untidy consequence and is preferred to landing the feature in two disjoint
+pieces.
+
+*Q2 heartbeat interval* — **measured, not guessed.** The note called 15s "a
+guess against tailscale's behavior"; it did not establish what the path is. It
+is `tailscale serve`, reverse-proxying `https://peter-sys.tail8078de.ts.net/nous`
+to `100.105.88.79:8321`. A real `POST /chat` held **51.5s with zero bytes across
+that proxy and returned HTTP 200** with a complete answer. The proxy is
+therefore not the binding constraint at the proposed interval; 15s stands as
+conservative, and the heartbeat's remaining justification is intermediaries on
+other networks and letting a client distinguish working from hung.
+
+*Q3 `expo/fetch`* — verified present in the tree at Expo 54.0.36:
+`FetchResponse.body` is a real `ReadableStream<Uint8Array>`
+(`node_modules/expo/src/winter/fetch/FetchResponse.ts:24`, constructed at :33).
+**The hardware spike remains genuinely open** — no device build has been
+verified at all (the mobile posture rows already say so), and the documented
+fallback stays `XMLHttpRequest` with incremental `responseText`, which adds no
+dependency either.
+
+*Q4 progress line on the phone* — **collapse to a one-line summary** under the
+completed turn ("took 33s · 2 steps · 3 tools"), tapping through to the task
+detail screen the app already has. It is durable state, so it re-renders from
+`GET /task/{id}` on reload and needs no storage. The CLI's line stays ephemeral
+per §4.4.
+
+Nothing is built by this entry. MB8's §0 entry gate is this ratification, and
+the note's §4.3 names the one hazard the build must repair in the same
+milestone: `track_chat_activity` releases the idle gate when a
+`StreamingResponse` *starts*, so the middleware must wrap `body_iterator` or
+background work runs against a live turn for its whole life.
+
 ## `--cache-ram` stays at its 8192 MiB default; the swap hypothesis is falsified (2026-08-15)
 
 Measured and **not** adopted, per `run-llm.sh`'s standing rule that flags are

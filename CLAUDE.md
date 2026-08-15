@@ -113,6 +113,7 @@ attached.
 | Answer claims verify values, not citations | `memory/answers.py` |
 | External memory can't reach core or override human facts | `ingest/containment.py`, `memories` CHECK in `0006_ingest.sql` |
 | Companion tokens reach only classed routes, deny-by-default | `api/dependencies.py:COMPANION_ROUTES` |
+| A reply is visible to a client only after it is durable | `api/routers/chat.py`, `store/sessions.py:commit_turn` |
 | Import confinement (langgraph/langchain_core → `harness/agent/` only; mcp → `harness/mcp/` only) | `tests/security/test_import_confinement.py` |
 
 ## Hard rules
@@ -164,6 +165,7 @@ attached.
 | Mobile MB6 | built 2026-08-09 — no pairing (build-time credential), conversation sessions, interface rebuild; ceremonies pending | `BUILD_SPEC_MOBILE.md` §0.2, §6.5a, §9 |
 | Mobile MB7 | built 2026-08-09 — app creates tasks (`POST /task`, already companion-classed); no harness change, §0.2 untouched | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 | Voice I/O | harness + mobile implementation in working trees; app offline green, harness contract/live gates pending | `BUILD_SPEC_MOBILE.md` §5.4, §9 |
+| Mobile MB8 | ratified 2026-08-15 (§0.2 item 5) — chat progress stream, unbuilt | `BUILD_SPEC_MOBILE.md` §9, `BUILD_SPEC.md` §6.1 |
 
 Before writing or enabling anything in a phase's scope, load the
 `phase-posture` skill and that spec's §9.
