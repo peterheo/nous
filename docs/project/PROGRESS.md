@@ -35,8 +35,12 @@ through a real pty, rewrites one progress line with `\r` and erases it, leaving
 the scrollback holding only `you>` and `assistant>`; piped, it is unchanged.
 Evidence in `build_history/mobile/verification/MB8_HARNESS_VERIFICATION_2026-08-15.md`.
 
-The `nous-mobile` half is not built, and no device build has ever been verified,
-so §11 Q3's hardware spike is still owed before that half can be called green.
+The app half landed the same day (`nous-mobile` 5a22622) — `chatStreamed` beside
+`chat`, the progress line under the composer, and the collapsed
+`took 33s · 2 steps · 3 tools` summary tapping through to the task screen that
+already exists. 108 app tests green. **No device build has ever been verified in
+that repository**, so `expo/fetch`'s streaming body is confirmed in the tree and
+nowhere else; §11 Q3's hardware spike is owed before that half is green.
 
 ## The prompt cache is not a latency lever, and the health signal caught its own bug (2026-08-15)
 

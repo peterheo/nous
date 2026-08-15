@@ -94,9 +94,20 @@ session, because a client that retried on its own could commit the turn twice.
 same proxy tolerated 51.5 s of total silence and answered 200, so this is
 conservative for this deployment and exists for networks it is not measured on.
 
-## Not built
+## The app half
 
-The `nous-mobile` half — `expo/fetch` consumer, progress line under the composer,
-and the collapsed "took 33 s · 2 steps" summary. No device build has been
-verified at any point, so the §11 Q3 hardware spike is still owed before that
-half can be called green.
+Built the same day (`nous-mobile` 5a22622): `chatStreamed` beside `chat`, the
+progress line under the composer, and the collapsed
+`took 33s · 2 steps · 3 tools` summary tapping through to the existing task
+screen. 17 suites / 108 tests green, `tsc --noEmit` and eslint clean, including
+five new tests over a scripted frame sequence with a payload split mid-frame
+across two chunks.
+
+Two things worth carrying forward. `expo/fetch` cannot be loaded by jest at all,
+and importing it statically broke four unrelated suites that merely import the
+API client — a dynamic import was tried and rejected (jest's CJS VM refuses it
+without a global flag for a local problem), so the import stays normal and
+`package.json` maps the module to a stub that throws if reached. And **no device
+build has been verified at any point in that repository**, so `expo/fetch`'s
+`ReadableStream` body is confirmed present in the tree and confirmed nowhere
+else. The §11 Q3 hardware spike is owed before the app half is green.
