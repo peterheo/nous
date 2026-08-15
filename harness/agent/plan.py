@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from harness.agent import validators
@@ -132,6 +133,10 @@ _EXECUTION_EFFICIENCY_GUIDANCE = (
 # settled; what must not recur is the least reliable backend sitting first by
 # accident.
 _FETCH_FALLBACK_TOOLS = ("mcp.exa.get_contents", "mcp.firecrawl.scrape")
+# Every tool that returns page *content*. Two or more of these on one step are
+# interchangeable, which is the condition that makes a provider-specific
+# evidence path unsatisfiable once a different one serves the call.
+_CONTENT_FETCH_TOOLS = ("web_fetch", *_FETCH_FALLBACK_TOOLS)
 # Every tool that returns result *references* rather than page content. Each one
 # leaves a step needing a way to fetch what it found, so each must trigger
 # fallback augmentation. The 2026-07-24 repair listed only `web_search`, so a
@@ -174,6 +179,7 @@ def augment_fetch_steps(
     *,
     registry: ToolRegistry,
     allowed_tools: set[str],
+    search_receipt_paths: Mapping[str, list[str]] | None = None,
 ) -> None:
     """Give web lookup steps every ratified content-fetch fallback.
 
@@ -209,8 +215,20 @@ def augment_fetch_steps(
                 and registry.get(tool_id) is not None
             ):
                 step["tools"].append(tool_id)
-        if not searches and len(set(step["tools"])) > 1:
-            _normalize_content_fetch_criteria(step)
+        # Interchangeability is what makes a provider-specific path unsafe, and
+        # it arrives the moment the step holds a second content-fetch backend —
+        # whether or not the step also searches. The old `not searches` guard
+        # skipped exactly the steps augmentation had just made ambiguous: 27
+        # such steps since 2026-07-27, and task_a9fdd87e parked on one.
+        if len({tool for tool in step["tools"] if tool in _CONTENT_FETCH_TOOLS}) > 1:
+            # Scoped to this step's own search tools: a path some *other* step's
+            # search tool produced says nothing about what may gate this one.
+            protected = frozenset(
+                path
+                for tool_id in searches
+                for path in (search_receipt_paths or {}).get(tool_id, ())
+            )
+            _normalize_content_fetch_criteria(step, protected_paths=protected)
 
 
 def _compact_terminal_assertions(steps: list[dict[str, Any]]) -> None:
@@ -235,7 +253,9 @@ def _compact_terminal_assertions(steps: list[dict[str, Any]]) -> None:
         steps.pop()
 
 
-def _normalize_content_fetch_criteria(step: dict[str, Any]) -> None:
+def _normalize_content_fetch_criteria(
+    step: dict[str, Any], *, protected_paths: frozenset[str] = frozenset()
+) -> None:
     """Make an augmented fetch step verifiable through any allowed backend.
 
     Firecrawl returns ``mcp_result.markdown`` while Exa returns
@@ -244,6 +264,16 @@ def _normalize_content_fetch_criteria(step: dict[str, Any]) -> None:
     provider-specific path makes the step impossible to complete after a
     successful alternate call. Require both a successful receipt and a
     non-empty output at the common envelope boundary instead.
+
+    ``protected_paths`` are paths a *search* tool on this step has actually
+    produced, so a mixed search-and-fetch step keeps its search criterion
+    intact: collapsing that one too would let the step complete without ever
+    verifying a URL was found, weakening a check rather than repairing it.
+    Search and fetch are not separable by path shape — `mcp.exa.search` and
+    `mcp.exa.get_contents` are both under ``mcp_result`` — so the discriminator
+    is receipt history, the same projection planning already offers. With no
+    history the set is empty and every deep path collapses, which is the safe
+    direction: an over-collapsed criterion is weak, never unsatisfiable.
     """
     criteria = step["completion_criteria"]
     normalized_output = False
@@ -253,6 +283,7 @@ def _normalize_content_fetch_criteria(step: dict[str, Any]) -> None:
             criterion.get("verification") == "observational"
             and isinstance(evidence, str)
             and evidence.startswith("latest.output.")
+            and evidence not in protected_paths
         ):
             criterion["evidence"] = "latest.output"
             normalized_output = True
@@ -732,7 +763,17 @@ async def produce(
                 max_output_tokens=int(task.budgets["max_output_tokens_plan"]),
             )
             steps = validate_plan_document(raw)
-            augment_fetch_steps(steps, registry=registry, allowed_tools=set(allowed_tools))
+            augment_fetch_steps(
+                steps,
+                registry=registry,
+                allowed_tools=set(allowed_tools),
+                # What the search tools have actually returned, so a mixed
+                # search-and-fetch step keeps its search criterion while its
+                # provider-specific fetch criterion collapses.
+                search_receipt_paths=validators.offered_tool_paths(
+                    database, [tool for tool in allowed_tools if tool in _SEARCH_TOOLS]
+                ),
+            )
             _compact_terminal_assertions(steps)
             validate_plan(
                 steps,

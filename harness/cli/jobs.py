@@ -35,6 +35,8 @@ def _parser() -> argparse.ArgumentParser:
     show.add_argument("job_id")
     requeue = commands.add_parser("requeue", help="return a dead job to the queue")
     requeue.add_argument("job_id")
+    discard = commands.add_parser("discard", help="drop a dead job that will never be requeued")
+    discard.add_argument("job_id")
     return parser
 
 
@@ -57,8 +59,9 @@ def execute(argv: list[str], *, database: db.Database) -> Any:
             if event.payload.get("job_id") == job.job_id
         ]
         return {"job": asdict(job), "events": failures}
+    action = jobs.discard if args.command == "discard" else jobs.requeue
     try:
-        return {"job": asdict(jobs.requeue(database, args.job_id))}
+        return {"job": asdict(action(database, args.job_id))}
     except LookupError as error:
         raise SystemExit(f"unknown job {args.job_id}") from error
     except ValueError as error:

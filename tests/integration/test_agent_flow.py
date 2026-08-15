@@ -48,6 +48,19 @@ READ_PLAN = {
 }
 
 
+LIST_PLAN = {
+    "steps": [
+        {
+            "description": "List the workspace",
+            "tools": ["list_directory"],
+            "completion_criteria": [
+                {"text": "Listed", "verification": "observational", "evidence": "latest.ok"}
+            ],
+        }
+    ]
+}
+
+
 @pytest.fixture
 def runtime(database, tmp_path):
     workspace = tmp_path / "workspace"
@@ -1032,6 +1045,61 @@ def test_a_search_step_is_left_alone_when_fetching_is_already_its_own_stage():
     assert steps[0]["tools"] == ["mcp.exa.search"]
 
 
+def test_an_augmented_search_step_keeps_a_criterion_every_backend_can_satisfy():
+    """Augmentation adds interchangeable backends; the criteria must follow.
+
+    `_normalize_content_fetch_criteria` exists for exactly this and its
+    docstring names the failure — "a provider-specific path makes the step
+    impossible to complete after a successful alternate call" — but it ran only
+    under `not searches`, and augmentation also fires on steps that declare a
+    search tool. Those skipped it. task_a9fdd87e (2026-08-15) wrote
+    `latest.output.mcp_result.results.0.text` for Exa, Exa's call failed,
+    Firecrawl succeeded with `mcp_result.markdown`, and the step could no longer
+    be completed by anything; it burned its revisions on
+    `P5_REVISION_CHANGES_NOTHING` and parked. That step shape has occurred 27
+    times since 2026-07-27.
+
+    The search criterion is left alone: collapsing it to `latest.output` would
+    let the step complete without ever verifying a URL was found, which is the
+    check being weakened rather than the one being repaired.
+    """
+    registry = _search_registry()
+    steps = [
+        {
+            "description": "Find and read the article",
+            "tools": ["web_search", "mcp.exa.get_contents"],
+            "completion_criteria": [
+                {
+                    "text": "Search returned a URL",
+                    "verification": "observational",
+                    "evidence": "latest.output.body.results.0.url",
+                },
+                {
+                    "text": "The article page returned readable text",
+                    "verification": "observational",
+                    "evidence": "latest.output.mcp_result.results.0.text",
+                },
+            ],
+        }
+    ]
+
+    plan.augment_fetch_steps(
+        steps,
+        registry=registry,
+        allowed_tools=set(registry.tool_ids()),
+        search_receipt_paths={"web_search": ["latest.output.body.results.0.url"]},
+    )
+
+    evidence = [c["evidence"] for c in steps[0]["completion_criteria"]]
+    assert "latest.output.mcp_result.results.0.text" not in evidence, (
+        "a path only one backend produces cannot gate a step any of them may serve"
+    )
+    assert "latest.output" in evidence, "the fetch criterion collapses to the common boundary"
+    assert "latest.output.body.results.0.url" in evidence, (
+        "the search criterion is satisfiable by the search receipt and must survive intact"
+    )
+
+
 async def test_a_disallowed_tool_is_denied_with_the_tools_the_step_does_allow(runtime):
     """A denial that names only what was refused leaves nothing to act on.
 
@@ -1070,6 +1138,52 @@ async def test_a_disallowed_tool_is_denied_with_the_tools_the_step_does_allow(ru
     denial = next(e for e in events.list_events(database) if e.type == "action_denied")
     assert denial.payload["reason"] == "tool_not_allowed"
     assert denial.payload["allowed_tools"] == ["read_file"]
+
+
+async def test_a_rejected_argument_is_denied_with_the_rule_it_broke(runtime):
+    """The sibling of the test above, one branch later and for years unstated.
+
+    `tool_admission` names the step's tools when the *tool* is refused, and said
+    nothing at all when the *arguments* were. `list_directory` was denied
+    `path_denied` three times in a row on identical arguments and died on
+    `max_consecutive_failures` with zero tool calls (task_a8ec36d0, 2026-08-15;
+    the same denial also stands at 2026-08-01 and 2026-07-20). Nothing in the
+    payload told the model that workspace paths are relative, so the only move
+    it had was the one already refused.
+    """
+    database, registry, gateway = runtime
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [LIST_PLAN])
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [{"decision": "call_tool", "tool_id": "list_directory", "arguments": {"path": "/etc"}}],
+    )
+    task = new_task(database, goal="List the workspace")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+    await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    await run_iteration(
+        database,
+        fake,
+        registry,
+        gateway,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    denial = next(e for e in events.list_events(database) if e.type == "action_denied")
+    assert denial.payload["reason"] == "path_denied"
+    assert denial.payload["parameter"] == "path"
+    # The rule has to be actionable, not a restatement of the refusal.
+    assert "." in denial.payload["rule"] and "relative" in denial.payload["rule"]
 
 
 def test_a_side_effect_step_may_not_carry_the_condition_that_gates_it(runtime):

@@ -1,5 +1,69 @@
 # Decisions
 
+## Three repairs found by probing the planning change (2026-08-15)
+
+All three surfaced while live-probing the change below, and all three predate
+it. No spec text moves: `BUILD_SPEC_PHASE3.md` §6.3's plan-commit rules 1–4 and
+§6.4's decision loop are untouched. Recorded here because two of them refine
+mechanisms this file already owns, and the third changes an operator-facing
+signal.
+
+**A denial names the rule it broke.** `graph.py:tool_admission` has named the
+step's own tools on a `tool_not_allowed` denial since 2026-07-29 — its comment
+says why: a refusal that states only what was refused leaves the model to send
+the same thing again. The branch immediately beneath it, which catches every
+`ArgumentsInvalidError` from `gateway.prepare`, carried nothing. `list_directory`
+was denied `path_denied` on identical arguments three times and died on
+`max_consecutive_failures` with zero tool calls (task_a8ec36d0 2026-08-15;
+task_f252be27 2026-08-01; task_c4cfe838 2026-07-20). Repair, not augmentation:
+the guard is right and stays, and `argument_denial_details` supplies what the
+sibling already supplied. Only the *rule* travels, never a suggested value —
+inventing an argument here would put harness-authored tool input one step from
+dispatch. `path_denied` was deliberately **not** added to
+`POLICY_DENIAL_REASONS`: a policy denial can never succeed with any argument,
+whereas a path denial succeeds with a different path, so a replan is heavier
+than the fault warrants. Verified live: the same goal now completes in 14.5s,
+the denial fires once, and the model corrects on the next decision.
+
+**Fetch-criterion normalization fires whenever backends are interchangeable.**
+`_normalize_content_fetch_criteria` was written for this exact failure — its
+docstring says "a provider-specific path makes the step impossible to complete
+after a successful alternate call" — but ran only under `not searches`, while
+`augment_fetch_steps` also adds backends to steps that declare a search tool.
+Those skipped it. task_a9fdd87e (2026-08-15) wrote an Exa-shaped path, Exa's
+call failed, Firecrawl succeeded with a different envelope, and the step became
+uncompletable; it spent its revisions on `P5_REVISION_CHANGES_NOTHING` and
+parked. That step shape has occurred 27 times since 2026-07-27. The condition is
+now "more than one content-fetch backend on the step", which is when
+interchangeability actually arises.
+
+The criteria are normalized *per criterion*, not per step, because collapsing a
+mixed step's search criterion to `latest.output` would let it complete without
+ever verifying a URL was found — weakening a check rather than repairing one.
+Search and fetch are not separable by path shape (`mcp.exa.search` and
+`mcp.exa.get_contents` are both under `mcp_result`), so the discriminator is
+receipt history: `validators.offered_tool_paths` for the step's own search
+tools, the same projection the 2026-08-08 planning offer already uses. With no
+history nothing is protected and every deep path collapses, which is the safe
+direction — an over-collapsed criterion is weak, never unsatisfiable. Verified
+live: the same goal now completes in 31.1s with criteria
+`[latest.output.body.results.0.title, latest.output, latest.ok]` — search
+preserved, fetch collapsed.
+
+**A dead job for a closed task is not a degradation.** `/health` computed
+`degraded = queue["dead"] > 0`, and the queue's only remedy was `requeue`, which
+does no work for a task the state machine has already closed. Three such rows
+from 2026-08-01 and 2026-08-06 held the container unhealthy for 159 consecutive
+checks — long enough that the signal no longer distinguished a new fault from
+the old ones. Repaired first: `jobs.dead_needing_attention` excludes only dead
+jobs whose payload names an already-terminal task, and everything else still
+counts, including a dead job naming no task at all — the default is that a dead
+job needs a human. The raw count still travels in the report beside a new
+`dead_actionable`, so the rows stay visible rather than being hidden by the fix.
+Then augmented: `jobs.discard` and `jobs discard <id>`, the counterpart to
+`requeue` and the reason a dead row was previously permanent. `/health` now
+reports `ok` with `dead=3` still shown.
+
 ## The planning call offers no callable tool signatures (2026-08-15)
 
 Amends `BUILD_SPEC_PHASE3.md` §6.2 (post-build amendment, same date), narrowing

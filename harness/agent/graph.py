@@ -17,6 +17,7 @@ from harness.agent.checkpoint import NousSQLiteSaver
 from harness.agent.context import assemble_agent_context
 from harness.agent.execution import (
     active_step_hint,
+    argument_denial_details,
     budget_failure,
     build_decision_instruction,
     deny_decision_or_revise,
@@ -865,8 +866,16 @@ async def tool_admission(state: IterationState, deps: IterationDeps) -> dict[str
             tool_id, decision["arguments"], allowed_tools=set(step.tools)
         )
     except ArgumentsInvalidError as error:
+        # Same reason the branch above names the step's tools: a denial that
+        # states only what was refused leaves the identical call as the model's
+        # only move, and three of those end the task.
         return {
-            "denial": {"tool_id": tool_id, "reason": str(error), "revisable": True},
+            "denial": {
+                "tool_id": tool_id,
+                "reason": str(error),
+                "revisable": True,
+                "details": argument_denial_details(deps.registry.get(tool_id), str(error)),
+            },
             "route": "deny",
         }
     if spec.mcp_tool_name in {"create_event", "list_events", "update_event"}:

@@ -137,3 +137,55 @@ def test_a_dead_job_is_not_deferred(database, trace_id):
 
     dead = jobs.get(database, claimed.job_id)
     assert (dead.status, dead.run_after) == ("dead", None)
+
+
+def test_a_dead_job_for_a_closed_task_needs_no_attention_and_can_be_dropped(database, trace_id):
+    """`/health` must not report a condition nobody can clear.
+
+    `requeue` was the only remedy the queue offered, and requeuing an
+    `agent_step` for a task the state machine has already closed does no work.
+    Three such rows from 2026-08-01 and 2026-08-06 held `status: degraded` for
+    159 consecutive container healthchecks, long enough that the signal stopped
+    telling the operator anything about a *new* fault.
+    """
+    from harness.config import AgentSettings
+    from harness.store import tasks
+
+    budgets = AgentSettings().budget_snapshot()
+    closed = tasks.create(
+        database, goal="done with", budgets=budgets, trace_id=trace_id, enqueue=False
+    )
+    tasks.force_expire(database, closed.task_id, trace_id=trace_id, result="expired")
+    live = tasks.create(
+        database, goal="still open", budgets=budgets, trace_id=trace_id, enqueue=False
+    )
+
+    def kill(kind, payload):
+        jobs.enqueue(database, kind=kind, payload=payload)
+        claimed = jobs.claim_next(database, kinds=ALL_KINDS)
+        jobs.fail(
+            database,
+            claimed,
+            max_attempts=1,
+            trace_id=trace_id,
+            session_id=None,
+            error={"error_type": "RuntimeError", "error": "boom"},
+        )
+        return claimed.job_id
+
+    orphan = kill("agent_step", {"task_id": closed.task_id})
+    kill("agent_step", {"task_id": live.task_id})
+    kill("consolidate", {})
+
+    assert jobs.status_counts(database)["dead"] == 3
+    # The orphan is excused; a live task's job and a task-less job are not — a
+    # dead job needs a human unless it provably cannot accomplish anything.
+    assert jobs.dead_needing_attention(database) == 2
+
+    jobs.discard(database, orphan)
+    assert jobs.status_counts(database)["dead"] == 2
+    assert jobs.get(database, orphan) is None
+
+    queued = jobs.enqueue(database, kind="extract", payload={})
+    with pytest.raises(ValueError):
+        jobs.discard(database, queued)

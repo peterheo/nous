@@ -25,11 +25,12 @@ from harness.store import tasks
 from harness.store.db import Database
 from harness.tools.gateway import ToolGateway, ToolResult
 from harness.tools.receipts import receipt_envelope
-from harness.tools.registry import ArgumentsInvalidError, ToolRegistry
+from harness.tools.registry import ArgumentsInvalidError, ToolRegistry, ToolSpec
 
 __all__ = [
     "POLICY_DENIAL_REASONS",
     "active_step_hint",
+    "argument_denial_details",
     "budget_failure",
     "build_decision_instruction",
     "deny_decision_or_revise",
@@ -79,6 +80,72 @@ def build_decision_instruction(
             "for a single call."
         )
     return instruction
+
+
+_WORKSPACE_PATH_RULE = (
+    "Workspace paths are relative to the workspace root. An absolute path, a '..' segment, "
+    "or a path through a symlink is refused. Use '.' for the workspace root itself."
+)
+_ARGUMENT_RULES = {
+    "missing_argument": "The tool requires this parameter; send it.",
+    "unknown_argument": "The tool does not accept this parameter; send only the ones it declares.",
+    "generated_argument": "The harness generates this parameter; never send it yourself.",
+    "wrong_type": "The value is the wrong type for this parameter.",
+    "too_long": "The value is longer than this parameter allows.",
+    "too_large": "The value is larger than this parameter allows.",
+    "invalid_value": "The value is outside the set this parameter allows.",
+    "invalid_url": "The value must be an https URL with a hostname.",
+}
+
+
+def argument_denial_details(spec: ToolSpec | None, reason: str) -> dict[str, Any]:
+    """Name the rule a rejected argument broke, so the retry can differ.
+
+    The sibling branch in `graph.py:tool_admission` has named the step's own
+    tools on a `tool_not_allowed` denial since 2026-07-29, for the reason its
+    comment gives: a refusal that says only what was refused leaves the model to
+    send the same thing again. The argument branch beneath it said nothing at
+    all. `list_directory` was denied `path_denied` on identical arguments three
+    times and died on `max_consecutive_failures` with zero tool calls
+    (task_a8ec36d0, 2026-08-15; the denial also stands at 2026-08-01 and
+    2026-07-20).
+
+    Only the rule travels, never a suggested value: what is legal is a property
+    of the schema and the workspace, and inventing an argument here would put
+    harness-authored tool input one step from dispatch.
+    """
+    kind, _, parameter = reason.partition(":")
+    details: dict[str, Any] = {}
+    if parameter:
+        details["parameter"] = parameter
+    if kind == "path_denied":
+        properties = spec.input_schema.get("properties", {}) if spec is not None else {}
+        paths = sorted(
+            name
+            for name, field in properties.items()
+            if isinstance(field, dict)
+            and field.get("format") in {"workspace_path", "workspace_glob"}
+        )
+        # One path parameter is the overwhelming case and naming it is what
+        # makes the rule actionable; with several, the rule covers them all.
+        if len(paths) == 1:
+            details["parameter"] = paths[0]
+        elif paths:
+            details["parameters"] = paths
+        details["rule"] = _WORKSPACE_PATH_RULE
+        return details
+    rule = _ARGUMENT_RULES.get(kind)
+    if rule is not None:
+        details["rule"] = rule
+    if spec is not None and parameter:
+        field = spec.input_schema.get("properties", {}).get(parameter)
+        if isinstance(field, dict):
+            details["accepts"] = {
+                key: value
+                for key, value in field.items()
+                if key in {"type", "enum", "format", "maxLength", "maxUtf8Bytes"}
+            }
+    return details
 
 
 def active_step_hint(step: tasks.PlanStep | None) -> dict[str, Any]:

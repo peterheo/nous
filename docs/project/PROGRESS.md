@@ -1,5 +1,46 @@
 # Progress
 
+## Probing the planning change found three older faults, and all three are fixed (2026-08-15)
+
+Eight live goals were run to prove the planning change below did not make plans
+worse. Two of them failed, neither because of it, and chasing both to their
+causes was worth more than the change that surfaced them.
+
+**"List the files in my workspace" did not work, and had not since at least
+2026-07-20.** `list_directory` was denied `path_denied` on identical arguments
+three times and died on `max_consecutive_failures` having called no tool at all.
+The denial payload was `{"reason": "path_denied", "tool_id": "list_directory"}`
+and nothing else, so the only move the model had was the one already refused —
+the failure class this repo has now recorded four times. The branch three lines
+above it in `tool_admission` has carried the legal alternative since 2026-07-29,
+with a comment explaining exactly why; the argument branch beneath it was never
+given one. It has one now, and only the *rule* travels, never a value. The goal
+completes in 14.5s: the denial still fires once, and the model corrects on the
+next decision instead of repeating itself to death.
+
+**A step that both searches and fetches could become uncompletable.**
+`augment_fetch_steps` gives such a step several interchangeable backends with
+different receipt envelopes, and `_normalize_content_fetch_criteria` — written
+for precisely that — was skipped whenever the step also declared a search tool.
+27 such steps since 2026-07-27; one parked a task today. Normalization now fires
+whenever a step holds more than one content-fetch backend, and works per
+criterion rather than per step, so a mixed step's *search* criterion survives
+intact: collapsing that one too would let the step complete without ever
+verifying a URL was found. Search and fetch are not separable by path shape, so
+the discriminator is receipt history. The goal completes in 31.1s with
+`[latest.output.body.results.0.title, latest.output, latest.ok]` — search
+preserved, fetch collapsed to the common boundary.
+
+**`/health` had stopped being able to tell the operator anything.** `degraded`
+was `dead > 0`, the queue's only remedy was `requeue`, and all three dead rows
+belonged to tasks already `expired` or `failed` — so the light could not be
+turned off and had been on for 159 consecutive container checks. A dead job
+whose task is closed can accomplish nothing and no longer counts; everything
+else still does, including a dead job naming no task, because the default is
+that a dead job needs a human. **Added:** `jobs discard`, the counterpart to
+`requeue` that the queue never had. `/health` reports `ok` again, with `dead=3`
+still in the report so the rows stay visible rather than hidden by the fix.
+
 ## A weather answer took 48 seconds, and 4,504 tokens of it described tools the plan could not call (2026-08-15)
 
 The operator asked why. `task_aa4f446e` measured 47.55s: 26.07s of it was

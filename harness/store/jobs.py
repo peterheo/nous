@@ -119,6 +119,53 @@ def status_counts(database: Database) -> dict[str, int]:
     return {status: counted.get(status, 0) for status in ("queued", "running", "done", "dead")}
 
 
+def dead_needing_attention(database: Database) -> int:
+    """Dead jobs an operator could still act on.
+
+    A dead job whose task has already reached a terminal status can accomplish
+    nothing: the only remedy the system offers is `requeue`, and requeuing an
+    `agent_step` for a task the state machine has closed does no work. Counting
+    it as a degradation makes `/health` report a condition nobody can clear —
+    three such rows from 2026-08-01 and 2026-08-06 held the container unhealthy
+    for 159 consecutive checks, which is long enough that the signal stopped
+    distinguishing a new fault from the old ones.
+
+    Every other dead job still counts, including one whose payload names no
+    task at all: the default is that a dead job needs a human.
+    """
+    # Imported here because `tasks` imports this module; the terminal set has
+    # one owner and duplicating it here is how two allowlists start to drift.
+    from harness.store.tasks import TERMINAL_STATUSES
+
+    placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS count FROM jobs WHERE status = 'dead' AND NOT EXISTS ("
+            "  SELECT 1 FROM tasks WHERE tasks.task_id ="
+            "    json_extract(jobs.payload, '$.task_id')"
+            f"    AND tasks.status IN ({placeholders}))",
+            tuple(sorted(TERMINAL_STATUSES)),
+        ).fetchone()
+    return int(row["count"])
+
+
+def discard(database: Database, job_id: str) -> Job:
+    """Operator act: drop a dead job that will never be requeued.
+
+    The counterpart to `requeue`, and the reason a dead row was previously
+    permanent: the queue offered no way to say "this one is finished with".
+    Dead only — anything else still belongs to the worker.
+    """
+    with transaction(database) as connection:
+        row = connection.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise LookupError(job_id)
+        if row["status"] != "dead":
+            raise ValueError(f"job is {row['status']}, not dead")
+        connection.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
+    return _from_row(row)
+
+
 def requeue(database: Database, job_id: str) -> Job:
     """Operator act: put a dead job back on the queue with a fresh attempt count."""
     with transaction(database) as connection:
