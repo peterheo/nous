@@ -107,13 +107,14 @@ declared-order receipts, pre-dispatch denial of an unsafe member.
 ## Budget
 
 **~60 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
-tool flow 6, reconciliation flow 11, chat tools 13. The chat-tool set was never
-counted here and is now: it grew by three on 2026-08-16 for the bounded loop's
+tool flow 6, reconciliation flow 11, chat tools 15. The chat-tool set was never
+counted here and is now: it grew by four on 2026-08-16 for the bounded loop's
 own failures rather than the gateway's — that a repeated `(tool_id, arguments)`
-is not dispatched twice, that the turn records its call before the result, and
-that `CONTROL_SCHEMA` cannot express a `call_tool` without a `tool_id`. All
-three are loop wiring, which is what this directory is for; the tools they
-drive are proven in `unit/`. The reconciliation set grew by three on 2026-08-08:
+is not dispatched twice, that a denial names the tools that do exist, that
+`CONTROL_SCHEMA` cannot express a `call_tool` without a `tool_id`, and that a
+`call_tools` batch runs in declared order and is refused whole when any member
+is ineligible. All four are loop wiring, which is what this directory is for;
+the tools they drive are proven in `unit/`. The reconciliation set grew by three on 2026-08-08:
 `verify_action` guards three preconditions before an external effect is treated
 as verified — a verifiable spec, a durable disclosure, and confirmation — and
 only its success path was executed, so deleting the confirmation check left the

@@ -1,6 +1,6 @@
 # Decisions
 
-## An action's required fields belong to that action, and a repeat is not rerun (2026-08-16)
+## Independent calls share a round, a repeat is not rerun, and two cures failed (2026-08-16)
 
 A chat turn repeated the same tool call two or three times. Captured at the
 model boundary, the decisions were byte-identical — same `tool_id`, same
@@ -18,7 +18,8 @@ so it repeats the same misdirected decision"); it carries a guard
 (`agent/graph.py:369`) and an instruction (`agent/execution.py:72`). The chat
 turn carried neither.
 
-Three changes, and an honest split on what each achieved:
+Four changes, and an honest split on what each achieved. **Two attempts to cure
+the repetition both failed and were reverted; the guard contains it instead.**
 
 **`CONTROL_SCHEMA` is now a `oneOf` over the three actions**, so `tool_id` is
 required *by* `call_tool`. Flat `required: ["action"]` permitted
@@ -35,18 +36,44 @@ answer. Verified live: three identical decisions now produce **one**
 `tool_started` instead of three. Redundant provider calls and their latency are
 gone.
 
-**The turn records its own call** before the observation, rendered by the
-harness from the validated decision — never model prose. This one **did not
-work**: the model still emits the identical decision with the request in
-context. It is kept because the transcript is now honest and the cost is a few
-tokens per call, but it should not be credited with the fix, and if the context
-budget ever matters it is the first thing to drop.
+**Independent calls run in one round.** `call_tools` carries a list of
+`{tool_id, arguments}`; admission is all-or-nothing before anything runs, only
+`parallel_safe` tools are eligible, duplicates within a batch are refused, and
+observations come back in declared order. Verified live: "what time is it, and
+separately what is 17.5% of 3200?" now runs `get_current_time` and `calculate`
+in a single decision. `TOOLS_OFFERED_CLAUSE` was rewritten in the same change,
+because it said "exactly one tool per decision" — a capability clause is wrong
+the moment the turn can do more than it describes.
 
-So the repetition is *contained*, not cured. The turn still spends its control
-rounds; what it no longer spends is real tool calls. Curing it likely means
-changing where the observation sits relative to the current request — which is
-§6.2 block order and the never-truncate-the-request invariant, so it needs its
-own decision rather than being smuggled in here.
+**A denial names what is allowed.** 11 of 12 all-time denials were for a tool
+that was never registered; six were `start_task` reached through the tool
+channel. The guidance is a second observation, not a richer receipt, because a
+failed receipt's `output` is somewhere completion criteria resolve evidence
+paths and a denial is not evidence.
+
+Two cures were attempted and **both failed against the live model**:
+
+1. *Record the turn's own call* before the observation, so the transcript is
+   not a result nobody asked for. The model repeated anyway.
+2. *Move the observation after the current request*, so the result rather than
+   the unanswered question is freshest — plus a harness-authored closing line
+   keeping the final position ours, since untrusted content last is a real if
+   modest injection concern. Measured with the observation last **and** an
+   explicit "never repeat a call whose result is already above" in the window,
+   the model still emitted three byte-identical `read_file` decisions.
+
+Both are reverted. Neither earned its keep, and the second moved untrusted
+content later in the window for no measured benefit, which is a cost without a
+return. `append_tool_observation` inserts before the current request as it
+always did.
+
+So the repetition is **contained, not cured**, and the mechanism is not yet
+established — "the prompt did not move" is falsified, because the prompt moved
+a great deal and the decision did not. What is known: the guard saves the tool
+call, never the generation call; small observations (a clock reading) are
+followed by `respond` while larger ones (file contents, path lists) are
+followed by a repeat. That difference is where the next attempt should start,
+and it should start from a measurement rather than from another hypothesis.
 
 ## A URL-path hit keeps its result; a credential still costs it (2026-08-16)
 

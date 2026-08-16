@@ -206,7 +206,8 @@ names this failure exactly, and the agent loop carries a guard
 (`agent/graph.py:369`) and an instruction (`agent/execution.py:72`); chat had
 neither.
 
-**Decision: repair (schema), repair (guard), and one augment that failed.**
+**Decision: repair (schema), repair (guard), augment (parallel batch), and two
+attempted cures that failed and were reverted.**
 
 `CONTROL_SCHEMA` is a `oneOf` over the three actions, so `call_tool` requires
 `tool_id`. Flat `required: ["action"]` had permitted
@@ -219,15 +220,32 @@ A repeated `(tool_id, arguments)` is no longer dispatched and gets an
 observation naming what it already has and what it may do instead. Verified
 live: three identical decisions now produce **one** `tool_started`.
 
-Recording the turn's own call before the observation was the intended cure and
-**did not work** — the model repeats with the request in context. Kept only
-because the transcript is now honest; not credited with the fix, and the first
-thing to drop if context budget matters.
+`call_tools` carries a list of `{tool_id, arguments}`: admission is
+all-or-nothing before anything runs, only `parallel_safe` tools are eligible,
+in-batch duplicates are refused, and observations return in declared order.
+Verified live — "what time is it, and separately what is 17.5% of 3200?" became
+one decision running `get_current_time` and `calculate` together.
+`TOOLS_OFFERED_CLAUSE` was rewritten with it, because it read "exactly one tool
+per decision" and a capability clause is wrong the moment the turn can do more.
 
-The repetition is contained, not cured: the turn still spends its control
-rounds, it no longer spends real tool calls on them. Curing it means moving the
-observation relative to the current request, which is §6.2 block order and
-needs its own decision.
+A denial now names what *is* available, as a second observation rather than a
+richer receipt: a failed receipt's `output` is somewhere completion criteria
+resolve evidence paths, and a denial is not evidence.
+
+**Two cures were attempted and both failed live.** First, recording the turn's
+own call before the observation. Second, moving the observation *after* the
+current request so the result rather than the unanswered question is freshest,
+with a harness-authored closing line to keep untrusted content out of the final
+position. Measured with the observation last and an explicit "never repeat a
+call whose result is already above" in the window, the model still emitted
+three byte-identical `read_file` decisions. Both reverted: neither earned its
+keep, and the second moved untrusted content later for no measured return.
+
+The repetition is contained by the guard, not cured, and the mechanism is **not
+established** — "the prompt did not move" is falsified, because it moved a great
+deal and the decision did not. The unexplained clue: a short observation (a
+clock reading) is followed by `respond`; a long one (file contents, a path
+list) is followed by a repeat.
 
 ## Left open
 

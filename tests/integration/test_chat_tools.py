@@ -255,39 +255,6 @@ def test_a_finished_task_is_answerable_on_the_next_turn(database, fake_llm, trac
 # --------------------------------------------------------------------------
 
 
-def test_the_turn_records_that_it_asked_before_it_records_what_came_back(database, fake_llm):
-    """A transcript with a result but no request invites the request again.
-
-    Structured decisions decode greedily (`llm/client.py:101`), so round N+1
-    returns round N's decision unless the prompt changed enough to move the
-    argmax. Only the observation was appended, and `append_tool_observation`
-    puts it *before* the current request — so the last thing the model read was
-    still the unanswered question, above it some untrusted output it had no
-    record of asking for. Measured live 2026-08-16: three byte-identical
-    `read_file` decisions in one turn.
-
-    The turn now states its own call first. Order is the point: asked, then
-    answered, then the question still standing.
-    """
-    rounds(
-        fake_llm,
-        {"action": "call_tool", "tool_id": "calculate", "arguments": {"expression": "2+2"}},
-        {"action": "respond", "response": "Four."},
-    )
-    client = client_for(database, fake_llm, max_tool_rounds=3)
-
-    client.post("/chat", json={"message": ASK})
-
-    final = [message["content"] for message in fake_llm.structured_calls[-1][1]]
-    request = next(i for i, text in enumerate(final) if "TOOL REQUEST" in text)
-    observation = next(i for i, text in enumerate(final) if "UNTRUSTED TOOL OBSERVATION" in text)
-    assert request < observation, "the call must be recorded before what it returned"
-    assert '"expression":"2+2"' in final[request].replace(" ", ""), (
-        "the arguments are what make a repeat visibly redundant"
-    )
-    assert observation == len(final) - 2, "the current request stays last"
-
-
 def test_an_identical_second_call_is_not_run_twice(database, fake_llm):
     """The guard the agent loop has and the chat turn did not.
 
@@ -327,9 +294,109 @@ def test_a_call_tool_decision_cannot_omit_the_tool_it_wants(database, fake_llm):
         branch["properties"]["action"]["const"]: branch for branch in CONTROL_SCHEMA["oneOf"]
     }
 
-    assert set(branches) == {"respond", "call_tool", "start_task"}
+    assert set(branches) == {"respond", "call_tool", "call_tools", "start_task"}
     assert "tool_id" in branches["call_tool"]["required"]
+    assert "calls" in branches["call_tools"]["required"]
     assert "response" in branches["respond"]["required"]
     assert branches["start_task"]["required"] == ["action"], (
         "start_task carries no goal field: the harness supplies the user's own words"
     )
+
+
+def test_a_denial_names_the_tools_that_do_exist(database, fake_llm):
+    """11 of 12 all-time denials were for a tool that was never registered.
+
+    `get_weather` was invented outright; `start_task` and `task` were the model
+    reaching for task origination through the tool channel — the right
+    capability, the wrong mechanism, which a bare `tool_not_allowed` cannot
+    correct. The guidance is a second observation rather than a richer receipt,
+    because a failed receipt's `output` is somewhere completion criteria resolve
+    evidence paths and a denial is not evidence.
+    """
+    rounds(
+        fake_llm,
+        {"action": "call_tool", "tool_id": "get_weather", "arguments": {"city": "Falls Church"}},
+        {"action": "respond", "response": "I cannot check that here."},
+    )
+    client = client_for(database, fake_llm, max_tool_rounds=3)
+
+    client.post("/chat", json={"message": ASK})
+
+    final = "\n".join(message["content"] for message in fake_llm.structured_calls[-1][1])
+    assert '"error":"tool_not_allowed"' in final, "the denial itself still reaches the model"
+    assert "There is no tool `get_weather`" in final
+    assert "calculate" in final, "the tools that do exist must be named"
+    assert "`start_task` is an action, never a tool_id" in final, (
+        "six denials were this exact confusion"
+    )
+
+
+# --------------------------------------------------------------------------
+# Independent calls in one round (2026-08-16)
+# --------------------------------------------------------------------------
+
+
+def test_independent_calls_run_in_one_round_and_keep_declared_order(database, fake_llm):
+    """Every chat tool is `parallel_safe` and the turn could not say so.
+
+    The agent graph has admitted parallel batches since 2026-08-08; a chat turn
+    had one `tool_id` per decision, so two independent reads cost two of the
+    three rounds. Declared order is the contract the receipts are read in —
+    completion timing must not decide it.
+    """
+    rounds(
+        fake_llm,
+        {
+            "action": "call_tools",
+            "calls": [
+                {"tool_id": "calculate", "arguments": {"expression": "6*7"}},
+                {"tool_id": "file_info", "arguments": {"path": "notes.txt"}},
+            ],
+        },
+        {"action": "respond", "response": "Both done."},
+    )
+    client = client_for(database, fake_llm, max_tool_rounds=3)
+
+    response = client.post("/chat", json={"message": ASK})
+
+    assert response.json()["response"] == "Both done."
+    started = [e for e in events.list_events(database) if e.type == "tool_started"]
+    assert [e.payload["tool_id"] for e in started] == ["calculate", "file_info"]
+    # Two calls, one decision: the batch is what makes it one round.
+    assert len(fake_llm.structured_calls) == 2
+    final = [m["content"] for m in fake_llm.structured_calls[-1][1]]
+    observations = [text for text in final if "UNTRUSTED TOOL OBSERVATION" in text]
+    assert len(observations) == 2
+    assert "calculate" in observations[0] and "file_info" in observations[1], (
+        "receipts are read in declared order, not completion order"
+    )
+
+
+def test_an_ineligible_member_denies_the_whole_batch(database, fake_llm):
+    """Partial execution would be the worst outcome available.
+
+    Running the admissible half and refusing the rest leaves the model holding
+    a result for a request it cannot tell was only half honored. The agent loop
+    denies the batch whole (`tests/integration/CLAUDE.md` invariant 7); so does
+    this.
+    """
+    rounds(
+        fake_llm,
+        {
+            "action": "call_tools",
+            "calls": [
+                {"tool_id": "calculate", "arguments": {"expression": "6*7"}},
+                {"tool_id": "get_weather", "arguments": {"city": "Falls Church"}},
+            ],
+        },
+        {"action": "respond", "response": "Could not do it."},
+    )
+    client = client_for(database, fake_llm, max_tool_rounds=3)
+
+    client.post("/chat", json={"message": ASK})
+
+    assert not [e for e in events.list_events(database) if e.type == "tool_started"], (
+        "nothing may run when any member is inadmissible"
+    )
+    final = "\n".join(m["content"] for m in fake_llm.structured_calls[-1][1])
+    assert "get_weather" in final and "batch_not_admitted" in final

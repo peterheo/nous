@@ -274,13 +274,18 @@ skill has each registration point and what it rejects.
   before-case kept being assumed instead of run. When a comparison matters,
   hold the database snapshot fixed and toggle one variable — a control run with
   the old schema restored is what proved the schema was not involved.
-- **A repeated tool call is a prompt that did not move.** Structured decisions
-  decode greedily, so round N+1 re-derives round N unless something changed;
-  the observation goes in *before* the current request, so the model rereads
-  its own unanswered question last with output above it that it has no record
-  of requesting, and re-issues the identical call byte for byte. Recording the
-  request back into context does *not* fix it — measured. Guard the repeat
-  instead, and know the guard saves the tool call, not the generation call.
+- **The chat turn repeats identical tool calls and nobody knows why yet.**
+  Decisions decode greedily, so "the prompt did not move" was the obvious
+  explanation — and it is *falsified*. Two fixes built on it both failed live:
+  recording the turn's own call into context, and moving the observation after
+  the current request so the result is freshest, measured even with an explicit
+  "never repeat a call whose result is already above" in the window. Three
+  byte-identical `read_file` decisions either way. Both were reverted. What
+  holds is the guard: refuse to dispatch a repeated `(tool_id, arguments)` and
+  hand back what it already has — which saves the tool call, never the
+  generation call. The one unexplained clue is size: a short observation is
+  followed by `respond`, a long one by a repeat. Start there, with a
+  measurement, not a third hypothesis.
 - **The events table answers "is this working" and the source tree does not.**
   Five tool-layer faults sat behind green tests, each proving the mechanism it
   had rather than the outcome it produced. `secret_detected` was 48% of all

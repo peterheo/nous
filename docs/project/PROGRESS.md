@@ -1,6 +1,6 @@
 # Progress
 
-## The chat turn stops re-running calls it already made (2026-08-16)
+## The chat turn stops re-running calls, and runs independent ones together (2026-08-16)
 
 A turn repeated the same tool call two or three times. Captured at the model
 boundary the decisions were byte-identical, so it was never exploration:
@@ -19,13 +19,24 @@ repeated `(tool_id, arguments)` is no longer dispatched; it gets an observation
 naming what it already has and what it may do instead. Live: three identical
 decisions now produce one `tool_started` rather than three.
 
-The third change did not work. Recording the turn's own call before the
-observation was the intended cure and the model repeats anyway; it is kept only
-because the transcript is now honest, and it is explicitly not credited with the
-fix. The repetition is contained, not cured — the turn still spends its control
-rounds, it just no longer spends real tool calls on them. Curing it means moving
-the observation relative to the current request, which is §6.2 block order and
-needs its own decision.
+Independent calls now share a round: `call_tools` takes a list, admits
+all-or-nothing, runs only `parallel_safe` tools, and returns observations in
+declared order. Live, "what time is it, and separately what is 17.5% of 3200?"
+became one decision instead of two. `TOOLS_OFFERED_CLAUSE` was rewritten with
+it — it said "exactly one tool per decision", which a capability clause must
+never keep saying once the turn can do more. Denials also name what *is*
+available, since 11 of 12 all-time denials were for a tool that never existed.
+
+Two attempts to cure the repetition both failed against the live model and were
+reverted: recording the turn's own call before the observation, and moving the
+observation after the current request so the result rather than the unanswered
+question is freshest. The second was measured with an explicit "never repeat a
+call whose result is already above" in the window and the model still emitted
+three byte-identical `read_file` decisions. Neither earned its keep and the
+second moved untrusted content later in the window for nothing, so both are
+gone. The repetition is contained by the guard, not cured, and the mechanism is
+not established — "the prompt did not move" is now falsified. The one clue left:
+a small observation is followed by `respond`, a large one by a repeat.
 
 ## Five tool-layer faults found by reading the call record (2026-08-16)
 
