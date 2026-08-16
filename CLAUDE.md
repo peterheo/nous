@@ -261,12 +261,26 @@ skill has each registration point and what it rejects.
   work — exception text carries paths and provider bodies — so the fix is a
   closed vocabulary, not the message: name the fault, never with arbitrary
   text.
-- **Measure the baseline before calling something a regression.** Removing the
-  most-called tool made the UTC question spend three rounds on `add_duration`,
-  which read as a clear regression until the before-case was measured and
-  turned out to be three rounds as well. Offered a tool, this model often calls
-  it two or three times before answering. A round count you assumed is not a
-  round count.
+- **Count what a turn costs, not what it calls.** `get_current_time` returns
+  what the prompt already states, so removing it from `CHAT_TOOLS` measured as
+  a clean win — against `tool_started` counts, which went to zero. They went to
+  zero because the model started answering "what time is it?" by *originating a
+  durable task*: 13.7–16.7 s against 4.0–5.5 s, plus a worker slot and one of
+  the session's originations. Removed and restored the same day. A tool whose
+  result is already in the prompt is not thereby free to remove — price what
+  replaces it, in tool calls *and* originations *and* wall clock.
+- **Measure the baseline; do not assume it.** The same removal was first read
+  as a regression, then as a win, then correctly as a regression, because the
+  before-case kept being assumed instead of run. When a comparison matters,
+  hold the database snapshot fixed and toggle one variable — a control run with
+  the old schema restored is what proved the schema was not involved.
+- **A repeated tool call is a prompt that did not move.** Structured decisions
+  decode greedily, so round N+1 re-derives round N unless something changed;
+  the observation goes in *before* the current request, so the model rereads
+  its own unanswered question last with output above it that it has no record
+  of requesting, and re-issues the identical call byte for byte. Recording the
+  request back into context does *not* fix it — measured. Guard the repeat
+  instead, and know the guard saves the tool call, not the generation call.
 - **The events table answers "is this working" and the source tree does not.**
   Five tool-layer faults sat behind green tests, each proving the mechanism it
   had rather than the outcome it produced. `secret_detected` was 48% of all

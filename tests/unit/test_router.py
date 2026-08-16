@@ -50,25 +50,25 @@ def test_the_closed_set_is_offered_on_any_substantive_turn():
     assert decide("hi").candidate_tools == []
 
 
-def test_the_turn_does_not_offer_a_tool_for_what_it_was_already_told():
-    """The clock is context, not a capability, so it costs no round.
+def test_the_turn_keeps_a_clock_it_can_call():
+    """Redundant-looking and load-bearing; a regression test for a bad removal.
 
-    `get_current_time` was the most-called tool in production — 124 calls,
-    p50 0.00s — and every one of them spent a whole control round fetching what
-    `grounding_block` and `current_instant_block` had already put in the same
-    prompt: the local date, weekday, timezone, offset, and the sub-second
-    `iso8601` instant. Its only unique field is `utc_iso8601`, which
-    `grounding_block` withholds deliberately, and the CURRENT INSTANT block
-    carries the offset needed to derive it.
+    `get_current_time` returns what `grounding_block` and
+    `current_instant_block` already put in the same prompt, so it reads as pure
+    waste — 124 production calls at p50 0.00s. It was removed from this set on
+    2026-08-16 and restored the same day, because measuring the removal against
+    the deployed model showed the model answering "what time is it?" by
+    originating a durable task instead: 1 task and 13.7–16.7s against 1 tool
+    call and 4.0–5.5s.
 
-    The task loop keeps the tool. There a timestamp must be *citable*, and a
-    context block is not a receipt — this is a chat-turn judgment, and a chat
-    turn has no completion criterion to satisfy.
+    Removing it again needs a live measurement of what the *turn* costs —
+    tool calls, originations, and latency. The first attempt counted
+    `tool_started` alone, scored the task origination as zero, and called it a
+    saving.
     """
-    assert "get_current_time" not in CHAT_TOOLS
+    assert "get_current_time" in CHAT_TOOLS
 
-    # The two tools that consume a timestamp stay: what changed is where they
-    # are told to get one, not whether the turn can do time arithmetic.
+    # The tools that consume a timestamp are useless without one to consume.
     assert {"add_duration", "next_occurrence"} <= set(CHAT_TOOLS)
 
 

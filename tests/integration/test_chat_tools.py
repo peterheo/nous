@@ -248,3 +248,88 @@ def test_a_finished_task_is_answerable_on_the_next_turn(database, fake_llm, trac
     )
     assert finished.task_id in context
     assert task.task_id not in context, "a task from another session must not leak in"
+
+
+# --------------------------------------------------------------------------
+# Why a turn stopped repeating itself (2026-08-16)
+# --------------------------------------------------------------------------
+
+
+def test_the_turn_records_that_it_asked_before_it_records_what_came_back(database, fake_llm):
+    """A transcript with a result but no request invites the request again.
+
+    Structured decisions decode greedily (`llm/client.py:101`), so round N+1
+    returns round N's decision unless the prompt changed enough to move the
+    argmax. Only the observation was appended, and `append_tool_observation`
+    puts it *before* the current request — so the last thing the model read was
+    still the unanswered question, above it some untrusted output it had no
+    record of asking for. Measured live 2026-08-16: three byte-identical
+    `read_file` decisions in one turn.
+
+    The turn now states its own call first. Order is the point: asked, then
+    answered, then the question still standing.
+    """
+    rounds(
+        fake_llm,
+        {"action": "call_tool", "tool_id": "calculate", "arguments": {"expression": "2+2"}},
+        {"action": "respond", "response": "Four."},
+    )
+    client = client_for(database, fake_llm, max_tool_rounds=3)
+
+    client.post("/chat", json={"message": ASK})
+
+    final = [message["content"] for message in fake_llm.structured_calls[-1][1]]
+    request = next(i for i, text in enumerate(final) if "TOOL REQUEST" in text)
+    observation = next(i for i, text in enumerate(final) if "UNTRUSTED TOOL OBSERVATION" in text)
+    assert request < observation, "the call must be recorded before what it returned"
+    assert '"expression":"2+2"' in final[request].replace(" ", ""), (
+        "the arguments are what make a repeat visibly redundant"
+    )
+    assert observation == len(final) - 2, "the current request stays last"
+
+
+def test_an_identical_second_call_is_not_run_twice(database, fake_llm):
+    """The guard the agent loop has and the chat turn did not.
+
+    `agent/graph.py:369` fails a task on three identical observations and
+    `agent/execution.py:72` tells the model not to repeat a call; a chat turn
+    had neither, and relied on the round budget or a malformed decision to
+    stop. Re-running the tool would also spend a real call to learn nothing.
+    """
+    rounds(
+        fake_llm,
+        {"action": "call_tool", "tool_id": "calculate", "arguments": {"expression": "2+2"}},
+        {"action": "call_tool", "tool_id": "calculate", "arguments": {"expression": "2+2"}},
+        {"action": "respond", "response": "Still four."},
+    )
+    client = client_for(database, fake_llm, max_tool_rounds=3)
+
+    response = client.post("/chat", json={"message": ASK})
+
+    assert response.json()["response"] == "Still four."
+    started = [event for event in events.list_events(database) if event.type == "tool_started"]
+    assert len(started) == 1, "the repeat must not reach the gateway a second time"
+    final = "\n".join(message["content"] for message in fake_llm.structured_calls[-1][1])
+    assert "already called" in final, "a refusal that names no alternative teaches nothing"
+
+
+def test_a_call_tool_decision_cannot_omit_the_tool_it_wants(database, fake_llm):
+    """`required: ["action"]` let the model emit an unexecutable decision.
+
+    Captured live 2026-08-16: `{"action":"call_tool","arguments":{"glob":"*deploy*"}}`
+    with no `tool_id`. The loop broke and answered, so a turn ended early for a
+    reason nothing recorded. The grammar is prevention — the branch below is
+    still the enforcement boundary, exactly as `agent/schema.py:65` puts it.
+    """
+    from harness.api.routers.chat import CONTROL_SCHEMA
+
+    branches = {
+        branch["properties"]["action"]["const"]: branch for branch in CONTROL_SCHEMA["oneOf"]
+    }
+
+    assert set(branches) == {"respond", "call_tool", "start_task"}
+    assert "tool_id" in branches["call_tool"]["required"]
+    assert "response" in branches["respond"]["required"]
+    assert branches["start_task"]["required"] == ["action"], (
+        "start_task carries no goal field: the harness supplies the user's own words"
+    )

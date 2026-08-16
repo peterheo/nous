@@ -1,5 +1,53 @@
 # Decisions
 
+## An action's required fields belong to that action, and a repeat is not rerun (2026-08-16)
+
+A chat turn repeated the same tool call two or three times. Captured at the
+model boundary, the decisions were byte-identical — same `tool_id`, same
+arguments, three times — so this was never exploration.
+
+The cause is structural. Structured decisions decode greedily
+(`llm/client.py:101`), so round N+1 re-derives round N's decision unless the
+prompt moved enough to shift the argmax, and very little moved: the turn
+appended only the observation, `append_tool_observation` inserts it *before*
+the current request, and it is framed as untrusted data. What the model reread
+each round was its own question, last and unanswered, above it some tool output
+it had no record of requesting. The agent loop hit the same wall and says so
+(`agent/execution.py:155`, "the next iteration assembles an identical prompt,
+so it repeats the same misdirected decision"); it carries a guard
+(`agent/graph.py:369`) and an instruction (`agent/execution.py:72`). The chat
+turn carried neither.
+
+Three changes, and an honest split on what each achieved:
+
+**`CONTROL_SCHEMA` is now a `oneOf` over the three actions**, so `tool_id` is
+required *by* `call_tool`. Flat `required: ["action"]` permitted
+`{"action": "call_tool", "arguments": {…}}` with no tool — captured live — which
+`generate_response` can only break on, ending a turn early with nothing
+recorded. Same shape and same reasoning as `agent/schema.py:65`: the grammar is
+prevention, and the code keeps its own check, because we do not own the grammar.
+Verified live; every decision since carries its required fields.
+
+**A repeated `(tool_id, arguments)` is not dispatched again.** It gets an
+observation naming what it already has and what it may do instead, since a
+refusal that names no alternative is the failure `active_step_hint` exists to
+answer. Verified live: three identical decisions now produce **one**
+`tool_started` instead of three. Redundant provider calls and their latency are
+gone.
+
+**The turn records its own call** before the observation, rendered by the
+harness from the validated decision — never model prose. This one **did not
+work**: the model still emits the identical decision with the request in
+context. It is kept because the transcript is now honest and the cost is a few
+tokens per call, but it should not be credited with the fix, and if the context
+budget ever matters it is the first thing to drop.
+
+So the repetition is *contained*, not cured. The turn still spends its control
+rounds; what it no longer spends is real tool calls. Curing it likely means
+changing where the observation sits relative to the current request — which is
+§6.2 block order and the never-truncate-the-request invariant, so it needs its
+own decision rather than being smuggled in here.
+
 ## A URL-path hit keeps its result; a credential still costs it (2026-08-16)
 
 The 2026-07-29 repair split the entropy detector's two families — a hashed
@@ -46,7 +94,7 @@ hid ten reasons written to say what to fix, but it was also what kept exception
 text — filesystem paths, provider bodies — out of a model-visible receipt. A
 reason outside the set still flattens, so both properties hold.
 
-## The clock is context, so the chat turn stops offering it as a tool (2026-08-16)
+## The clock stays a chat tool: removed and restored the same day (2026-08-16)
 
 `get_current_time` was the most-called tool in the system: 124 calls, p50
 0.00 s. Every one spent a control round fetching what the same prompt had
@@ -57,33 +105,40 @@ field is `utc_iso8601`, which `grounding_block` withholds deliberately
 offset makes derivable.
 
 `CHAT_TOOLS` membership is BUILD_SPEC §6.1 step 2 and a capability decision, so
-this is recorded rather than treated as a routing tweak. The removal is
-**chat-scoped**: the task loop keeps the tool, because there a timestamp must
-be citable receipt evidence and a context block is not a receipt. A chat turn
-has no completion criterion to satisfy.
+it was removed deliberately and is recorded here — along with the measurement
+that reversed it hours later, because the reasoning above is exactly the
+reasoning that will suggest removing it again.
 
-Measured live against the deployed model on a copy of the production database,
-three runs each, counting `tool_started` per turn:
+**The tool stays.** Measured live against the deployed model, same production
+database snapshot, three runs each, minutes apart:
 
-| question | offered | removed |
+| "what time is it?" | offered | removed |
 | --- | --- | --- |
-| "what time is it?" | 2 rounds | **0 rounds** |
-| "…in UTC right now?" | 3 rounds | 3 rounds |
+| tool calls | 1 | 0 |
+| tasks originated | 0 | **1** |
+| latency | 4.0–5.5 s | **13.7–16.7 s** |
 
-The UTC row is the whole decision, and it inverted the first reading of the
-probe. Seeing three `add_duration` rounds after the removal looked like a
-regression until the baseline was actually measured rather than assumed:
-offered the tool, the model calls it two or three times before answering, so
-that question already exhausted the budget. The removal changes what the wasted
-rounds are spent on, not how many there are, and buys the common case two
-rounds back. Every answer was correct in both configurations.
+Given no clock it can call, the model reaches for `start_task` and answers a
+time question by originating a durable task — three times the latency, a worker
+slot, and one of the session's originations spent, to learn something already
+in its prompt. The tool that looked like pure waste is what keeps the cheapest
+question in the system cheap. `AUTO_TASK_CLAUSE` names "anything live,
+external, or real-time" as task-worthy, and without a clock tool the current
+time reads as exactly that.
 
-`add_duration` and `next_occurrence` now name the CURRENT INSTANT block as a
-timestamp source alongside `get_current_time`, because one flow has the tool
-and the other does not.
+The first measurement said the opposite — "2 rounds → 0 rounds" — and was wrong
+in two ways. It counted `tool_started` only, so the removed case scored a task
+origination as **zero cost**; and its 2-round baseline did not reproduce (the
+offered case is 1 round). A control run isolating the schema confirmed the
+`oneOf` change was not involved: the flat schema originates the task too.
 
-Do not restore this member on the reasoning that UTC needs a receipt. That
-reasoning was tested here and the round counts did not support it.
+The durable rule: **count what the turn costs, not what it calls** — tool
+calls, originations, and wall clock together. A tool whose result is already in
+the prompt is not thereby free to remove; what replaces it may cost far more.
+
+`add_duration` and `next_occurrence` keep naming the CURRENT INSTANT block as a
+timestamp source alongside `get_current_time`. That part was independently
+correct and survives the revert: both sources are real, in both flows.
 
 ## A fix list is not a trust ledger, so feedback gets its own table (2026-08-16)
 

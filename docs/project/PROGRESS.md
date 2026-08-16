@@ -1,5 +1,32 @@
 # Progress
 
+## The chat turn stops re-running calls it already made (2026-08-16)
+
+A turn repeated the same tool call two or three times. Captured at the model
+boundary the decisions were byte-identical, so it was never exploration:
+structured decisions decode greedily, and round N+1 re-derives round N unless
+the prompt moved. Almost nothing moved — only the observation was appended, it
+goes *before* the current request, and it is framed as untrusted, so the model
+reread its own unanswered question last with output above it that it had no
+record of requesting. The agent loop names this exact failure at
+`agent/execution.py:155` and carries a guard and an instruction against it; the
+chat turn carried neither.
+
+`CONTROL_SCHEMA` became a `oneOf` over the three actions, so `call_tool`
+requires its `tool_id` — flat `required: ["action"]` had allowed a decision with
+arguments and no tool, captured live, which the loop could only break on. A
+repeated `(tool_id, arguments)` is no longer dispatched; it gets an observation
+naming what it already has and what it may do instead. Live: three identical
+decisions now produce one `tool_started` rather than three.
+
+The third change did not work. Recording the turn's own call before the
+observation was the intended cure and the model repeats anyway; it is kept only
+because the transcript is now honest, and it is explicitly not credited with the
+fix. The repetition is contained, not cured — the turn still spends its control
+rounds, it just no longer spends real tool calls on them. Curing it means moving
+the observation relative to the current request, which is §6.2 block order and
+needs its own decision.
+
 ## Five tool-layer faults found by reading the call record (2026-08-16)
 
 Asked what would make the tools more effective, the answer came from the
@@ -30,12 +57,14 @@ out of a model-visible receipt.
 
 `get_current_time` was the most-called tool in the system (124 calls, p50
 0.00 s) and returned what `grounding_block` and `current_instant_block` had
-already put in the same prompt. Removed from `CHAT_TOOLS` only — the task loop
-needs a citable receipt and a context block is not one. Measured live on a copy
-of the production database: "what time is it?" went from 2 rounds to 0, and the
-UTC question stayed at 3 either way, because offered the tool the model calls
-it two or three times before answering. The first reading of that probe looked
-like a regression; it was an assumed baseline rather than a measured one.
+already put in the same prompt, so it was removed from `CHAT_TOOLS` — and
+restored hours later, which is the more useful half of the story. Measured
+properly, on one production snapshot minutes apart: offered the tool, "what
+time is it?" costs 1 tool call and 4.0–5.5 s; without it the model answers by
+originating a durable task — 13.7–16.7 s, a worker slot, and one of the
+session's originations. The removal shipped on a measurement that counted
+`tool_started` alone, which scored that task origination as zero. Count what the
+turn costs, not what it calls.
 
 Two smaller ones: the four gateway tool events now carry `task_id`, which the
 column always had and which every finding here had to be reconstructed without;

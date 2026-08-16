@@ -110,25 +110,35 @@ whole of what `get_current_time(zone="local")` returns. Its only unique field,
 The tool costs nothing. The **round** costs a generation call, and
 `max_tool_rounds = 3`.
 
-**Decision: remove from `CHAT_TOOLS`** — chat-scoped, because the task loop
-needs a timestamp to be citable receipt evidence and a context block is not a
-receipt. Measured live against the deployed model on a copy of the production
-database, three runs each, counting `tool_started` per turn:
+**Decision: remove from `CHAT_TOOLS` — then reverted the same day.** The
+removal was measured against the deployed model and the measurement was wrong;
+the corrected one is below, and the reversal is the durable result.
 
-| question | offered | removed |
+Re-measured on one production database snapshot, three runs each, minutes
+apart, counting everything the turn spends rather than only its tool calls:
+
+| "what time is it?" | offered | removed |
 | --- | --- | --- |
-| "what time is it?" | 2 rounds | **0 rounds** |
-| "…in UTC right now?" | 3 rounds | 3 rounds |
+| tool calls | 1 | 0 |
+| tasks originated | 0 | **1** |
+| latency | 4.0–5.5 s | **13.7–16.7 s** |
 
-The UTC row is what makes this free rather than a trade, and it was not the
-expected result: the first reading of the probe looked like a regression,
-because a 1-round baseline had been assumed instead of measured. Offered the
-tool, the model calls it two or three times before answering, so that question
-already exhausted the budget. Every answer was correct both ways.
+Given no clock it can call, the model answers a time question by originating a
+durable task. `AUTO_TASK_CLAUSE` names "anything live, external, or real-time"
+as task-worthy, and without a clock tool the current time reads as exactly
+that. The tool that looked like pure waste is what keeps the cheapest question
+in the system cheap.
 
-`add_duration` and `next_occurrence` descriptions now name the CURRENT INSTANT
-block as the source of a timestamp alongside the tool, since a chat turn no
-longer has the tool and the task loop still does.
+The original measurement reported "2 rounds → 0 rounds". It counted
+`tool_started` only, so the removed case scored a task origination as zero
+cost, and its 2-round baseline did not reproduce — the offered case is 1 round.
+A control run with the flat schema restored confirmed the `oneOf` change was
+not involved: the flat schema originates the task too, so `CHAT_TOOLS`
+membership was the only variable.
+
+`add_duration` and `next_occurrence` keep naming the CURRENT INSTANT block as a
+timestamp source alongside the tool. That was independently correct and
+survives the revert — both sources are real, in both flows.
 
 ## Fault D — tool events could not be attributed to a task
 
@@ -183,13 +193,46 @@ afterwards.
   the file does not exist and offered to search by name — against the
   2026-08-10 trace where three `execution_error`s taught it nothing.
 
+## Fault F — the turn re-ran calls it had already made (diagnosed and contained)
+
+Captured at the model boundary, the repeats were byte-identical — same
+`tool_id`, same arguments, three times — so never exploration. Structured
+decisions decode greedily (`llm/client.py:101`), so round N+1 re-derives round
+N unless the prompt moved, and almost nothing moved: only the observation is
+appended, `append_tool_observation` puts it before the current request, and it
+is framed as untrusted. The model reread its own unanswered question last, with
+output above it that it had no record of asking for. `agent/execution.py:155`
+names this failure exactly, and the agent loop carries a guard
+(`agent/graph.py:369`) and an instruction (`agent/execution.py:72`); chat had
+neither.
+
+**Decision: repair (schema), repair (guard), and one augment that failed.**
+
+`CONTROL_SCHEMA` is a `oneOf` over the three actions, so `call_tool` requires
+`tool_id`. Flat `required: ["action"]` had permitted
+`{"action":"call_tool","arguments":{"glob":"*deploy*"}}` with no tool — captured
+live — which the loop could only break on, ending the turn early with nothing
+recorded. The grammar is prevention; `generate_response` keeps its own check,
+per `agent/schema.py:65`. Verified live.
+
+A repeated `(tool_id, arguments)` is no longer dispatched and gets an
+observation naming what it already has and what it may do instead. Verified
+live: three identical decisions now produce **one** `tool_started`.
+
+Recording the turn's own call before the observation was the intended cure and
+**did not work** — the model repeats with the request in context. Kept only
+because the transcript is now honest; not credited with the fix, and the first
+thing to drop if context budget matters.
+
+The repetition is contained, not cured: the turn still spends its control
+rounds, it no longer spends real tool calls on them. Curing it means moving the
+observation relative to the current request, which is §6.2 block order and
+needs its own decision.
+
 ## Left open
 
-- **The model repeats an identical tool call two or three times per turn.**
-  Visible in every live measurement above, including the baseline, so it
-  predates this work. The agent loop guards repeated identical actions; the
-  chat turn does not. This is the same round waste as Fault C in a different
-  guise and is probably now the largest one left.
+- **The turn still spends control rounds on repeated decisions**, per Fault F.
+  The guard saves the tool call, not the generation call.
 - **A denial does not name what is allowed.** 11 of 12 all-time denials are
   `tool_not_allowed` for an unregistered tool — `get_weather` (never
   registered), `start_task` and `task` (reaching for a `CONTROL_SCHEMA` action

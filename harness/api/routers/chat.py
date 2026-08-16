@@ -17,7 +17,12 @@ from harness.api.dependencies import require_operator_context
 from harness.api.models import ChatRequest, ChatResponse, TaskRef
 from harness.api.services import Services
 from harness.config import Settings
-from harness.context.assemble import ContextItem, append_tool_observation, assemble
+from harness.context.assemble import (
+    ContextItem,
+    append_tool_observation,
+    append_tool_request,
+    assemble,
+)
 from harness.diagnostics import describe_error, get_logger
 from harness.ids import new_id
 from harness.llm.client import LLMProvider, Message, StructuredOutputError
@@ -104,20 +109,59 @@ JUDGE_DEADLINE_S = 15.0
 RETRIEVAL_DEADLINE_S = 2.0
 
 CONTROL_SCHEMA_NAME = "control"
+# One branch per action, so a field an action cannot work without is required
+# *by that action*. Flat `required: ["action"]` let the model emit
+# `{"action": "call_tool", "arguments": {...}}` with no `tool_id` — captured
+# live 2026-08-16 — which `generate_response` can only break on, ending the
+# turn early for a reason nothing records.
+#
+# `start_task` deliberately carries no goal field. The model signals that this
+# turn needs durable work; the harness supplies the words, which are the user's
+# own (DECISIONS.md 2026-08-09). A goal field here would be a path from
+# injected context to a budgeted task.
+#
+# The grammar is prevention, not the boundary: `generate_response` still checks
+# `tool_id` itself, on the same reasoning as `agent/schema.py:65` — we do not
+# own the grammar and must not depend on it for correctness.
 CONTROL_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {
-        # `start_task` deliberately carries no goal field. The model signals
-        # that this turn needs durable work; the harness supplies the words,
-        # which are the user's own (DECISIONS.md 2026-08-09). A goal field
-        # here would be a path from injected context to a budgeted task.
-        "action": {"type": "string", "enum": ["respond", "call_tool", "start_task"]},
-        "tool_id": {"type": "string"},
-        "arguments": {"type": "object"},
-        "response": {"type": "string"},
-    },
-    "required": ["action"],
+    "oneOf": [
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "action": {"const": "respond"},
+                "response": {"type": "string"},
+            },
+            "required": ["action", "response"],
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "action": {"const": "call_tool"},
+                "tool_id": {"type": "string"},
+                "arguments": {"type": "object"},
+            },
+            "required": ["action", "tool_id", "arguments"],
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"action": {"const": "start_task"}},
+            "required": ["action"],
+        },
+    ],
 }
+
+# What a repeated decision is told instead of being run again. It names the
+# legal alternatives, because a refusal that names none is why the agent loop's
+# `step_not_active` reason had to grow one (`agent/execution.py:151`).
+_ALREADY_CALLED = (
+    '{"ok":false,"error":"already_called","detail":"You already called this tool with these '
+    "exact arguments this turn and its result is above. Answer the user from it, or call a "
+    'different tool, or call this one with different arguments."}'
+)
 
 _log = get_logger("api")
 
@@ -130,6 +174,15 @@ _NEEDS_THE_HUMAN = frozenset({"waiting_for_user", "paused"})
 # How often the waiting turn looks at the row. The worker polls its queue at
 # 0.25 s (worker.py:347), so a tighter interval here only burns reads.
 _TASK_POLL_S = 0.25
+
+
+def _arguments_key(arguments: object) -> str:
+    """A stable identity for a decision's arguments.
+
+    Sorted and separator-normalized so that two calls differing only in key
+    order or spacing count as the repeat they are.
+    """
+    return json.dumps(arguments, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _is_settled(task: Any) -> bool:
@@ -316,6 +369,7 @@ async def generate_response(
     malformed decision falls back to.
     """
     if request_control:
+        called: set[tuple[str, str]] = set()
         for _round in range(max(1, max_tool_rounds)):
             control = await _decide(llm, messages)
             if control is None:
@@ -346,10 +400,27 @@ async def generate_response(
             tool_id = control.get("tool_id")
             if action != "call_tool" or gateway is None or not isinstance(tool_id, str):
                 break
+            arguments = control.get("arguments", {})
+            # The turn states its own call before its result, so the transcript
+            # reads asked-then-answered rather than presenting output nobody
+            # requested. Both sit before the current request, which stays last.
+            messages = append_tool_request(messages, tool_id=tool_id, arguments=arguments)
+            repeat_key = (tool_id, _arguments_key(arguments))
+            if repeat_key in called:
+                # The guard `agent/graph.py:369` has and this loop did not.
+                # Greedy decoding means re-asking an unchanged context returns
+                # the same decision, so the answer is to change the context:
+                # name what it already has and what it may do instead, rather
+                # than spend a real tool call proving the point again.
+                messages = append_tool_observation(
+                    messages, tool_id=tool_id, observation=_ALREADY_CALLED
+                )
+                continue
+            called.add(repeat_key)
             emit("tool", {"tool_id": tool_id, "round": _round + 1})
             result = await gateway.execute(
                 tool_id,
-                control.get("arguments", {}),
+                arguments,
                 allowed_tools=set(candidate_tools or []),
                 trace_id=trace_id,
                 session_id=session_id,
