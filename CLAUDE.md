@@ -8,11 +8,15 @@ History, dates, and rationale live in `docs/project/DECISIONS.md`,
 ## Authority order
 
 1. `docs/specs/BUILD_SPEC.md` (Phases 1–2) and `BUILD_SPEC_PHASE3.md` …
-   `BUILD_SPEC_PHASE12.md`, each normative for its own phase's scope only.
+   `BUILD_SPEC_PHASE13.md`, each normative for its own phase's scope only.
    MUST/MUST NOT are binding. Each spec's §0 entry gate governs whether its code
    may be written, and a later spec overrides earlier text only through the
    stop-line amendments its §0.2 names exhaustively — every bullet not named
-   there remains in force. `BUILD_SPEC_MOBILE.md` sits at this level too but is
+   there remains in force. `BUILD_SPEC_PHASE13.md` §0.2 names four bullets
+   across three specs — Phase 4 §9 and Phase 5 §0.2's restatement of it, Phase
+   12 §0.1 and §9 — and no others; it is the only spec that amends another
+   spec's *amendment*, which it must, because amending Phase 4 §9 alone would
+   leave Phase 5's restatement standing. `BUILD_SPEC_MOBILE.md` sits at this level too but is
    not a phase: it is normative for mobile-interface scope only and governs two
    codebases — MB1–MB2 here, MB3–MB9 in `nous-mobile`. Its §0.2 amends six
    of its *own* §9 lines (four 2026-08-09, one 2026-08-15, one 2026-08-16)
@@ -170,6 +174,7 @@ attached.
 | Mobile MB8 | built 2026-08-15 — harness + CLI live-verified; app half offline green, device spike owed | `BUILD_SPEC_MOBILE.md` §9, `BUILD_SPEC.md` §6.1 |
 | Mobile MB9 | built 2026-08-15, app-side only — the in-flight conversation moves above the navigator so a tab switch or auto-lock no longer discards it. In memory only; a cold launch is still a new session. No route, no harness change, §0.2 untouched | `BUILD_SPEC_MOBILE.md` §6.2, §9 |
 | Fix list | built 2026-08-16 — `/wrong` and the app file feedback; escalation into Phase 9 evidence stays operator-only. `POST /feedback` is the sixth §0.2 amendment | `BUILD_SPEC_MOBILE.md` §5.1, §0.2 |
+| 13 engineering | ratified 2026-08-16, gate open by operator direction; **M49 governance done, no code yet** — build M50→M54 in order. Lands dormant (`[code].enabled = false`, zero project rows) | `BUILD_SPEC_PHASE13.md` §9 |
 
 Before writing or enabling anything in a phase's scope, load the
 `phase-posture` skill and that spec's §9.
@@ -323,6 +328,27 @@ skill has each registration point and what it rejects.
   act. Before reusing a record for a second purpose, ask what the first
   purpose *does* when a row lands — a table whose writes have consequences is
   not a place to take notes.
+- **`tools/egress.py` constrains our HTTP client, not the machine.** A
+  subprocess is not an HTTP client of ours, so the allowlist and DNS pinning
+  simply do not apply to one — and the container runs `network_mode: host`, so
+  a process that gets to spawn freely has the tailnet, the LAN, and the
+  internet. `servers/docling_stdio.py` was written for exactly this and can
+  monkeypatch `socket.connect` because it owns the Python process it launches;
+  an arbitrary command needs an OS boundary instead. Phase 13's answer is
+  `--unshare-all`, chosen so the egress stop line stays *unamended* rather than
+  narrowed. When anything new spawns a process, ask which of our boundaries it
+  is outside — usually all of them.
+- **A containment you have not run is a design, not a boundary.** `bwrap` under
+  Docker failed three times in a row, each with a different message needing a
+  different flag: `seccomp=unconfined` for "No permissions to create new
+  namespace", `apparmor=unconfined` for "Failed to make / slave",
+  `systempaths=unconfined` for "Can't mount proc on /newroot/proc". Stopping at
+  any one reads as "the sandbox is impossible". Two more only a probe finds:
+  `--unshare-all` is load-bearing beyond the network because it implies
+  `--unshare-user`, without which no namespace can be created unprivileged; and
+  on a merged-`/usr` image `--ro-bind /bin /bin` shadows the symlink and
+  `/bin/sh` vanishes, which reads as a permissions fault and is not one. Probe
+  the containment before writing the spec that depends on it.
 - **A bound that counts history starves whatever lives longest.** The chat
   origination cap compared `[chat].auto_task_max_per_session` against every
   task a session had ever created, terminal rows included, so three *settled*

@@ -17,9 +17,11 @@ unamended.
 | 10 | unbuilt — do not build | `BUILD_SPEC_PHASE10.md` §9 |
 | 11 initiative | live 2026-08-07, one class ratified; gate waived 2026-08-06 | `BUILD_SPEC_PHASE11.md` §9 |
 | 12 | unbuilt — do not build | `BUILD_SPEC_PHASE12.md` §9 |
+| 13 engineering | ratified 2026-08-16, gate open; **M49 governance done, no code** — build M50→M54 in order | `BUILD_SPEC_PHASE13.md` §9 |
 | Mobile MB1–MB4 | built; MB5 voice + hardening implemented, physical ceremonies pending | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 
-Phases 7, 8, and 12 amend zero stop lines.
+Phases 7, 8, and 12 amend zero stop lines. Phase 13 amends four, the most of
+any spec, and is the only one that amends another spec's *amendment*.
 
 ## Phase 8 — lifecycle
 
@@ -77,11 +79,59 @@ or rendered field. Enabling initiative and ratifying each class remain separate
 operator acts; all thresholds are provisional until evidence-backed M42
 re-ratification.
 
+## Phase 13 — engineering capability
+
+Ratified 2026-08-16 by operator direction, entry gate open, M49 governance
+complete and no code written. Lands dormant: `[code].enabled = false`, zero
+`code_projects` rows.
+
+What it opens: file tools resolve against an operator-registered project root
+instead of `[workspace].root` — including a checkout of this repository — plus
+`edit_file` (exact-string replacement) and `run_command` (a model-authored
+shell command inside a `bwrap` sandbox with no network namespace).
+Registration is the ratification act and is what clears the per-edit
+confirmation park; it grants nothing else.
+
+What stays shut, and is the part most likely to be misremembered:
+
+- No network in the sandbox, ever. Phase 4 §9's egress bullet is deliberately
+  not amended — `--unshare-all` means there is no network namespace, so the
+  allowlist question never arises, and `tools/egress.py` is untouched. A
+  per-project network opt-in would be a new spec, not a config change.
+- No write toward `config.toml`, the database file, or spec documents,
+  `DECISIONS.md` included. Phase 12 §9's "no path by which model output becomes
+  spec, decision, … or gate input" stands. Nous may write code, never the
+  authority governing it.
+- No self-deployment: no merge to a deployment branch, push, rebuild, restart,
+  or container action. Promotion is an operator act by hand.
+- No model-facing project management. Nothing may create, enable, or
+  reconfigure a project, choose a root, or narrow a protected set; no project,
+  root, glob, or snapshot state in model context, tool descriptions, or
+  observations.
+- No execution outside the sandbox. Missing or broken `bwrap` means
+  `run_command` does not register and `/health` degrades — there is no
+  `subprocess` fallback and no config key selecting one.
+- Not reachable from chat or the phone. `CHAT_TOOLS` is unchanged, and
+  `project_id` on `POST /task` is operator-token only.
+
+Two costs are accepted rather than mitigated (§0.3, two `RISKS.md` rows). The
+container needs `seccomp`, `apparmor`, and `systempaths` unconfined, trading
+container-to-host hardening for sandbox-to-container hardening. And the system
+can edit the tests that prove its own boundaries, so a suite run reported by a
+Nous task is not evidence — the operator's own run against the merge is.
+
 ## Which §0.2 amendments are operative
 
 Phases 10 and 12 §0.2 amendments are inoperative text until each phase's
 machinery is built and operator-ratified: tasks originate only from explicit
 requests or ratified schedules.
+
+Phase 13's four amendments are operative *as authority* — they are what makes
+M50–M54 legal to write — but nothing behaves differently yet. No code exists,
+`[code].enabled` defaults to `false`, and the shipped database has zero project
+rows, so until a project is registered and enabled every prior rule binds
+verbatim: no tool reaches outside `[workspace].root`, and no command runs at
+all.
 
 Phase 11's amendment is operative for exactly one class. Message content stays
 bounded by `CompositionSource` — class title, goal, task status, tool id, action

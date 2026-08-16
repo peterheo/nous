@@ -1,5 +1,62 @@
 # Progress
 
+## M49 — Phase 13 ratified: Nous may edit code and run sandboxed commands (2026-08-16)
+
+Governance only; no code. Peter directed that Nous be given coding
+capabilities, and chose the maximum-authority shape of the three put to him:
+write access to a checkout of this repository, and a general shell rather than
+edits-only or an operator-registered command catalog. `BUILD_SPEC_PHASE13.md`
+carries the normative text, the `DECISIONS.md` entry of the same date is the
+ratification, and the §0 entry gate is open by the same direction.
+
+§0.2 names four bullets across three specs and no others: Phase 4 §9's
+"arbitrary code-execution tools" **and** Phase 5 §0.2's restatement of it —
+both, because amending one leaves the other standing, which makes this the
+first spec to amend another spec's amendment — plus Phase 12 §0.1's workspace
+boundary and §9's "write access … toward the repository", each narrowed to
+strike the repository only. `config.toml`, the database file, and spec
+documents keep their prohibition verbatim, now enforced by a per-project
+protected glob set rather than by the workspace boundary.
+
+Two stop lines were deliberately left standing, and shaped the design rather
+than the other way round. Phase 4 §9's "autonomous egress outside a task
+action" survives because the sandbox has no network namespace at all, so no
+command can reach a host whether or not it is allowlisted — that is the main
+argument for `bwrap` over a plain `subprocess`, and `tools/egress.py` is not
+touched. Phase 12 §9's "any path by which model output becomes spec, decision,
+… or gate input" survives because `docs/specs/**` and `DECISIONS.md` are in the
+default protected set: Nous may write code, never the authority that governs
+it.
+
+The sandbox was probed before the spec was written. `bwrap` fails under
+Docker's default profiles three times over, each with a different message
+needing a different flag — `seccomp=unconfined`, `apparmor=unconfined`,
+`systempaths=unconfined` — while `cap_add: SYS_ADMIN` turned out to be
+unnecessary. With all three, a `python:3.12-slim` container under
+`network_mode: host` gave `NET_BLOCKED`, `SECRETS_HIDDEN`, `WRITE_OK` inside
+the project bind and `ESCAPE_WRITE_BLOCKED` outside it. Two flags proved
+load-bearing in non-obvious ways and are now pinned in §6.4.1 and in CLAUDE.md's
+Traps: `--unshare-all` implies `--unshare-user`, without which no namespace can
+be created unprivileged, and on a merged-`/usr` image `--ro-bind /bin /bin`
+shadows the symlink so `/bin/sh` disappears — a failure that reads as a
+permissions fault and is not one.
+
+Two costs are recorded rather than mitigated, in §0.3 and as two `RISKS.md`
+rows. The three relaxations weaken the container→host boundary to buy a
+sandbox→container boundary; the trade is favourable for the threat this phase
+introduces, because the harness process already holds full container authority
+under host networking with `/secrets` mounted, but it is worse for a compromise
+of the harness process itself. And the system can now edit the tests that prove
+its own boundaries — covering `tests/` would make the capability useless for
+its main purpose, so the mitigation is procedural and binding: a suite run
+reported by a Nous task is not evidence, and §8.1 makes the operator's own run
+from the deployment tree against the merge the gate that counts.
+
+Nothing was removed. M50–M54 build the registry and confinement, precise
+editing, the sandbox, snapshot/diff/revert, and the adversarial suite, in that
+order; the phase lands dormant at `[code].enabled = false` with zero project
+rows.
+
 ## The chat turn stops re-running calls, and runs independent ones together (2026-08-16)
 
 A turn repeated the same tool call two or three times. Captured at the model

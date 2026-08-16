@@ -1,5 +1,89 @@
 # Decisions
 
+## Phase 13 ratified: Nous may edit code and run sandboxed commands (2026-08-16)
+
+Peter directed that Nous be given coding capabilities. Executed as the M17
+pattern: `docs/specs/BUILD_SPEC_PHASE13.md` carries the normative text and this
+entry is the ratification. The §0 entry gate is open by the same direction.
+
+**Three options were put, and the maximum-authority one was chosen knowingly.**
+The alternatives were stated with their stop-line cost before the choice:
+edits without execution (crosses no stop line, ships in days, but the
+edit→test→fix loop never closes); a registered command catalog where the
+operator names commands and the model picks an id (crosses one, with direct
+Phase 5 precedent); and a general shell (crosses three). Peter chose the
+shell, and write access to this repository rather than the workspace alone.
+Recorded here because §0's provenance paragraph must not be the only place a
+future reader finds it: this is an owner-authority decision, not a §7
+metric-triggered activation, and `BUILD_SPEC_PHASE4.md` §7 is untouched.
+
+**§0.2 names four bullets across three specs and nothing else.** Phase 4 §9's
+"arbitrary code-execution tools" and Phase 5 §0.2's restatement of it —
+*both*, because amending one leaves the other standing. Phase 12 §0.1's
+workspace boundary and §9's "write access … toward the repository", each
+narrowed to strike the repository only; `config.toml`, the database file, and
+spec documents keep the prohibition verbatim.
+
+**What was deliberately not amended, and why it matters.** Phase 4 §9's
+"autonomous egress outside a task action" stands untouched: the sandbox has no
+network namespace, so no command reaches a host whether or not it is
+allowlisted. That is the single biggest argument for `bwrap` over a plain
+`subprocess` — it keeps a stop line intact instead of amending it, and
+`harness/tools/egress.py` is not touched by this phase. Phase 12 §9's "any path
+by which model output becomes spec, decision, … or gate input" also stands:
+`docs/specs/**` and this file are in the default protected set. Nous may write
+code; it may not write the authority that governs it.
+
+**The sandbox was probed before the spec was written, not after.** `bwrap`
+fails under Docker's default profiles, and the three relaxations it needs were
+each found by a distinct failure: `seccomp=unconfined` ("No permissions to
+create new namespace"), `apparmor=unconfined` ("Failed to make / slave"), and
+`systempaths=unconfined` ("Can't mount proc on /newroot/proc"). `cap_add:
+SYS_ADMIN` was probed and is not needed. With all three, a
+`python:3.12-slim` container under `network_mode: host` gave `NET_BLOCKED`,
+`SECRETS_HIDDEN`, `WRITE_OK` inside the bind, and `ESCAPE_WRITE_BLOCKED`
+outside it. Two flags are load-bearing in non-obvious ways and are pinned in
+§6.4.1: `--unshare-all` implies `--unshare-user`, without which no namespace
+can be created unprivileged, and the merged-`/usr` base image needs
+`--symlink` rather than `--ro-bind /bin`, or `/bin/sh` disappears.
+
+**Two costs are recorded rather than mitigated**, both in §0.3 and `RISKS.md`.
+The three relaxations weaken the container→host boundary to buy a
+sandbox→container boundary — favourable for the threat this phase introduces,
+because the harness process already holds full container authority under
+`network_mode: host` with `/secrets` mounted, but genuinely worse for a
+compromise of the harness process itself. And the system can now edit the tests
+that prove its own boundaries; covering `tests/` in the protected set would
+make the capability useless for its main purpose, so the mitigation is
+procedural and stated as such — a suite run reported by a Nous task is not
+evidence, and §8.1 makes the operator's own run from the deployment tree the
+gate.
+
+**Declined.** A separate sandbox container holding the relaxations while the
+harness container stays hardened: it needs either the Docker socket
+(root-equivalent on the host, strictly worse) or a privileged sidecar with its
+own API and audit surface. Recorded in §0.3 for revisit if the harness
+container's exposure grows. Also declined: any network opt-in inside the
+sandbox, which would amend the egress bullet this phase leaves standing; a
+`sandbox = ` config key, because a setting that names a weaker containment is
+the fallback §9 forbids; and a `code_commands` audit table, because the action
+row, receipt envelope, and `events` rows already carry it.
+
+**Registration is the authorization act**, the Phase 5 pattern ("attaching a
+server is the ratification act, performed by the operator with the server's
+purpose recorded"). It clears the per-edit park through the mechanism that
+already exists — `prepare_write` returning `requires_confirmation` — which is
+the same shape as a Phase 9 standing grant clearing confirmation on an action
+that already required it, with an operator registration as the authority source
+instead of the trust ledger. It grants nothing else: not a wider root, not a
+narrower protected set, not any external tool.
+
+**The phone cannot reach it.** `POST /task` is companion-classed since MB7, so
+`project_id` is operator-token only and a companion request carrying one is
+refused. `start_task` never sets it, so a chat turn cannot reach the code tools
+either — `CHAT_TOOLS` is unchanged, and both new tools fail its two policy
+properties anyway.
+
 ## Independent calls share a round, a repeat is not rerun, and two cures failed (2026-08-16)
 
 A chat turn repeated the same tool call two or three times. Captured at the
