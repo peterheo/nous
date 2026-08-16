@@ -1,5 +1,47 @@
 # Progress
 
+## M50 — project registration, and the root a tool call is confined to (2026-08-16)
+
+Phase 13's first code. An operator registers a project root through
+`/code/projects`; that row is what authorizes mutation inside the directory,
+and it lands disabled so a mistyped path is inert rather than live. A task
+created with its `project_id` resolves every file tool against that root
+instead of `[workspace].root`. Migration `0023_code_projects.sql`,
+`store/code_projects.py`, `cli/code.py`, the operator routes, and `[code]`
+shipping `enabled = false` with zero project rows.
+
+Confinement stays one function. `resolve_workspace_path` gained the protected
+set rather than acquiring a sibling, because "inside the root" and "not this
+subtree" deciding in two places is how a symlink satisfies the first and dodges
+the second. The protected floor — `.git`, `docs/specs`, `DECISIONS.md`,
+`config.toml`, the database files — denies writes and permits reads: consulting
+the spec that governs a coding task is the point of having it in the tree, and
+§6.4 binds the same subtrees read-only in the sandbox for the same reason. An
+operator may widen the floor; a narrower list is unioned back up to it and an
+empty one is refused, because the surface that could switch confinement off is
+the only one that ever would.
+
+**A protected denial is now a different word from an escape.** "You left the
+project" and "you tried to rewrite the spec that governs you" are different
+faults with different fixes, so `path_protected` carries the glob that matched
+into the `tool_denied` payload instead of both arriving as `path_denied`.
+
+**One real bug, caught by its own acceptance test.** The policy was threaded
+into validation and not into execution: `_run_local` still handed the builtin
+`self.workspace`, so a path validated against the project root was then joined
+to the workspace and read as missing. The two-site trap, exactly. `execute`
+now resolves the policy once and passes the same root to both halves rather
+than letting either re-derive it.
+
+Also corrected: the spec said migration 0019 and the tail is 0022, because
+`extend-nous` still claimed `0018_initiative.sql`. The migration landed as
+0023, the spec's §5 and M50 now say so, and the skill now says to read the
+directory instead of trusting the line.
+
+Nothing was removed. 766 passed, both lint gates clean; the security budget
+moves 57 → 70 with the 13-test confinement set, which owns the directory's new
+invariant 11.
+
 ## An expired task no longer strands its pending action (2026-08-16)
 
 Surfaced while clearing Phase 13's M50 entry gate, which requires a green prior

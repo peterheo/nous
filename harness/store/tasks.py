@@ -123,6 +123,11 @@ class Task:
     updated_at: str
     version: int
     origin: str
+    # The operator-registered project this task's file tools resolve against
+    # (Phase 13 §6.2). Set once at creation by an operator act and never by
+    # the model; NULL means `[workspace].root`, which is every task that
+    # predates Phase 13.
+    project_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +208,7 @@ def _task(row: sqlite3.Row) -> Task:
         updated_at=row["updated_at"],
         version=row["version"],
         origin=row["origin"],
+        project_id=row["project_id"],
     )
 
 
@@ -268,6 +274,7 @@ def create(
     goal: str,
     budgets: Json,
     session_id: str | None = None,
+    project_id: str | None = None,
     trace_id: str,
     enqueue: bool = True,
 ) -> Task:
@@ -298,13 +305,24 @@ def create(
                 "UPDATE sessions SET last_active_at = ? WHERE session_id = ?",
                 (now, session_id),
             )
+        if project_id is not None:
+            # An enabled project only. A task may not be bound to a row the
+            # operator has disabled, and the binding is checked here so no
+            # caller can create one that the gateway would then honour.
+            project = connection.execute(
+                "SELECT 1 FROM code_projects WHERE project_id = ? AND enabled = 1",
+                (project_id,),
+            ).fetchone()
+            if project is None:
+                raise ValueError("unknown or disabled project")
         connection.execute(
-            "INSERT INTO tasks(task_id, goal, status, session_id, budgets, spent, "
-            "deadline_at, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tasks(task_id, goal, status, session_id, project_id, budgets, spent, "
+            "deadline_at, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id,
                 goal.strip(),
                 session_id,
+                project_id,
                 canonical_json(budgets),
                 canonical_json(spent),
                 deadline_at,

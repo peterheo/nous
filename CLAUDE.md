@@ -45,6 +45,8 @@ harness/
   context/      assemble.py — the cache-aware block order and budget
   router/       pure rules, never calls a model
   grants/       Phase 9 argument shapes, granting, trust ledger
+  (code)        Phase 13 lives in existing packages: store/code_projects.py,
+                the root selection in tools/gateway.py, cli/code.py
   initiative/   Phase 11 message classes and composition (dormant)
   ingest/       passive ingestion pipeline + deterministic containment
   schedule/     cron subset parser + firing decision
@@ -121,6 +123,8 @@ attached.
 | Feedback is a fix list, never trust evidence, until escalated | `store/feedback.py`, `store/grants.py:record_correction_in_transaction` |
 | A reply is visible to a client only after it is durable | `api/routers/chat.py`, `store/sessions.py:commit_turn` |
 | Import confinement (langgraph/langchain_core → `harness/agent/` only; mcp → `harness/mcp/` only) | `tests/security/test_import_confinement.py` |
+| A tool path stays inside its root, and never mutates a protected one | `tools/gateway.py:resolve_workspace_path` (one site; validation and execution take the same root) |
+| A project root is operator-registered, lands disabled, and the protected floor cannot be lowered | `store/code_projects.py` |
 
 ## Hard rules
 

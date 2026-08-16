@@ -234,6 +234,18 @@ class LifecycleSettings(_Config):
     partition_default: str = Field(default="personal", pattern="^(personal|work)$")
 
 
+class CodeSettings(_Config):
+    # Phase 13 §4. Deploy-time defaults only: projects and their protected
+    # globs are runtime state in `code_projects` and MUST NOT appear here.
+    # There is deliberately no `sandbox = ` key — one containment, no
+    # selectable alternative, because a setting that names a weaker one is the
+    # fallback §9 forbids.
+    enabled: bool = False
+    max_commands_per_task: int = Field(default=20, gt=0)
+    command_timeout_s: int = Field(default=300, gt=0)
+    command_output_limit_bytes: int = Field(default=200_000, gt=0)
+
+
 class GrantsSettings(_Config):
     # Phase 9 §4. Every numeric value is a provisional placeholder: the M34
     # entry disposition (DECISIONS.md 2026-07-25) measured 0 of 30 unattended
@@ -336,6 +348,7 @@ class Settings(_Config):
     grants: GrantsSettings = GrantsSettings()
     initiative: InitiativeSettings = InitiativeSettings()
     artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
+    code: CodeSettings = CodeSettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:
         """Return the maximum budget values an operator-ratified template may use."""

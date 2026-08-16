@@ -5,14 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from harness.config import CredentialSettings, EgressSettings, GrantsSettings
 from harness.mcp.client import MCPProtocolError, McpRequest
 from harness.memory import secrets
-from harness.store import events, tasks
+from harness.store import code_projects, events, tasks
 from harness.store import grants as grant_store
 from harness.store import mcp as mcp_store
 from harness.store.db import Database, transaction
@@ -67,6 +68,20 @@ class ToolResult:
 
 class PathDeniedError(ValueError):
     pass
+
+
+class PathProtectedError(PathDeniedError):
+    """A write to a path inside the root that the operator marked unwritable.
+
+    Distinct from an escape on purpose. "You left the project" and "you tried
+    to rewrite the spec that governs you" are different faults with different
+    fixes, and a denial the operator cannot tell apart is one they cannot act
+    on. Carries the glob so the audit names the rule that fired.
+    """
+
+    def __init__(self, glob: str) -> None:
+        super().__init__(glob)
+        self.glob = glob
 
 
 _GMAIL_LISTING_TOOL_ID = "mcp.gmail.list_messages"
@@ -176,7 +191,28 @@ def _contains_symlink(workspace: Path, relative: Path) -> bool:
     return False
 
 
-def resolve_workspace_path(workspace: Path, value: str) -> str:
+def resolve_workspace_path(
+    workspace: Path,
+    value: str,
+    *,
+    protected: Sequence[str] = (),
+    mutating: bool = False,
+) -> str:
+    """Confine a path to ``workspace``, and refuse to mutate a protected one.
+
+    The single confinement site, and it stays single (`BUILD_SPEC_PHASE13.md`
+    §6.2). Phase 13 points it at an operator-registered project root instead
+    of `[workspace].root` for tasks that carry a project — the rule does not
+    change, only the root it is handed.
+
+    The protected check lives *here*, not beside this function, so "inside the
+    root" and "not this subtree" cannot drift apart: a symlink that satisfies
+    the first cannot dodge the second, because both decide after resolution.
+
+    ``protected`` denies writes and never reads. Reading the spec that governs
+    a coding task is the point of having it in the tree, and §6.4 binds the
+    same subtrees read-only inside the command sandbox for the same reason.
+    """
     candidate = Path(value)
     if (
         candidate.is_absolute()
@@ -187,17 +223,52 @@ def resolve_workspace_path(workspace: Path, value: str) -> str:
     resolved = (workspace / candidate).resolve()
     if not resolved.is_relative_to(workspace):
         raise PathDeniedError
-    return resolved.relative_to(workspace).as_posix()
+    relative = resolved.relative_to(workspace).as_posix()
+    if mutating:
+        glob = protected_match(relative, protected)
+        if glob is not None:
+            raise PathProtectedError(glob)
+    return relative
 
 
-def _validate_paths(workspace: Path, spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
+@dataclass(frozen=True, slots=True)
+class PathPolicy:
+    """The root a tool call's paths resolve against, and its write-denied set."""
+
+    root: Path
+    protected: tuple[str, ...] = ()
+
+
+def protected_match(relative: str, protected: Sequence[str]) -> str | None:
+    """The first glob that claims this path, or None. Named so a denial can be
+    audited with the glob that matched rather than a bare refusal."""
+    path = PurePosixPath(relative)
+    for glob in protected:
+        if path.full_match(glob):
+            return glob
+    return None
+
+
+def _validate_paths(
+    workspace: Path,
+    spec: ToolSpec,
+    arguments: dict[str, Any],
+    *,
+    protected: Sequence[str] = (),
+) -> dict[str, Any]:
     checked = dict(arguments)
     properties = spec.input_schema.get("properties", {})
+    # A tool that cannot change the tree cannot be refused by the protected
+    # set. Derived from the spec rather than a second list of tool ids, so a
+    # new mutating tool inherits the rule by declaring what it is.
+    mutating = spec.side_effect_level != "none"
     for name, field in properties.items():
         if name not in checked:
             continue
         if field.get("format") == "workspace_path":
-            checked[name] = resolve_workspace_path(workspace, checked[name])
+            checked[name] = resolve_workspace_path(
+                workspace, checked[name], protected=protected, mutating=mutating
+            )
         elif field.get("format") == "workspace_glob":
             glob = Path(checked[name])
             if glob.is_absolute() or ".." in glob.parts:
@@ -206,11 +277,17 @@ def _validate_paths(workspace: Path, spec: ToolSpec, arguments: dict[str, Any]) 
 
 
 class _AdmissionDeniedError(Exception):
-    """Admission refused a call; ``reason`` is the audited denial reason."""
+    """Admission refused a call; ``reason`` is the audited denial reason.
 
-    def __init__(self, reason: str) -> None:
+    ``detail`` carries the one operator-set value a denial may name — the
+    protected glob that matched. It is never free text and never model input,
+    so it can reach the audit without widening the closed reason vocabulary.
+    """
+
+    def __init__(self, reason: str, *, detail: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.detail = detail
 
 
 def _failure_reason(error: Exception) -> str:
@@ -283,6 +360,19 @@ class ToolGateway:
             else None
         )
 
+    def path_policy(self, task_id: str | None) -> PathPolicy:
+        """Where this call's paths resolve, and what is unwritable inside.
+
+        Chosen once per call from durable state the model never writes: a task
+        carries an operator-set `project_id` or it does not. A task with no
+        project — every task that predates Phase 13 — gets `[workspace].root`
+        and an empty protected set, which is byte-for-byte the prior behavior.
+        """
+        project = code_projects.enabled_for_task(self.database, task_id)
+        if project is None:
+            return PathPolicy(root=self.workspace, protected=())
+        return PathPolicy(root=project.root, protected=project.protected_globs)
+
     def prepare(
         self,
         tool_id: str,
@@ -290,14 +380,23 @@ class ToolGateway:
         *,
         allowed_tools: set[str],
         allow_generated: bool = False,
+        task_id: str | None = None,
+        policy: PathPolicy | None = None,
     ) -> tuple[ToolSpec, dict[str, Any]]:
         """Authorize and normalize arguments without executing the tool."""
         spec = self.registry.get(tool_id)
         if spec is None or tool_id not in allowed_tools:
             raise ArgumentsInvalidError("tool_not_allowed")
         validated = self.registry.validate(tool_id, arguments, allow_generated=allow_generated)
+        # Resolved by the caller when there is one, so validation and execution
+        # cannot disagree about which root this call is confined to.
+        policy = policy if policy is not None else self.path_policy(task_id)
         try:
-            return spec, _validate_paths(self.workspace, spec, validated)
+            return spec, _validate_paths(policy.root, spec, validated, protected=policy.protected)
+        except PathProtectedError as error:
+            denial = ArgumentsInvalidError("path_protected")
+            denial.glob = error.glob
+            raise denial from error
         except PathDeniedError as error:
             raise ArgumentsInvalidError("path_denied") from error
 
@@ -329,6 +428,7 @@ class ToolGateway:
         action_id: str | None,
         task_id: str | None,
         idempotency_key: str | None,
+        policy: PathPolicy | None = None,
     ) -> tuple[ToolSpec, dict[str, Any]]:
         """Decide whether this call may run at all, in the original gate order.
 
@@ -341,12 +441,14 @@ class ToolGateway:
                 arguments,
                 allowed_tools=allowed_tools,
                 allow_generated=True,
+                task_id=task_id,
+                policy=policy,
             )
         except ArgumentsInvalidError as error:
             reason = str(error)
-            if reason not in {"tool_not_allowed", "path_denied"}:
+            if reason not in {"tool_not_allowed", "path_denied", "path_protected"}:
                 reason = "invalid_arguments"
-            raise _AdmissionDeniedError(reason) from error
+            raise _AdmissionDeniedError(reason, detail=getattr(error, "glob", None)) from error
 
         if spec.mcp_server_id is not None:
             current = self.registry.get(tool_id)
@@ -392,12 +494,16 @@ class ToolGateway:
         """
         return grant_store.usage_for_action(self.database, action_id) is not None
 
-    async def _run_local(self, spec: ToolSpec, validated: dict[str, Any]) -> Any:
+    async def _run_local(self, spec: ToolSpec, validated: dict[str, Any], root: Path) -> Any:
+        """Run a builtin against ``root`` -- the same root `prepare` validated
+        the arguments against. Handing the handler `self.workspace` while
+        validation used a project root is how a confined path lands in the
+        wrong tree, so the root is passed, never re-derived."""
         cancellation = threading.Event()
         token = set_cancellation_event(cancellation)
         try:
             return await asyncio.wait_for(
-                asyncio.to_thread(spec.handler, self.workspace, validated),
+                asyncio.to_thread(spec.handler, root, validated),
                 timeout=spec.timeout_s,
             )
         finally:
@@ -417,10 +523,11 @@ class ToolGateway:
         action_id: str | None,
         task_id: str | None,
         idempotency_key: str | None,
+        root: Path,
     ) -> Any:
         """Run an admitted call, local or external, under the spec's deadline."""
         if spec.side_effect_level != "external":
-            return await self._run_local(spec, validated)
+            return await self._run_local(spec, validated, root)
         if spec.receipt_class == "fire_and_forget":
             if action_id is None:
                 raise ValueError("fire_and_forget requires a durable action")
@@ -477,6 +584,10 @@ class ToolGateway:
         task_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> ToolResult:
+        # One lookup, one decision, threaded through both halves of the call:
+        # admission validates paths against this root and dispatch executes
+        # against the same one. Deriving it twice is how they drift.
+        policy = self.path_policy(task_id)
         try:
             spec, validated = self._admit(
                 tool_id,
@@ -485,9 +596,17 @@ class ToolGateway:
                 action_id=action_id,
                 task_id=task_id,
                 idempotency_key=idempotency_key,
+                policy=policy,
             )
         except _AdmissionDeniedError as denial:
-            return self._deny(tool_id, denial.reason, trace_id, session_id, task_id=task_id)
+            return self._deny(
+                tool_id,
+                denial.reason,
+                trace_id,
+                session_id,
+                task_id=task_id,
+                detail=denial.detail,
+            )
 
         self._event(
             trace_id=trace_id,
@@ -505,6 +624,7 @@ class ToolGateway:
                 action_id=action_id,
                 task_id=task_id,
                 idempotency_key=idempotency_key,
+                root=policy.root,
             )
         except Exception as error:
             return self._fail(
@@ -853,12 +973,16 @@ class ToolGateway:
         session_id: str | None,
         *,
         task_id: str | None = None,
+        detail: str | None = None,
     ) -> ToolResult:
+        payload: dict[str, Any] = {"reason": reason, "tool_id": tool_id}
+        if detail is not None:
+            payload["protected_glob"] = detail
         self._event(
             trace_id=trace_id,
             session_id=session_id,
             task_id=task_id,
             event_type="tool_denied",
-            payload={"reason": reason, "tool_id": tool_id},
+            payload=payload,
         )
         return ToolResult(ok=False, tool_id=tool_id, error=reason)

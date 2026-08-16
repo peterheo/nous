@@ -166,6 +166,19 @@ class TaskReply(BaseModel):
     answer: str
 
 
+class CodeProjectCreate(BaseModel):
+    name: str
+    root_path: str
+    purpose: str
+    # Widens the floor in `code_projects.DEFAULT_PROTECTED_GLOBS`; it can never
+    # narrow it, so an empty list here means "the floor", not "no protection".
+    protected_globs: list[str] = Field(default_factory=list)
+
+
+class CodeProjectEnable(BaseModel):
+    enabled: bool
+
+
 class MCPServerCreate(BaseModel):
     name: str
     transport: str

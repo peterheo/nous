@@ -263,6 +263,22 @@ eligibility_max_corrections = 0
 default_daily_budget = 5
 global_daily_standing_cap = 20
 
+[code]
+# Phase 13 lands dormant (BUILD_SPEC_PHASE13.md §0, §4). False means no code
+# tools are registered and /code/projects returns 409; the shipped database
+# has zero project rows, so until the operator registers and enables one every
+# prior rule binds verbatim — no tool reaches outside [workspace].root and no
+# command runs at all.
+#
+# There is deliberately no `sandbox` key. One containment and no selectable
+# alternative: a setting naming a weaker one is the fallback §9 forbids, and
+# a missing or broken bwrap leaves run_command unregistered rather than
+# falling back to a bare subprocess.
+enabled = false
+max_commands_per_task = 20
+command_timeout_s = 300
+command_output_limit_bytes = 200000
+
 [initiative]
 # Phase 11 is implemented under the recorded 2026-08-06 entry-gate waiver.
 # Enabled 2026-08-07 by operator direction (DECISIONS.md) to give the mailbox

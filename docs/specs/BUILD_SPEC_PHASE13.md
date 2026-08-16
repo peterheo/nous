@@ -190,7 +190,7 @@ harness/
     code.py          # edit_file + run_command specs and handlers
   store/
     code_projects.py # all SQL for the two new tables
-    migrations/0019_code_projects.sql
+    migrations/0023_code_projects.sql
   cli/
     code.py          # operator CLI (thin client over the local API)
 tests/
@@ -227,7 +227,7 @@ fallback §9 forbids.
 
 ---
 
-## 5. Database Schema (migration 0019)
+## 5. Database Schema (migration 0023)
 
 ```sql
 CREATE TABLE code_projects (
@@ -513,7 +513,7 @@ are complete. Invariant-table rows land with their enforcing code at M50 and
 M52; the module map lands at M50.
 
 ### M50 — Registry, confinement, CLI
-Build: migration 0019, `store/code_projects.py`, root selection and the
+Build: migration 0023, `store/code_projects.py`, root selection and the
 protected set in `gateway.py`, `cli/code.py`, the operator routes.
 Done when: `tests/security/test_code_confinement.py` is green — absolute path,
 `..`, symlink out of the root, symlink into `.git`, each default protected

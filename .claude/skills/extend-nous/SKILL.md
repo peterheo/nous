@@ -11,8 +11,11 @@ add a branch to work around one.
 
 ## Add a migration
 
-New file `harness/store/migrations/00NN_name.sql`, next number in sequence
-(`0018_initiative.sql` is the current tail). The runner in `harness/store/db.py`
+New file `harness/store/migrations/00NN_name.sql`, next number in sequence.
+**Read the directory rather than trusting this line** — it has been stale
+before, and a spec written against a stale tail names a migration number that
+is already taken (`0023_code_projects.sql` is the tail as of 2026-08-16).
+The runner in `harness/store/db.py`
 globs the directory in sorted order, applies each file in one transaction, and
 records the version in `schema_migrations`.
 

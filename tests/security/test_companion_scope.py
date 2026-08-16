@@ -61,6 +61,12 @@ OPERATOR_ROUTES = frozenset(
         ("DELETE", "/memory/{memory_id}"),
         ("DELETE", "/schedule/{schedule_id}"),
         ("DELETE", "/template/{template_id}"),
+        # Phase 13 §6.1. A device may not decide which directories the system
+        # can edit, so registration, listing, and enablement are operator-only
+        # and every one of them is invisible to a companion token.
+        ("GET", "/code/projects"),
+        ("POST", "/code/projects"),
+        ("POST", "/code/projects/{project_id}/enable"),
         ("GET", "/core-memory"),
         ("GET", "/core-memory/pending"),
         ("GET", "/grants"),

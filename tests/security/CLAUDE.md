@@ -41,6 +41,14 @@ Treat every MCP server as hostile, including the ones in this repository.
    exist. No schema, index, or error text enumerates the management surface,
    and no token configuration that would authenticate an empty credential
    can start the process.
+11. **A project root is a jail, and its protected set is readable, never
+   writable.** Nothing resolves outside a registered root — not an absolute
+   path, not `..`, not a symlink, not a path escaping only after `.resolve()`.
+   Inside it, `docs/specs/**`, `DECISIONS.md`, `config.toml`, `.git`, and the
+   database files refuse every mutating tool and permit every reading one.
+   Confinement and the protected check are decided in one function, so a
+   symlink cannot satisfy the first and dodge the second, and validation and
+   execution are handed the same root rather than deriving it twice.
 10. **A receipt teaches the planner shape, never content.** Tool output key
    names are offered to the planner so evidence paths stop being guesses, and a
    server chooses those names: segments outside a bounded identifier spelling,
@@ -94,16 +102,23 @@ no egress leaves the configured endpoints.
 
 ## Budget
 
-**~57 test functions.** Roughly: injection and poisoning 7, capability
+**~70 test functions.** Roughly: injection and poisoning 7, capability
 escalation 5, SSRF 6 (parametrized by class), hostile MCP 9, ingestion 6,
 ingestion wiring 7, import confinement 2, companion scope 5, receipt-shape
-offer 3, docling launcher 14. The wiring set was added on 2026-08-08 because `ingest/pipeline.py`
+offer 3, docling launcher 14, code confinement 13. The wiring set was added on 2026-08-08 because `ingest/pipeline.py`
 and `ingest/adapters.py` sat at 0% coverage with `[ingest].enabled = true`:
 containment was proven as a pure function while nothing proved the pipeline
 called it. Containment *rules* stay in `test_ingestion.py`; the wiring module
 asserts only that the pipeline reaches them. The receipt-shape set
 was added on 2026-08-08 with invariant 10: offering observed receipt paths to
 the planner opened a new channel from tool output into the prompt. The docling
+The code-confinement set was added on 2026-08-16 with Phase 13, which points
+the file tools at a project root that may be a checkout of this repository. It
+owns invariant 11: a root is a jail, and inside it the protected set is
+readable and never writable, so the model can consult the text that governs it
+and cannot rewrite it. Two directions, because a later edit collapsing the
+asymmetry either way is a silent failure — denying reads makes the capability
+useless, permitting writes makes it dangerous. The docling
 launcher set was added on 2026-08-12 with the first third-party stdio server:
 its containment is an environment this repository builds, so it is testable
 here and nowhere else. It grew to 14 on 2026-08-12 when the `source` parameter
