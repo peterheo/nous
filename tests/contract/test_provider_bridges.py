@@ -958,13 +958,14 @@ def _gmail_search_query(requests):
 
 
 def test_a_gmail_listing_reads_only_the_primary_category(gmail_credential):
-    """Invariant 5, one category wider: bulk mail never enters this process.
+    """Primary is default; a queried Updates read opts in exactly one category.
 
-    Gmail's machine-assigned categories are excluded at the provider, beside
-    the spam and trash exclusion they sit with, so a promotional or social
-    message is never fetched and never projected. Written as exclusions rather
-    than `category:primary` because a message Gmail never categorized matches
-    no `category:` term at all and would otherwise vanish from every listing.
+    Gmail's machine-assigned categories are excluded at the provider by
+    default, beside the spam and trash exclusion they sit with. Written as
+    exclusions rather than `category:primary` because a message Gmail never
+    categorized matches no `category:` term at all and would otherwise vanish
+    from every listing. The bounded transactional-mail exception removes only
+    Updates, only when a non-empty query accompanies the strict boolean opt-in.
 
     The caller's own query is parenthesized. `-category:promotions from:a OR
     from:b` binds the OR across the exclusion, and the listing would carry
@@ -978,12 +979,33 @@ def test_a_gmail_listing_reads_only_the_primary_category(gmail_credential):
     with FakeCalendar(_gmail_replies(_id_page(1), _metadata_message())) as provider:
         gmail_bridge.tool_list_messages(gmail_config(provider.origin), {})
         without_query = _gmail_search_query(provider.requests)
+    with FakeCalendar(_gmail_replies(_id_page(1), _metadata_message())) as provider:
+        gmail_bridge.tool_list_messages(
+            gmail_config(provider.origin),
+            {"query": "from:a OR from:b", "include_updates": True},
+        )
+        with_updates = _gmail_search_query(provider.requests)
 
     for sent in (with_query, without_query):
         for category in ("promotions", "social", "updates", "forums"):
             assert f"-category:{category}" in sent
 
     assert "(from:a OR from:b)" in with_query
+    assert "-category:updates" not in with_updates
+    for category in ("promotions", "social", "forums"):
+        assert f"-category:{category}" in with_updates
+    assert "(from:a OR from:b)" in with_updates
+
+    with FakeCalendar([]) as provider:
+        with pytest.raises(BridgeError, match="invalid_argument:include_updates"):
+            gmail_bridge.tool_list_messages(
+                gmail_config(provider.origin), {"include_updates": "true"}
+            )
+        with pytest.raises(BridgeError, match="invalid_argument:query"):
+            gmail_bridge.tool_list_messages(
+                gmail_config(provider.origin), {"include_updates": True}
+            )
+    assert provider.requests == []
 
 
 def test_the_gmail_listing_says_which_mail_it_can_never_see(gmail_credential):
@@ -994,9 +1016,24 @@ def test_the_gmail_listing_says_which_mail_it_can_never_see(gmail_credential):
     empty result as "no such mail" when it means "none in primary". The
     exclusions are part of the contract, so they belong in the description.
     """
-    description, _, _, _ = gmail_bridge.TOOLS["list_messages"]
+    description, schema, _, _ = gmail_bridge.TOOLS["list_messages"]
+    visible = description[:500]
     for category in ("promotions", "social", "updates", "forums"):
-        assert category in description.lower()
+        assert category in visible.lower()
+    assert len(description) <= 500
+    assert "`include_updates:true`" in visible
+    assert "Gmail labels confirmations Updates" in visible
+    assert schema["properties"]["include_updates"] == {
+        "type": "boolean",
+        "default": False,
+    }
+    assert "bare terms are literal AND" in visible
+    assert "literal" in visible.lower()
+    assert "preserve OR" in visible
+    assert "`(reservation OR reserva OR booking) newer_than:14d`" in visible
+    assert "max_results 50" in visible
+    assert "If `truncated`, split with `after:YYYY/MM/DD before:YYYY/MM/DD`" in visible
+    assert "`redacted_fields`" in visible
 
 
 # --------------------------------------------------------------------------

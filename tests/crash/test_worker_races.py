@@ -169,7 +169,9 @@ async def test_a_task_whose_driving_job_dies_does_not_stay_alive_forever(
     )
 
 
-def test_the_configured_retry_backoff_reaches_the_queue(database, settings, fake_llm):
+async def test_the_configured_retry_backoff_reaches_the_queue(
+    database, settings, fake_llm, monkeypatch
+):
     """The spacing is worthless if the worker never passes it on.
 
     `jobs.fail` defaults `retry_backoff_s` to 0 so the store's own tests can
@@ -184,6 +186,28 @@ def test_the_configured_retry_backoff_reaches_the_queue(database, settings, fake
     services = build_services(settings=settings, database=database, llm=fake_llm)
 
     assert services.worker.retry_backoff_s == settings.jobs.retry_backoff_s
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("503 Service Unavailable")
+
+    # Exercise the ordinary-handler branch, not `agent_step`: production
+    # extraction jobs were exhausting every configured attempt inside one
+    # llama.cpp cold-start window even though the worker held a backoff value.
+    monkeypatch.setattr("harness.jobs.handlers.HANDLERS", {"extract": unavailable})
+    monkeypatch.setattr("harness.jobs.handlers.HANDLED_KINDS", frozenset({"extract"}))
+    job_id = jobs.enqueue(database, kind="extract", payload={})
+    services.worker.idle_seconds = 0
+
+    await services.worker.run_once()
+
+    retried = jobs.get(database, job_id)
+    assert retried.status == "queued"
+    assert retried.run_after is not None, (
+        "a configured delay stored only on the worker does not space ordinary job attempts"
+    )
+    assert jobs.claim_next(database, kinds={"extract"}) is None, (
+        "the failed extraction became claimable again inside the same outage"
+    )
 
     shipped = JobSettings()
     span = sum(shipped.retry_backoff_s * 2**n for n in range(shipped.max_attempts - 1))

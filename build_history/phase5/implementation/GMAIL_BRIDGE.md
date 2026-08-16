@@ -56,20 +56,32 @@ Six fields can leave a listing: `message_id`, `thread_id`, `from`, `subject`,
 `received_at`, and `label_ids`. `get_message` adds `to`, `cc`, and Gmail's own
 short `snippet`.
 
-Three consequences of that split are deliberate:
+Four consequences of that split are deliberate:
 
-- **The listing carries no snippet.** The gateway drops an entire `results[]`
-  item when the secrets detector fires anywhere inside it, so every field a
-  listing carries is a field that can cost the caller a whole message. A
-  snippet is arbitrary sender-controlled text and the likeliest place for a
-  high-entropy string. This is the same reasoning that removed prose from the
-  calendar listing after `task_e1b96871`.
+- **The listing carries no snippet.** Since the 2026-08-15 completeness
+  repair, the gateway recognizes exactly this fixed six-field projection and
+  redacts an unsafe known field in place, naming it in `redacted_fields`,
+  rather than erasing the whole matching row. It also reproduces the final
+  JSON-wrapper scan per field because punctuation can push a value across the
+  entropy threshold only after serialization. The exception does not accept
+  any expanded shape: an unknown field still takes the generic whole-row
+  fail-closed path. A snippet remains arbitrary sender-controlled prose and
+  stays behind the separately confirmed one-message `get_message` read. This
+  is the same minimization principle that removed prose from the calendar
+  listing after `task_e1b96871`.
 - **`received_at` comes from `internalDate`, not the `Date` header.** The
   header is sender-supplied free text whose format varies and which can be
   absent or false; `internalDate` is Google's own receipt time, normalized
   here to an RFC 3339 UTC instant so no caller parses a date out of prose.
 - **Spam and trash are excluded at the provider** (`includeSpamTrash=false`)
   rather than filtered afterwards, so their content never enters the process.
+- **Updates is an explicit per-call opt-in.** Primary remains the default
+  complement of Promotions, Social, Updates, and Forums. The strict boolean
+  `include_updates`, false by default and invalid without a query, removes only
+  the Updates exclusion. Promotions, Social, and Forums remain provider-
+  excluded. This admits transactional confirmations that Gmail machine-labels
+  Updates without turning the default listing into an all-mailbox read; the
+  argument is visible at the existing confirmation gate.
 
 Every result is rendered as both text and `structuredContent`, so `mcp_result`
 reaches the harness as a walkable object and an `mcp_result.<field>` criterion
@@ -94,6 +106,15 @@ The per-id read is why `MAX_MESSAGES` is 50 and the default 25: a listing
 costs one request per message, so the ceiling is a latency budget as much as a
 size one.
 
+The 2026-08-15 reservation-discovery repair also made the caller-facing search
+semantics explicit. Space-separated bare terms are Gmail literal AND terms;
+reservation discovery therefore uses the explicit multilingual OR
+`(reservation OR reserva OR booking) newer_than:14d`, limit 50, with Updates
+opted in. If that listing is truncated, the catalog names the supported
+absolute split syntax `after:YYYY/MM/DD before:YYYY/MM/DD`, and split coverage
+is required before claiming nothing matched. This does not make snippets
+available in bulk.
+
 ## Tests
 
 Three cases in `tests/contract/test_provider_bridges.py`, over the directory's
@@ -109,6 +130,13 @@ budget by the amount noted in its module docstring:
   and one stopped at the bridge's own bound reports `true`.
 
 575 offline tests pass; `ruff check` and `ruff format --check` are clean.
+
+The 2026-08-15 follow-up extends the category contract to prove the default
+still sends all four exclusions, the Updates opt-in removes exactly one, a
+non-boolean opt-in and an opt-in without a query fail before transport, and the
+500-character catalog description carries the complete reservation recipe.
+The current repository gate is 692 passed with 10 live tests deselected; the
+isolated provider contract is 47 passed and the security suite is 119 passed.
 
 ## What was not built
 

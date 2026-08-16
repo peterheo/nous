@@ -157,6 +157,7 @@ async def test_the_execution_contract_leads_every_decision_prompt(runtime):
     decision_calls = [c for c in fake.structured_calls if c[0] == DECISION_SCHEMA_NAME]
     assert decision_calls
     assert decision_calls[0][1][0]["content"].startswith(EXECUTION_CONTRACT)
+    assert "`truncated: true` is only a prefix and cannot prove absence" in EXECUTION_CONTRACT
 
 
 async def test_the_planning_call_offers_no_callable_signatures(runtime):
@@ -1356,6 +1357,117 @@ def test_a_revision_is_told_what_preserves_the_receipts_it_already_earned():
 
     assert "description" in instruction and "tools" in instruction
     assert "verbatim" in instruction
+
+
+async def test_an_empty_candidate_branch_has_one_actionable_recovery(runtime):
+    """A metadata listing cannot silently become either success or no result.
+
+    `task_4f03e4b5` listed Gmail metadata, then tried to complete the candidate-
+    inspection step without reading either candidate. Its rejected raw plan is
+    not stored, so the audit cannot show whether the first revision included
+    the instructed no-tool report. The deterministic path was broken either
+    way: when a revision does follow that instruction,
+    `_compact_terminal_assertions` deletes the exact repair and validation sees
+    completed work only (`P5_REVISION_PROGRESS`). The next production attempt
+    restored the unchanged plan and parked on `P5_REVISION_CHANGES_NOTHING`.
+
+    After that repair deployed, `task_2d7b26ec` reached the same empty branch
+    and returned a bare `fail`. The decision validator supplied a placeholder
+    reason and terminalized the task before the revision path could run. A
+    reasonless terminal decision must instead receive the one bounded repair
+    with the actionable no-match alternative.
+
+    A terminal presentation stage is normally redundant with `finish`. Here it
+    is the revision's only new work, so it must survive publication while the
+    completed listing keeps its receipt lineage.
+    """
+    database, registry, gateway = runtime
+    listing = {
+        "description": "List candidate reservation files",
+        "tools": ["list_directory"],
+        "completion_criteria": [
+            {
+                "text": "Candidate metadata was listed",
+                "verification": "observational",
+                "evidence": "latest.ok",
+            }
+        ],
+    }
+    initial = {
+        "steps": [
+            listing,
+            {
+                "description": "For each reservation candidate, read its contents",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {
+                        "text": "A candidate was inspected",
+                        "verification": "observational",
+                        "evidence": "latest.ok",
+                    }
+                ],
+            },
+        ]
+    }
+    repaired = {
+        "steps": [
+            listing,
+            {
+                "description": "Report that no qualifying reservation file was found",
+                "tools": [],
+                "completion_criteria": [
+                    {
+                        "text": "The no-match result is reported",
+                        "verification": "asserted",
+                    }
+                ],
+            },
+        ]
+    }
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [initial, repaired])
+    fake.add_structured_sequence(
+        DECISION_SCHEMA_NAME,
+        [
+            {
+                "decision": "call_tool",
+                "tool_id": "list_directory",
+                "arguments": {"path": "."},
+            },
+            {"decision": "complete_step"},
+            # No candidate applies. A bare terminal failure must be repaired
+            # into the conditional branch's existing revision path.
+            {"decision": "fail"},
+            {"decision": "revise_plan"},
+            {"decision": "complete_step"},
+            {"decision": "finish", "result": "No reservation file was found."},
+        ],
+    )
+    task = new_task(
+        database,
+        goal="Find reservation files in the workspace and read every matching file",
+    )
+
+    final = await drive((database, registry, gateway), fake, task.task_id, iterations=8)
+
+    assert final.status == "completed"
+    published = tasks.get_steps(database, final.plan_id)
+    assert [step.description for step in published] == [
+        listing["description"],
+        "Report that no qualifying reservation file was found",
+    ]
+    assert [step.status for step in published] == ["completed", "completed"]
+    assert [action.tool_id for action in tasks.list_actions(database, task.task_id)] == [
+        "list_directory"
+    ], "reporting an empty branch must not dispatch the inapplicable read"
+    repair_prompts = [
+        "\n".join(message["content"] for message in call[1])
+        for call in fake.structured_calls
+        if call[0] == DECISION_SCHEMA_NAME
+        and any("previous decision was rejected" in message["content"] for message in call[1])
+    ]
+    assert len(repair_prompts) == 1
+    assert "empty candidate set or false conditional is a result" in repair_prompts[0]
 
 
 async def test_a_criterion_only_revision_leaves_the_step_ready_to_complete(runtime):

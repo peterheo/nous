@@ -51,6 +51,123 @@ Not yet done: the production redeploy, and the device ceremony the app half
 still owes alongside MB5 and MB8. Evidence:
 `build_history/interfaces/FEEDBACK_FIX_LIST_2026-08-16.md`.
 
+## Gmail reservation discovery finds the two Inbox confirmations (2026-08-15)
+
+`task_97cd66b9` searched `restaurant reservation newer_than:14d`. Gmail reads
+adjacent bare terms as literal AND, so that was a narrow text query masquerading
+as semantic discovery. A second, independent defect made successful listings
+incomplete: the generic secret boundary dropped a whole message row when one
+known metadata field—or merely that field's JSON wrapper—crossed the entropy
+threshold. Finally, a full 50-row prefix could be mistaken for complete
+coverage.
+
+Those three boundaries were repaired, but the operator's Can Solé
+discriminator exposed the remaining one. A metadata-only, operator-authorized
+search across Inbox categories returned both expected messages: Can Solé and
+Can Vallés are `CATEGORY_UPDATES`, not `CATEGORY_PERSONAL`. The 2026-08-07
+Primary-only filter had made them unreachable despite their appearing in the
+Inbox.
+
+`list_messages` now has a strict `include_updates` boolean, false by default
+and rejected without a query. Opting in removes only the Updates exclusion;
+Promotions, Social, Forums, spam, and trash remain provider-excluded. The
+catalog gives reservation discovery the exact multilingual OR query
+`(reservation OR reserva OR booking) newer_than:14d`, limit 50, and the exact
+`after:/before:` syntax for any truncated split. The generic execution contract
+still forbids an absence claim from a prefix. For Gmail's exact body-free
+six-field listing only, unsafe fields remain redacted in place with
+`redacted_fields`; unknown shapes remain whole-row fail-closed. Snippets still
+require a separately confirmed `get_message`.
+
+The regressions failed red for literal-query guidance, raw-field loss,
+label-field loss, JSON-wrapper-only loss, truncated-prefix absence, the missing
+Updates opt-in, non-boolean and unbounded opt-ins, and incomplete multilingual
+query/split guidance. The full offline gate is 692 passed with 10 live tests
+deselected; repository-wide Ruff lint and format checks are clean. A final
+WAL-safe 43,241,472-byte backup was mirrored before deployment, and Gmail
+`list_messages` was re-acked at
+`a7b3dafadc1243f8e6dd2be6f4150c927e0a035ca46e479afa68b9dd2e311f20`.
+
+Live read-only proof retained all 50 of 50 Primary rows with zero dropped
+results, then isolated the category issue. Controlled task `task_2edbda2f`
+returned 14 untruncated multilingual matches including both restaurants.
+Natural-language task `task_ce2c20d7` independently chose
+`include_updates:true` and the exact OR query, made one Gmail call, and reported
+exactly Can Solé and Can Vallés while rejecting cinema bookings, interviews,
+and newsletters. No message detail, Calendar call, label change, send, delete,
+or other external write occurred. Evidence:
+`build_history/maintenance/GMAIL_RESERVATION_DISCOVERY_REPAIR_2026-08-15.md`.
+
+## An empty conditional is a result again, not an unexplained failure (2026-08-15)
+
+`task_2d7b26ec` did not have a tool failure: all three Gmail actions completed.
+It found no qualifying reservation among the two messages it inspected, then
+returned a bare `fail` instead of revising away the inapplicable calendar step.
+The decision validator supplied `the model reported failure without a stated
+reason` and terminalized the task with zero failures and zero revisions. That
+placeholder was a workaround for an older unactionable `fail_message`
+rejection, but it also turned a recoverable empty branch into an unexplained
+task failure.
+
+The existing mechanism is repaired at its boundary. The execution contract now
+states that terminal `fail` needs a reason and that an empty candidate set or
+false conditional is a result that revises remaining effects into one no-tool
+asserted report. Missing or blank reasons consume the existing one bounded
+decision repair, whose guidance names both legal alternatives; explained
+failures remain legal. The prior empty-candidate integration test was
+strengthened to reproduce the bare failure, assert the repair prompt, revise,
+and complete. It failed red because the task terminalized before the scripted
+revision. The genuine dead-evidence control still fails with its stated reason.
+
+Full offline gate: 691 passed, 10 live tests deselected; scoped Ruff lint and
+format clean. After a WAL-safe 43,241,472-byte mirrored backup, Nous was rebuilt
+and restarted. Live read-only probe `task_bdb98d3b` returned zero results for a
+unique Gmail subject, revised the conditional `get_message` step into a no-tool
+report, and completed with one search call, one revision, and no second tool
+dispatch. Final health is green: worker alive, crash count 0, queue empty, last
+LLM call successful, WAL 0 bytes. Evidence:
+`build_history/maintenance/EMPTY_CONDITIONAL_FAIL_REPAIR_2026-08-15.md`.
+
+## The last actionable extraction and the revision that erased its own repair are cleared (2026-08-15)
+
+The remaining actionable dead row was not a new outage: `job_a77082ad`, an
+`extract` created on 2026-08-06, had spent both attempts on the same transient
+llama.cpp `503` window. The retry-spacing repair made that impossible for
+`agent_step`, but the ordinary-handler branch still called `jobs.fail` without
+the worker's configured backoff. The same omission was visible twice on
+2026-08-15: each extraction spent four attempts in roughly 40 ms. The generic
+branch now passes `retry_backoff_s` too, and the worker-race test executes a
+failing real queue job and proves it receives `run_after` and cannot be claimed
+again immediately; it no longer merely checks that the setting reached a
+worker attribute.
+
+The restaurant-reservation task exposed a second deterministic fault behind
+`P5_REVISION_PROGRESS`. The planner was already told exactly what to do when a
+conditional branch proved empty — preserve completed work and add one no-tool
+asserted reporting step — but `_compact_terminal_assertions` deleted that shape
+before validation. Rejected raw plans are not stored, so the audit cannot prove
+whether the production model returned the reporting step or omitted it; the
+recovery contract was broken regardless, because a model that followed the
+instruction was deterministically turned into the same completed-only plan.
+The next production attempt restored the unchanged plan and parked on
+`P5_REVISION_CHANGES_NOTHING`. Terminal presentation stages are still removed
+normally, but the compactor now preserves one when all preceding steps are
+verified identities from the prior plan, because then it is the revision's
+only remaining work. The production sequence is reproduced end to end with a
+real store, planner, gateway, and scripted model; only the listing call runs,
+the no-match step survives publication, and the task completes.
+
+Full offline gate: 691 passed, 10 live tests deselected; repository-wide ruff
+check and format clean. A WAL-safe 43,241,472-byte backup was mirrored to the
+second disk, restored with `integrity_check: ok`, and initialized against the
+current migration set at schema version 21 before deployment. After rebuilding
+and restarting Nous, `job_a77082ad` was requeued and completed on attempt 1.
+Docker and `/health` now report healthy: worker alive, crash count 0, queue
+empty, two historical terminal `agent_step` rows still visible, and
+`dead_actionable=0`. No prompt text, schema, migration, configuration, or spec
+contract changed. Evidence:
+`build_history/maintenance/CONDITIONAL_REVISION_AND_JOB_BACKOFF_REPAIR_2026-08-15.md`.
+
 ## The origination cap stops being a lifetime quota (2026-08-15)
 
 Reported from the phone as "a task limit of 3", which it was — but not the

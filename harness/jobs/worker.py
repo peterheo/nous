@@ -356,6 +356,7 @@ class Worker:
                 trace_id=trace_id,
                 session_id=session_id,
                 error=describe_error(error),
+                retry_backoff_s=self.retry_backoff_s,
             )
         else:
             jobs.complete(self.database, job.job_id)

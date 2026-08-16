@@ -61,6 +61,66 @@ It is the established `*_in_transaction` idiom already used by
 `artifacts.upsert_in_transaction`, `jobs.enqueue_in_transaction`, and
 `core.scrub_for_deletion_in_transaction`.
 
+## Gmail Updates is an explicit listing opt-in for transactional confirmations (2026-08-15)
+
+The operator-authorized cross-category diagnostic resolved the contradiction
+between the Gmail UI and the bridge: both expected restaurant messages are in
+the Inbox, but Gmail's API labels them `CATEGORY_UPDATES`. Can Solé arrived on
+August 11 with subject `Confirmation of your reservation at Can Solé`; Can
+Vallés arrived on August 10 with subject `Reserva confirmada a Can Vallés`.
+The 2026-08-07 Primary-only rule therefore made the original request
+impossible even after its query and observation defects were repaired.
+
+Updates is now **opt-in per listing, never a new default**. `list_messages`
+accepts strict boolean `include_updates`, default false. True is rejected
+without a non-empty query and removes only `-category:updates` from the
+provider query. Promotions, Social, Forums, spam, and trash remain
+provider-excluded; the 50-message ceiling, metadata-only projection, fixed
+output cap, secret boundary, and always-confirmed external action remain.
+This is narrower than turning the tool into an all-mailbox reader and makes
+the scope expansion visible in the action arguments the operator confirms.
+
+Reservation discovery uses the bounded multilingual query
+`(reservation OR reserva OR booking) newer_than:14d`, with
+`include_updates:true` and `max_results:50`. The explicit OR matters because
+bare Gmail terms are literal AND; `reserva` is what admits the Spanish Can
+Vallés subject. If that result is truncated, the catalog names Gmail's exact
+absolute split syntax, `after:YYYY/MM/DD before:YYYY/MM/DD`, and the universal
+execution contract still prohibits an absence claim from a prefix. Listings
+still expose no snippet or body, and this change adds no Gmail or Calendar
+write authority.
+
+## Known Gmail listing rows redact fields; unknown shapes still fail closed (2026-08-15)
+
+The generic MCP observation boundary drops an entire `results[]` item when
+the secret detector matches anywhere in its serialized form. That is still
+the default. Gmail's `list_messages` is now one deliberately narrower
+exception: when, and only when, an item has the bridge's exact six-field,
+body-free projection and expected types, the gateway redacts the unsafe field
+in place, adds `redacted_fields`, and rescans the result. A shape with any
+unknown field still reaches the generic whole-item drop unchanged.
+
+This exception is necessary for completeness, not convenience. Live Primary
+mail contained ordinary sender addresses that crossed the high-entropy
+threshold only after JSON punctuation was added. The old policy silently
+removed those messages from an otherwise successful listing, so a caller
+could turn "a matching row was redacted" into "no message matched." The
+field boundary is fixed in code rather than inferred from arbitrary MCP
+output; `from`, `subject`, ids, timestamps, and labels are all treated as
+untrusted, and even a wrapper-only detector hit replaces that entire field.
+Raw detector matches, wrapper-only matches, and the final serialized row are
+covered separately. Audit events retain detector pattern names and counts,
+never the matched value.
+
+The Gmail discovery contract was tightened at the same boundary. Bare search
+terms are literal AND terms, and `truncated: true` is only a prefix: the
+execution contract requires split date windows before an absence claim. The
+first repair used date-only discovery and retained every category exclusion.
+The operator-supplied restaurant name later exposed the independent Updates
+classification defect, superseded by the explicit opt-in decision above.
+Listings still expose no snippet or body, `get_message` remains a separately
+confirmed one-message read, and no Calendar or Gmail write was added.
+
 ## The origination cap counts work in flight, not work ever done (2026-08-15)
 
 `[chat].auto_task_max_per_session` was enforced against

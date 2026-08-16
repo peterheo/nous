@@ -56,9 +56,8 @@ PAGE_SIZE = 100
 # cannot hold the call open indefinitely.
 MAX_PAGES = 10
 
-# Gmail's machine-assigned categories, none of which this bridge reads. The
-# primary category is defined as their complement, so this tuple is the whole
-# definition of what a listing covers.
+# Gmail's machine-assigned bulk categories. Primary is their complement by
+# default; Updates alone may be opted in for transactional confirmations.
 EXCLUDED_CATEGORIES = ("promotions", "social", "updates", "forums")
 
 # Requested per read, and the only headers either projection reads. A listing
@@ -315,11 +314,11 @@ def _project_message(value: object, *, summary_only: bool = False) -> dict[str, 
     and nothing absent turns into a missing key.
 
     `summary_only` is the listing projection, which additionally drops the
-    snippet and the recipients. The gateway drops a whole results[] item when
-    the secrets detector fires anywhere inside it, so each field a listing
-    carries is a field that can cost the caller an entire message; a snippet
-    is arbitrary sender-controlled text and the likeliest place for a
-    high-entropy string to appear. `get_message` remains the detail read.
+    snippet and the recipients. The gateway recognizes exactly this fixed
+    six-field shape and can redact one unsafe field without erasing the fact
+    that the message matched. A snippet is arbitrary sender-controlled text,
+    so it remains available only through the single-message detail read;
+    unknown listing shapes still fail closed at the gateway.
     """
     if not isinstance(value, dict):
         raise BridgeError("upstream_invalid_shape")
@@ -417,8 +416,13 @@ def _render(value: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 def tool_list_messages(
     config: argparse.Namespace, arguments: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    _reject_unknown(arguments, {"query", "max_results"})
+    _reject_unknown(arguments, {"query", "max_results", "include_updates"})
     query_text = _optional_string(arguments, "query", 1_000)
+    include_updates = arguments.get("include_updates", False)
+    if not isinstance(include_updates, bool):
+        raise BridgeError("invalid_argument:include_updates")
+    if include_updates and (query_text is None or not query_text.strip()):
+        raise BridgeError("invalid_argument:query")
     max_results = arguments.get("max_results", DEFAULT_MESSAGES)
     if (
         isinstance(max_results, bool)
@@ -430,14 +434,19 @@ def tool_list_messages(
     # at the provider rather than filtered after the fact, so their content
     # never enters this process at all.
     #
-    # Primary is stated as the absence of the other four rather than as
-    # `category:primary` because the two are not equivalent: a message Gmail
-    # never categorized — much archived and sent mail is not — matches no
-    # `category:` term, so the positive form would silently drop it from every
-    # listing. The caller's own query is parenthesized because Gmail's OR
-    # binds looser than juxtaposition: `-category:promotions from:a OR from:b`
-    # would list promotions from `b`.
-    terms = [f"-category:{name}" for name in EXCLUDED_CATEGORIES]
+    # Primary is stated as the absence of the four bulk categories rather than
+    # as `category:primary` because the two are not equivalent: uncategorized
+    # mail matches no positive `category:` term. Transactional confirmations
+    # are frequently machine-labelled Updates, so callers may opt that one
+    # category in explicitly; promotions, social, and forums stay unreachable.
+    # The caller's own query is parenthesized because Gmail's OR binds looser
+    # than juxtaposition: `-category:promotions from:a OR from:b` would list
+    # promotions from `b`.
+    terms = [
+        f"-category:{name}"
+        for name in EXCLUDED_CATEGORIES
+        if name != "updates" or not include_updates
+    ]
     if query_text is not None:
         terms.append(f"({query_text})")
     query = [("includeSpamTrash", "false"), ("q", " ".join(terms))]
@@ -488,24 +497,18 @@ _READ = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
 
 TOOLS: dict[str, tuple[str, dict[str, Any], Any, dict[str, Any]]] = {
     "list_messages": (
-        "List messages in the operator's mailbox matching a Gmail search query "
-        "(for example 'is:unread', 'from:sarah@example.com newer_than:7d'). "
-        "Only the primary category is searched: spam, trash, and Gmail's "
-        "promotions, social, updates and forums categories are excluded and "
-        "cannot be listed, so an empty result means nothing matched in "
-        "primary, not that nothing matched in the mailbox. Returns `results`, "
-        "an array of messages "
-        "newest first, each with from, subject, label_ids, received_at, "
-        "message_id and thread_id — never a body or an attachment; call "
-        "get_message for one message's recipients and snippet. The id of the "
-        "most recent message is `results[0].message_id`. The query is followed "
-        "across pages, so `truncated` is true only when messages were "
-        "genuinely left out — when it is true the listing is a prefix, not the "
-        "whole result.",
+        "List Gmail. Primary default excludes spam/trash/promotions/social/updates/"
+        "forums. Reservation discovery: set `include_updates:true`, max_results 50, "
+        "and query `(reservation OR reserva OR booking) newer_than:14d`; preserve OR "
+        "because bare terms are literal AND. Gmail labels confirmations Updates. If "
+        "`truncated`, split with `after:YYYY/MM/DD before:YYYY/MM/DD`. Returns "
+        "`results`,`truncated`; rows have from, subject, received_at, message_id. "
+        "`redacted_fields` means matched; use safe fields.",
         {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "maxLength": 1000},
+                "include_updates": {"type": "boolean", "default": False},
                 "max_results": {
                     "type": "integer",
                     "minimum": 1,
