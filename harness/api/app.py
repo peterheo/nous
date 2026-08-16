@@ -16,6 +16,7 @@ from fastapi import Depends, FastAPI, Request
 
 from harness.api.dependencies import bearer_dependency
 from harness.api.routers import chat as chat_router
+from harness.api.routers import feedback as feedback_router
 from harness.api.routers import health as health_router
 from harness.api.routers import ingest as ingest_router
 from harness.api.routers import mcp as mcp_router
@@ -76,6 +77,7 @@ _ROUTER_MODULES = (
     chat_router,
     sessions_router,
     voice_router,
+    feedback_router,
 )
 
 

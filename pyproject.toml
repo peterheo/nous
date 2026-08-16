@@ -64,6 +64,7 @@ max-complexity = 10
 "harness/agent/plan.py" = ["C901"]
 "harness/agent/recover.py" = ["C901"]
 "harness/agent/schema.py" = ["C901"]
+"harness/api/routers/feedback.py" = ["C901"]
 "harness/api/routers/ingest.py" = ["C901"]
 "harness/api/routers/mcp.py" = ["C901"]
 "harness/api/routers/memory.py" = ["C901"]

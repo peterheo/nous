@@ -38,6 +38,11 @@ COMPANION_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/task/{task_id}/cancel"),
         ("POST", "/voice/transcribe"),
         ("POST", "/voice/speak"),
+        # Filing feedback only (§5.1 amended 2026-08-16). Reading the fix list,
+        # resolving a row, and escalating one into a Phase 9 correction are
+        # operator-only: escalation forfeits standing authority, which is a
+        # management act and does not belong on a device.
+        ("POST", "/feedback"),
     }
 )
 

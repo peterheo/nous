@@ -1,5 +1,66 @@
 # Decisions
 
+## A fix list is not a trust ledger, so feedback gets its own table (2026-08-16)
+
+Nous is used every day and the moments it answers wrong, picks the wrong tool,
+or words something badly are the best evidence available about what to repair.
+None of it was durable. The record of what to fix lived in the operator's head
+and in hand-written files — `RISKS.md`, `TECH_DEBT_REMEDIATIONS_2026-07-26.md` —
+which only get written when someone sits down to write them, which is never the
+moment the defect is visible. Nothing in the harness could be marked wrong from
+the interfaces actually in use.
+
+Phase 9 had built the nearest thing and it does not fit. `corrections`
+(`0012_grants.sql`) is FK-locked to `actions(action_id)` and
+`record_correction` raises `LookupError` when the action is missing
+(`store/grants.py:126-130`), so a bad answer with no tool call has no handle at
+all — and a chat turn is exactly the case that needed one. It carries no note,
+no category, and no status, so it records *that* something was wrong and never
+what to do about it. And it forfeits: a correction against a grant-backed action
+suspends that grant in the same transaction and resets its evidence window
+(`store/grants.py:135-151`).
+
+**The declined alternative was extending `corrections` in place** — adding
+`note`, `status`, and a polymorphic target to the Phase 9 table. It is fewer
+tables and it is wrong. The ledger's counts are computed at read time by joining
+receipts to corrections (`grants/ledger.py:63-124`), never stored as authority,
+so every row added for a different purpose silently changes eligibility
+arithmetic. A developer note about verbose wording would subtract trust from a
+tool that behaved correctly, and liberal flagging — which is the entire point of
+a feedback loop that closes through ordinary usage — would quietly revoke
+standing authority. Dev notes and trust evidence are different claims about
+different things and do not share a table.
+
+So a separate `feedback` table (`0022_feedback.sql`), with escalation as a
+deliberate second act: `POST /feedback/{id}/escalate` writes the Phase 9
+correction, links it, and takes the forfeiture consequence in one transaction.
+Filing is cheap and consequence-free; spending trust is explicit.
+
+Two boundaries are load-bearing. **The device files but never forfeits.**
+`POST /feedback` is companion-classed (`BUILD_SPEC_MOBILE.md` §5.1, amended
+above); every other feedback route is operator-only, because escalation reaches
+the grant machinery and §9 closes management surfaces to the device. **Feedback
+never enters model context** — the readout is the CLI and a generated markdown
+file, so notes are write-only from the model's side, and a test asserts the
+byte-level absence rather than leaving it to construction. This mirrors Phase 9
+§6.5 model opacity for the same reason: a system that can read its own defect
+log can argue with it.
+
+The note is human free text reaching durable storage, so it passes the secret
+detector at the API boundary like every other such sink, and the audit event
+carries ids and the category but never the note — the same discipline
+`correction_recorded` already keeps.
+
+**The Phase 9 change is not a spec amendment.** `record_correction`'s body moves
+into `record_correction_in_transaction(connection, ...)` so escalation can
+compose correction, forfeiture, and the feedback link atomically. §5.1's
+forfeiture transaction contract is preserved exactly — that is *why* the
+extraction is needed rather than calling the existing function from a second
+transaction — and the existing `tests/store/test_grants.py` cases pass untouched.
+It is the established `*_in_transaction` idiom already used by
+`artifacts.upsert_in_transaction`, `jobs.enqueue_in_transaction`, and
+`core.scrub_for_deletion_in_transaction`.
+
 ## The origination cap counts work in flight, not work ever done (2026-08-15)
 
 `[chat].auto_task_max_per_session` was enforced against

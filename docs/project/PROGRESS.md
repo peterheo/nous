@@ -1,5 +1,56 @@
 # Progress
 
+## Marking an interaction wrong now leaves a durable fix list (2026-08-16)
+
+The best evidence about what to repair is produced constantly during ordinary
+use and none of it was durable. Phase 9's `corrections` was the nearest thing
+and could not serve: `action_id` is FK-locked to `actions`, so a wrong answer
+with no tool call had no handle at all; there is no note, so it records that
+something was wrong and never what to fix; and it forfeits — a correction
+against a grant-backed action suspends that grant and resets its evidence
+window (`store/grants.py:135-151`), so filing liberally would have revoked
+standing authority as a side effect.
+
+New `feedback` table (`0022_feedback.sql`) and `store/feedback.py`. The target
+is polymorphic across turn, action, task, and session, validated in the store
+rather than by an FK, and the context columns are derived from the target
+rather than reported by the caller. Filing is consequence-free; spending a row
+as trust evidence is a separate operator act, `POST /feedback/{id}/escalate`,
+which writes the Phase 9 correction, takes the forfeiture, and links the row in
+one transaction. That required extracting `record_correction_in_transaction`
+from `record_correction` — a behavior-preserving split, since §5.1 makes
+correction and forfeiture atomic and a second transaction would have broken
+exactly that.
+
+Two surfaces file: `/wrong` in the chat REPL and the task shell, and a
+long-press on an assistant bubble or a button on task detail in the app. Both
+chat helpers, `_plain_turn` and `_streamed_turn`, now return the whole turn
+rather than its prose, because only one of them carrying `turn_id` would have
+made flagging work in a terminal and silently not in a pipe. Reading is
+operator-only: `harness.cli.feedback list` and an `export` that renders the
+rows as markdown.
+
+The note is human free text reaching durable storage, so it passes the secret
+detector at the API boundary, and the audit event carries ids and the category
+but never the note. Feedback reaches no model context, no memory, and no tool;
+a test asserts the byte-level absence rather than leaving it to construction.
+
+`BUILD_SPEC_MOBILE.md` §5.1 gained one row, `POST /feedback`, recorded as the
+sixth §0.2 amendment; `GET /feedback`, resolve, and escalate are named in the
+"everything else" row so the exclusion is written rather than inferred.
+
+Regressions failed red first: splitting the insert from its audit event made
+the atomicity test fail on the orphaned row, and the fix restored it. Full
+offline gate: 699 passed with 10 live tests deselected; repository-wide Ruff
+lint and format checks are clean. The app is 110 tests green with `tsc` and
+`eslint` clean. Verified against a live instance on a scratch database: the
+CLI filed, listed, exported, and resolved; escalating a turn refused with the
+reason; a companion token filed (200) and was refused the fix list, the
+resolve, and the escalate with a 404 byte-identical to a nonexistent route.
+Not yet done: the production redeploy, and the device ceremony the app half
+still owes alongside MB5 and MB8. Evidence:
+`build_history/interfaces/FEEDBACK_FIX_LIST_2026-08-16.md`.
+
 ## The origination cap stops being a lifetime quota (2026-08-15)
 
 Reported from the phone as "a task limit of 3", which it was — but not the

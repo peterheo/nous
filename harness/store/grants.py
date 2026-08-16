@@ -94,52 +94,75 @@ def record_correction(
     The event payload carries ids and the tool, never argument values: a
     correction is evidence about a dispatch, not a copy of it.
     """
+    with transaction(database) as connection:
+        return record_correction_in_transaction(
+            connection,
+            action_id=action_id,
+            kind=kind,
+            trace_id=trace_id,
+            after_change=after_change,
+        )
+
+
+def record_correction_in_transaction(
+    connection: sqlite3.Connection,
+    *,
+    action_id: str,
+    kind: str,
+    trace_id: str,
+    after_change: InjectionHook | None = None,
+) -> Correction:
+    """Record a correction inside the caller's transaction.
+
+    Split out so escalating a feedback row can commit the correction, the
+    forfeiture it triggers, and the link back to that row together. §5.1 makes
+    the first two atomic; composing rather than nesting a second transaction is
+    what keeps them that way.
+    """
     if kind not in CORRECTION_KINDS:
         raise ValueError(f"unknown correction kind: {kind}")
     correction_id = new_id("corr")
     now = utc_now()
-    with transaction(database) as connection:
-        action = connection.execute(
-            "SELECT task_id, tool_id FROM actions WHERE action_id = ?", (action_id,)
-        ).fetchone()
-        if action is None:
-            raise LookupError(action_id)
-        connection.execute(
-            "INSERT INTO corrections (correction_id, action_id, kind, created_at) "
-            "VALUES (?, ?, ?, ?)",
-            (correction_id, action_id, kind, now),
-        )
-        # §6.6: a correction attributed to an action that ran under a grant
-        # forfeits that grant in the same transaction as the correction. The
-        # link is the usage row, so this fires for exactly the actions the
-        # grant authorized — never for a merely similar one someone confirmed.
-        matched = connection.execute(
-            "SELECT g.* FROM grant_usage u JOIN standing_grants g USING (grant_id) "
-            "WHERE u.action_id = ? AND g.status = 'active'",
-            (action_id,),
-        ).fetchone()
-        if matched is not None:
-            _suspend(
-                connection,
-                matched,
-                reason="correction",
-                trace_id=trace_id,
-                task_id=action["task_id"],
-            )
-        if after_change is not None:
-            after_change(connection)
-        events.append(
+    action = connection.execute(
+        "SELECT task_id, tool_id FROM actions WHERE action_id = ?", (action_id,)
+    ).fetchone()
+    if action is None:
+        raise LookupError(action_id)
+    connection.execute(
+        "INSERT INTO corrections (correction_id, action_id, kind, created_at) VALUES (?, ?, ?, ?)",
+        (correction_id, action_id, kind, now),
+    )
+    # §6.6: a correction attributed to an action that ran under a grant forfeits
+    # that grant in the same transaction as the correction. The link is the
+    # usage row, so this fires for exactly the actions the grant authorized —
+    # never for a merely similar one someone confirmed.
+    matched = connection.execute(
+        "SELECT g.* FROM grant_usage u JOIN standing_grants g USING (grant_id) "
+        "WHERE u.action_id = ? AND g.status = 'active'",
+        (action_id,),
+    ).fetchone()
+    if matched is not None:
+        _suspend(
             connection,
+            matched,
+            reason="correction",
             trace_id=trace_id,
-            event_type="correction_recorded",
             task_id=action["task_id"],
-            payload={
-                "action_id": action_id,
-                "tool_id": action["tool_id"],
-                "kind": kind,
-                "correction_id": correction_id,
-            },
         )
+    if after_change is not None:
+        after_change(connection)
+    events.append(
+        connection,
+        trace_id=trace_id,
+        event_type="correction_recorded",
+        task_id=action["task_id"],
+        payload={
+            "action_id": action_id,
+            "tool_id": action["tool_id"],
+            "kind": kind,
+            "correction_id": correction_id,
+        },
+    )
     return Correction(correction_id=correction_id, action_id=action_id, kind=kind, created_at=now)
 
 

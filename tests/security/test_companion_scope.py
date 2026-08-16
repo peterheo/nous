@@ -47,6 +47,7 @@ SPEC_COMPANION_ROUTES = frozenset(
         ("POST", "/task/{task_id}/cancel"),
         ("POST", "/voice/transcribe"),
         ("POST", "/voice/speak"),
+        ("POST", "/feedback"),
     }
 )
 
@@ -101,6 +102,9 @@ OPERATOR_ROUTES = frozenset(
         ("POST", "/memory/{memory_id}/confirm"),
         ("POST", "/memory/{memory_id}/lifecycle"),
         ("POST", "/memory/{memory_id}/partition"),
+        ("GET", "/feedback"),
+        ("POST", "/feedback/{feedback_id}/escalate"),
+        ("POST", "/feedback/{feedback_id}/resolve"),
         ("POST", "/schedule"),
         ("POST", "/schedule/{schedule_id}/disable"),
         ("POST", "/schedule/{schedule_id}/enable"),

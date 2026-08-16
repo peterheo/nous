@@ -14,8 +14,9 @@ History, dates, and rationale live in `docs/project/DECISIONS.md`,
    stop-line amendments its §0.2 names exhaustively — every bullet not named
    there remains in force. `BUILD_SPEC_MOBILE.md` sits at this level too but is
    not a phase: it is normative for mobile-interface scope only and governs two
-   codebases — MB1–MB2 here, MB3–MB7 in `nous-mobile`. Its §0.2 amends four
-   of its *own* §9 lines (2026-08-09) and no other spec's, ever.
+   codebases — MB1–MB2 here, MB3–MB8 in `nous-mobile`. Its §0.2 amends six
+   of its *own* §9 lines (four 2026-08-09, one 2026-08-15, one 2026-08-16)
+   and no other spec's, ever.
 2. `docs/design/cognitive_agent_harness_design_v7.md` — rationale only.
 3. This file and the skills beside it — working conventions.
 
@@ -113,6 +114,7 @@ attached.
 | Answer claims verify values, not citations | `memory/answers.py` |
 | External memory can't reach core or override human facts | `ingest/containment.py`, `memories` CHECK in `0006_ingest.sql` |
 | Companion tokens reach only classed routes, deny-by-default | `api/dependencies.py:COMPANION_ROUTES` |
+| Feedback is a fix list, never trust evidence, until escalated | `store/feedback.py`, `store/grants.py:record_correction_in_transaction` |
 | A reply is visible to a client only after it is durable | `api/routers/chat.py`, `store/sessions.py:commit_turn` |
 | Import confinement (langgraph/langchain_core → `harness/agent/` only; mcp → `harness/mcp/` only) | `tests/security/test_import_confinement.py` |
 
@@ -265,6 +267,15 @@ skill has each registration point and what it rejects.
   `TERMINAL_STATUSES` plus the two that need the human; then a status nobody
   thought of defaults to waiting, which degrades to a fallback rather than to a
   confident wrong answer.
+- **A signal that costs something to send stops being sent.** Phase 9's
+  `corrections` was already "mark this wrong" and could not become the fix
+  list: recording one suspends any standing grant the action ran under and
+  resets its evidence window, so a note about clumsy wording would have
+  revoked authority earned over a fortnight. Feedback is therefore its own
+  table, free to file, and escalation into the ledger is a separate operator
+  act. Before reusing a record for a second purpose, ask what the first
+  purpose *does* when a row lands — a table whose writes have consequences is
+  not a place to take notes.
 - **A bound that counts history starves whatever lives longest.** The chat
   origination cap compared `[chat].auto_task_max_per_session` against every
   task a session had ever created, terminal rows included, so three *settled*

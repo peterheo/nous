@@ -79,6 +79,28 @@ class CorrectionCreate(BaseModel):
     kind: Literal["undo", "edit", "flag", "revoke_context"]
 
 
+class FeedbackCreate(BaseModel):
+    """One thing the operator marked wrong, from whichever surface they were in.
+
+    `source` is the interface, not a trust claim — the companion token is what
+    establishes who filed it. The note is the only free text the fix list holds
+    and, like every human-authored sink, it passes the secret detector first.
+    """
+
+    target_kind: Literal["turn", "action", "task", "session"]
+    target_id: str
+    category: Literal[
+        "wrong_answer", "wrong_tool", "bad_wording", "missed_context", "crash", "other"
+    ] = "wrong_answer"
+    note: str = Field(min_length=1, max_length=2000)
+    source: Literal["chat", "mobile", "cli", "api"] = "api"
+
+
+class FeedbackResolve(BaseModel):
+    status: Literal["open", "triaged", "fixed", "wontfix"]
+    resolution: str | None = Field(default=None, max_length=2000)
+
+
 class GrantCreate(BaseModel):
     # The operator names an eligible pair by its ledger digest and never writes
     # a shape: the shape granted is the one the evidence was earned against

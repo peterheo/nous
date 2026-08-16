@@ -58,9 +58,10 @@ completes without them and the voice UI remains feature-flagged off.
 
 ### 0.2 Stop-line amendments (exhaustive)
 
-No stop line of any *other* spec is amended. Five of this spec's own
-§9 lines are — four at operator direction 2026-08-09 and a fifth
-2026-08-15 (`DECISIONS.md`) — and nothing outside this list moves:
+No stop line of any *other* spec is amended. Six of this spec's own
+§9 lines are — four at operator direction 2026-08-09, a fifth
+2026-08-15, and a sixth 2026-08-16 (`DECISIONS.md`) — and nothing
+outside this list moves:
 
 1. **Auto-send of voice transcripts** — permitted inside, and only
    inside, an explicitly entered conversation session (§6.5a). Every
@@ -99,6 +100,21 @@ No stop line of any *other* spec is amended. Five of this spec's own
    No new route, so §5.1's scope table and `COMPANION_ROUTES` are
    unchanged; no second transport; no client-side reconnection.
    Built as **MB8**, spanning both codebases.
+6. **"No scope additions outside a recorded amendment to §5.1's
+   table"** — honored, not lifted: this *is* that amendment (operator
+   direction 2026-08-16, `DECISIONS.md`). §5.1's table gains exactly
+   one row, `POST /feedback`, so the device can mark a turn or an
+   action wrong at the moment it happens. What the line protects is
+   restated and narrowed around the new row: the companion scope gains
+   **one write of the human's own words about the assistant's own
+   output**, and nothing else. `GET /feedback` and the resolve and
+   escalate routes are operator-only and named in the table's
+   "everything else" row so the exclusion is written, not inferred —
+   escalation records a Phase 9 correction and can suspend a standing
+   grant, which is a management surface and stays closed to the
+   device. Feedback is inert data: it reaches no model context, no
+   memory, and no tool. No new transport, no new credential class, no
+   client-side queuing or replay of a failed submission.
 
 The **provisioning ceremony** of §6.3 is replaced by build-time
 credential injection (§4, §6.3). This amends no stop line: the
@@ -279,7 +295,8 @@ recorded decision classes it otherwise:
 | `GET /task/{id}`, `GET /tasks` | yes |
 | `POST /task/{id}/confirm`, `/reply`, `/cancel` | yes |
 | `POST /voice/transcribe`, `POST /voice/speak` (when built) | yes |
-| everything else (`/mcp/*`, `/template*`, `/schedule*`, `/ingest/*`, `/memory*`, `/core-memory*`, future routes) | no |
+| `POST /feedback` | yes |
+| everything else (`/mcp/*`, `/template*`, `/schedule*`, `/ingest/*`, `/memory*`, `/core-memory*`, `GET /feedback`, `POST /feedback/{id}/resolve`, `POST /feedback/{id}/escalate`, future routes) | no |
 
 Out-of-scope requests with a valid companion token return **404**,
 byte-indistinguishable from a nonexistent route. Invalid or missing

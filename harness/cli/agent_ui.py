@@ -18,6 +18,8 @@ from typing import Any, TextIO
 import httpx
 
 from harness.cli.history import PromptHistory, install_completer, readline_safe_prompt
+from harness.store.feedback import CATEGORIES as FEEDBACK_CATEGORIES
+from harness.store.feedback import TARGET_KINDS as FEEDBACK_TARGET_KINDS
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 _SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -821,7 +823,59 @@ class AgentUI:
             return None
 
 
-SHELL_COMMANDS = ("/new", "/tasks", "/status", "/clear", "/watch", "/cancel", "/help", "/quit")
+SHELL_COMMANDS = (
+    "/new",
+    "/tasks",
+    "/status",
+    "/clear",
+    "/watch",
+    "/cancel",
+    "/wrong",
+    "/help",
+    "/quit",
+)
+
+
+def _file_task_feedback(ui: AgentUI, argument: str, last_task_id: str | None) -> str:
+    """File a fix-list note about a task or one of its tool calls.
+
+    Defaults to the task just watched, since that is what "/wrong" means the
+    moment a run finishes. `action:<id>` names a single dispatch instead — the
+    one shape that can later be escalated into Phase 9 trust evidence.
+    """
+    head, _, rest = argument.partition(" ")
+    target_kind, target_id, note = "task", last_task_id, argument
+    if ":" in head:
+        kind, _, identifier = head.partition(":")
+        if kind not in FEEDBACK_TARGET_KINDS or not identifier:
+            return ui.console.palette.red(
+                f"Target must be {'|'.join(FEEDBACK_TARGET_KINDS)} followed by ':id'."
+            )
+        target_kind, target_id, note = kind, identifier, rest
+        head, _, rest = note.partition(" ")
+    category = "wrong_answer"
+    if head in FEEDBACK_CATEGORIES:
+        category, note = head, rest
+    note = note.strip()
+    if target_id is None:
+        return ui.console.palette.yellow("No task yet. Name one: /wrong task:<id> <what to fix>")
+    if not note:
+        return ui.console.palette.yellow(f"Say what was wrong: /wrong {category} <what to fix>")
+    try:
+        response = ui._request(
+            "POST",
+            "/feedback",
+            json={
+                "target_kind": target_kind,
+                "target_id": target_id,
+                "category": category,
+                "note": note,
+                "source": "cli",
+            },
+        )
+    except RuntimeError as error:
+        return ui.console.palette.red(f"Could not file that: {error}")
+    return ui.console.palette.green(f"✓ Filed {response.json()['feedback_id']} · {category}")
 
 
 def shell_help(console: Console) -> None:
@@ -833,6 +887,7 @@ def shell_help(console: Console) -> None:
         ("/clear", "clear the screen"),
         ("/watch <task-id>", "attach to a task"),
         ("/cancel <task-id>", "cancel a task"),
+        ("/wrong <note>", "mark the last task wrong, for the fix list"),
         ("/help", "show this help"),
         ("/quit", "exit; durable tasks keep running"),
     )
@@ -903,6 +958,7 @@ def run_shell(
     install_completer(SHELL_COMMANDS)
     _banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
     shell_session_id = session_id
+    last_task_id: str | None = None
     interrupted = False
     while True:
         try:
@@ -956,6 +1012,9 @@ def run_shell(
             ui._request("POST", f"/task/{argument.strip()}/cancel")
             console.line(console.palette.dim("Cancellation requested."))
             continue
+        if command == "/wrong":
+            console.line(_file_task_feedback(ui, argument.strip(), last_task_id))
+            continue
         if goal.startswith("/"):
             console.line(console.palette.yellow("Unknown command. /help lists commands."))
             continue
@@ -973,6 +1032,7 @@ def run_shell(
                         )
                     )
             task_id = ui.create(goal, session_id=shell_session_id)
+            last_task_id = task_id
             ui.watch(task_id)
         except RuntimeError as error:
             console.line(console.palette.red(f"Error: {error}"))
