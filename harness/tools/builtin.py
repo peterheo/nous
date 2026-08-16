@@ -15,7 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from harness.temporal import clock_snapshot
-from harness.tools.registry import ToolRegistry, ToolSpec, check_cancelled
+from harness.tools.registry import ToolInputError, ToolRegistry, ToolSpec, check_cancelled
 
 _BINARY_OPERATORS = {
     ast.Add: operator.add,
@@ -31,6 +31,9 @@ _MAX_CALCULATION_ABS = 1e100
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _TIME_OF_DAY = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$")
 _MAX_READ_BYTES = 1_000_000
+# Under the 200 kB `output_limit_bytes` a read is registered with, so a large
+# file comes back as a resumable window rather than as a truncated preview.
+_MAX_READ_SLICE_BYTES = 150_000
 _MAX_SEARCH_PATHS = 10_000
 _MAX_SEARCH_FILE_BYTES = 1_000_000
 _MAX_SEARCH_TOTAL_BYTES = 5_000_000
@@ -43,29 +46,86 @@ def _aware_timestamp(value: str) -> datetime:
     try:
         timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as error:
-        raise ValueError("invalid_timestamp") from error
+        raise ToolInputError("invalid_timestamp") from error
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-        raise ValueError("timezone_required")
+        raise ToolInputError("timezone_required")
     return timestamp
 
 
 def read_file(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
+    """Read a workspace file, or a requested and resumable window of one.
+
+    The byte budget is the tool's own, deliberately under the spec's
+    `output_limit_bytes`: reaching the gateway's cap would replace the whole
+    result with a `{"preview": …}` prefix, losing the shape and every evidence
+    path into it. Stopping short and naming `next_start_line` turns the same
+    limit into something the caller can act on.
+    """
     path = workspace / arguments["path"]
+    # A guessed path is the common case, and `stat` raising bare made it
+    # indistinguishable from every other fault (2026-08-10, three rounds spent
+    # on it). Say which of the two it was.
+    if not path.exists():
+        raise ToolInputError("file_not_found")
+    if not path.is_file():
+        raise ToolInputError("not_a_file")
+    start_line = arguments.get("start_line", 1)
+    max_lines = arguments.get("max_lines")
+    # `registry.validate` enforces types, not ranges, so the bound is here.
+    if start_line < 1 or (max_lines is not None and max_lines < 1):
+        raise ToolInputError("invalid_line_range")
     if path.stat().st_size > _MAX_READ_BYTES:
-        raise ValueError("file_too_large")
+        raise ToolInputError("file_too_large")
     check_cancelled()
     with path.open("rb") as handle:
         encoded = handle.read(_MAX_READ_BYTES + 1)
     if len(encoded) > _MAX_READ_BYTES:
-        raise ValueError("file_too_large")
-    content = encoded.decode("utf-8", errors="replace")
-    return {"path": arguments["path"], "content": content}
+        raise ToolInputError("file_too_large")
+    lines = encoded.decode("utf-8", errors="replace").splitlines(keepends=True)
+
+    window = lines[start_line - 1 :]
+    if max_lines is not None:
+        window = window[:max_lines]
+    kept: list[str] = []
+    size = 0
+    truncated = False
+    for line in window:
+        measured = len(line.encode("utf-8"))
+        if kept and size + measured > _MAX_READ_SLICE_BYTES:
+            truncated = True
+            break
+        kept.append(line)
+        size += measured
+        if size > _MAX_READ_SLICE_BYTES:
+            # One line alone over budget: keep it, but stop and say so rather
+            # than return a fragment that reads like a whole line.
+            truncated = True
+            break
+    result: dict[str, object] = {
+        "path": arguments["path"],
+        "content": "".join(kept),
+        "start_line": start_line,
+        "line_count": len(kept),
+        "total_lines": len(lines),
+    }
+    if kept and start_line + len(kept) <= len(lines):
+        result["next_start_line"] = start_line + len(kept)
+    if truncated:
+        result["truncated"] = True
+    return result
 
 
 def search_files(workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
-    pattern = arguments["pattern"]
+    """Search workspace file contents, or — with no pattern — find files by name.
+
+    Without `pattern` this walks and filters by `glob` alone and never opens a
+    file, which is the only way to answer "where is X" without already knowing
+    a string inside X.
+    """
+    pattern = arguments.get("pattern")
     glob = arguments.get("glob", "*")
     matches: list[dict[str, object]] = []
+    found_paths: list[str] = []
     paths_seen = 0
     bytes_read = 0
     truncated = False
@@ -86,6 +146,12 @@ def search_files(workspace: Path, arguments: dict[str, Any]) -> dict[str, object
                 continue
             relative = path.relative_to(workspace).as_posix()
             if not fnmatch.fnmatch(relative, glob) and not fnmatch.fnmatch(name, glob):
+                continue
+            if pattern is None:
+                found_paths.append(relative)
+                if len(found_paths) >= _MAX_SEARCH_MATCHES:
+                    truncated = True
+                    break
                 continue
             try:
                 size = path.stat().st_size
@@ -116,7 +182,9 @@ def search_files(workspace: Path, arguments: dict[str, Any]) -> dict[str, object
                 break
         if truncated:
             break
-    result: dict[str, object] = {"matches": matches}
+    result: dict[str, object] = (
+        {"matches": matches} if pattern is not None else {"paths": found_paths}
+    )
     if truncated:
         result["truncated"] = True
     return result
@@ -126,6 +194,10 @@ def list_directory(workspace: Path, arguments: dict[str, Any]) -> dict[str, obje
     """List one workspace directory without following symlinks."""
     relative = arguments["path"]
     directory = workspace / relative
+    if not directory.exists():
+        raise ToolInputError("directory_not_found")
+    if not directory.is_dir():
+        raise ToolInputError("not_a_directory")
     entries: list[dict[str, object]] = []
     candidates = list(itertools.islice(directory.iterdir(), _MAX_DIRECTORY_ENTRIES + 1))
     truncated = len(candidates) > _MAX_DIRECTORY_ENTRIES
@@ -184,11 +256,11 @@ def add_duration(_workspace: Path, arguments: dict[str, Any]) -> dict[str, objec
     unit = arguments["unit"]
     duration = timedelta(**{unit: amount})
     if abs(duration) > timedelta(days=365):
-        raise ValueError("duration_out_of_range")
+        raise ToolInputError("duration_out_of_range")
     try:
         result = timestamp + duration
     except OverflowError as error:
-        raise ValueError("timestamp_out_of_range") from error
+        raise ToolInputError("timestamp_out_of_range") from error
     return {
         "timestamp": value,
         "amount": amount,
@@ -212,13 +284,13 @@ def next_occurrence(_workspace: Path, arguments: dict[str, Any]) -> dict[str, ob
         try:
             timestamp = timestamp.astimezone(ZoneInfo(timezone_name))
         except ZoneInfoNotFoundError as error:
-            raise ValueError("invalid_timezone") from error
+            raise ToolInputError("invalid_timezone") from error
     match = _TIME_OF_DAY.match(arguments["time"])
     if match is None:
-        raise ValueError("invalid_time")
+        raise ToolInputError("invalid_time")
     weekday = arguments.get("weekday")
     if weekday is not None and weekday not in _WEEKDAYS:
-        raise ValueError("invalid_weekday")
+        raise ToolInputError("invalid_weekday")
     hour = int(match.group(1))
     minute = int(match.group(2))
     second = int(match.group(3) or 0)
@@ -262,25 +334,30 @@ def _evaluate_expression(node: ast.AST) -> int | float:
         left = _evaluate_expression(node.left)
         right = _evaluate_expression(node.right)
         if isinstance(node.op, ast.Pow) and abs(right) > 12:
-            raise ValueError("exponent_too_large")
+            raise ToolInputError("exponent_too_large")
         value = _BINARY_OPERATORS[type(node.op)](left, right)
     else:
-        raise ValueError("unsupported_expression")
+        raise ToolInputError("unsupported_expression")
     if (
         isinstance(value, complex)
         or (isinstance(value, float) and not math.isfinite(value))
         or abs(value) > _MAX_CALCULATION_ABS
     ):
-        raise ValueError("result_out_of_range")
+        raise ToolInputError("result_out_of_range")
     return value
 
 
 def calculate(_workspace: Path, arguments: dict[str, Any]) -> dict[str, object]:
     """Evaluate bounded arithmetic without names, calls, or code execution."""
     expression = arguments["expression"]
-    tree = ast.parse(expression, mode="eval")
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError as error:
+        # `SyntaxError` carries the offending text in its message, so it is
+        # named rather than surfaced.
+        raise ToolInputError("invalid_expression") from error
     if sum(1 for _ in ast.walk(tree)) > 64:
-        raise ValueError("expression_too_complex")
+        raise ToolInputError("expression_too_complex")
     return {"expression": expression, "result": _evaluate_expression(tree)}
 
 
@@ -295,7 +372,8 @@ def build_registry(
             tool_id="add_duration",
             description=(
                 "Add a relative duration to a timezone-aware RFC3339/ISO 8601 timestamp, such as "
-                "3 minutes to the output of get_current_time. Use this instead of calculate for "
+                "3 minutes to the iso8601 value in the CURRENT INSTANT block, or to the output of "
+                "get_current_time where that tool is offered. Use this instead of calculate for "
                 "duration arithmetic; to reach a specific wall-clock time or weekday, use "
                 "next_occurrence instead. The result is returned at receipt path output.iso8601 "
                 "and its weekday name at output.weekday."
@@ -411,8 +489,9 @@ def build_registry(
                         "type": "string",
                         "maxLength": 128,
                         "description": (
-                            "Timezone-aware RFC3339/ISO 8601 timestamp to search after, usually "
-                            "the output of get_current_time."
+                            "Timezone-aware RFC3339/ISO 8601 timestamp to search after: the "
+                            "iso8601 value in the CURRENT INSTANT block, or the output of "
+                            "get_current_time where that tool is offered."
                         ),
                     },
                     "time": {
@@ -425,8 +504,9 @@ def build_registry(
                         "type": "string",
                         "maxLength": 128,
                         "description": (
-                            "IANA timezone, normally output.timezone from get_current_time. Pass "
-                            "it so dates crossing daylight-saving transitions retain wall time."
+                            "IANA timezone, normally the timezone named in the CURRENT TIME block "
+                            "or output.timezone from get_current_time. Pass it so dates crossing "
+                            "daylight-saving transitions retain wall time."
                         ),
                     },
                 },
@@ -438,13 +518,28 @@ def build_registry(
     registry.register(
         ToolSpec(
             tool_id="read_file",
-            description="Read a UTF-8 text file inside the configured workspace.",
+            description=(
+                "Read a UTF-8 text file inside the configured workspace. Returns the text at "
+                "receipt path output.content, the file's length at output.total_lines, and the "
+                "window actually read at output.start_line and output.line_count. Pass start_line "
+                "and max_lines to read one window of a large file; when more remains, "
+                "output.next_start_line gives the start_line to pass next. Use search_files to "
+                "find a path first — a guessed path fails with invalid_input:file_not_found."
+            ),
             input_schema={
                 "type": "object",
                 "required": ["path"],
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string", "maxLength": 4096, "format": "workspace_path"}
+                    "path": {"type": "string", "maxLength": 4096, "format": "workspace_path"},
+                    "start_line": {
+                        "type": "integer",
+                        "description": "First line to read, 1-based. Defaults to the file start.",
+                    },
+                    "max_lines": {
+                        "type": "integer",
+                        "description": "How many lines to return. Defaults to the whole file.",
+                    },
                 },
             },
             handler=read_file,
@@ -454,14 +549,30 @@ def build_registry(
     registry.register(
         ToolSpec(
             tool_id="search_files",
-            description="Search text files inside the configured workspace.",
+            description=(
+                "Find files in the configured workspace, by name or by content. With glob alone, "
+                "returns the matching paths at receipt path output.paths — this is how to locate "
+                "a file whose contents you do not know. With pattern, returns the matching lines "
+                "at output.matches, each carrying path, line, and text; pattern is matched as "
+                "plain case-sensitive text, not a regular expression. output.truncated marks a "
+                "result cut short by the walk limits."
+            ),
             input_schema={
                 "type": "object",
-                "required": ["pattern"],
                 "additionalProperties": False,
                 "properties": {
-                    "pattern": {"type": "string", "maxLength": 4096},
-                    "glob": {"type": "string", "maxLength": 4096, "format": "workspace_glob"},
+                    "pattern": {
+                        "type": "string",
+                        "maxLength": 4096,
+                        "description": "Literal text to find in file contents. Omit to search by "
+                        "name alone.",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "maxLength": 4096,
+                        "format": "workspace_glob",
+                        "description": "Filename or path pattern, such as *.toml or src/*.py.",
+                    },
                 },
             },
             handler=search_files,

@@ -42,6 +42,44 @@ class ArgumentsInvalidError(ValueError):
     pass
 
 
+# What a builtin may say about an input it cannot use. Closed on purpose: the
+# gateway used to flatten every exception to `execution_error`, which hid these
+# reasons but also kept exception text — filesystem paths, provider bodies —
+# out of model-visible output. Keeping the vocabulary rather than the message
+# preserves the second property while restoring the first. A reason absent from
+# this set is flattened, so adding one is a deliberate edit here.
+TOOL_INPUT_REASONS = frozenset(
+    {
+        "directory_not_found",
+        "duration_out_of_range",
+        "exponent_too_large",
+        "expression_too_complex",
+        "file_not_found",
+        "file_too_large",
+        "invalid_expression",
+        "invalid_line_range",
+        "invalid_time",
+        "invalid_timestamp",
+        "invalid_timezone",
+        "invalid_weekday",
+        "not_a_directory",
+        "not_a_file",
+        "result_out_of_range",
+        "timestamp_out_of_range",
+        "timezone_required",
+        "unsupported_expression",
+    }
+)
+
+
+class ToolInputError(ValueError):
+    """An input fault a caller can correct, named from `TOOL_INPUT_REASONS`."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
     tool_id: str
