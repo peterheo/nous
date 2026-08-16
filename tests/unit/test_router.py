@@ -50,6 +50,28 @@ def test_the_closed_set_is_offered_on_any_substantive_turn():
     assert decide("hi").candidate_tools == []
 
 
+def test_the_turn_does_not_offer_a_tool_for_what_it_was_already_told():
+    """The clock is context, not a capability, so it costs no round.
+
+    `get_current_time` was the most-called tool in production — 124 calls,
+    p50 0.00s — and every one of them spent a whole control round fetching what
+    `grounding_block` and `current_instant_block` had already put in the same
+    prompt: the local date, weekday, timezone, offset, and the sub-second
+    `iso8601` instant. Its only unique field is `utc_iso8601`, which
+    `grounding_block` withholds deliberately, and the CURRENT INSTANT block
+    carries the offset needed to derive it.
+
+    The task loop keeps the tool. There a timestamp must be *citable*, and a
+    context block is not a receipt — this is a chat-turn judgment, and a chat
+    turn has no completion criterion to satisfy.
+    """
+    assert "get_current_time" not in CHAT_TOOLS
+
+    # The two tools that consume a timestamp stay: what changed is where they
+    # are told to get one, not whether the turn can do time arithmetic.
+    assert {"add_duration", "next_occurrence"} <= set(CHAT_TOOLS)
+
+
 @pytest.mark.parametrize(
     "message",
     [

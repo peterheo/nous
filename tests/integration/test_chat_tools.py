@@ -64,7 +64,7 @@ def test_a_turn_chains_tool_calls_and_sees_each_observation(database, fake_llm):
     """The point of the change: round two can act on what round one found."""
     rounds(
         fake_llm,
-        {"action": "call_tool", "tool_id": "get_current_time", "arguments": {"zone": "UTC"}},
+        {"action": "call_tool", "tool_id": "file_info", "arguments": {"path": "notes.txt"}},
         {"action": "call_tool", "tool_id": "calculate", "arguments": {"expression": "2+2"}},
         {"action": "respond", "response": "Told you both."},
     )
@@ -79,7 +79,10 @@ def test_a_turn_chains_tool_calls_and_sees_each_observation(database, fake_llm):
     # The third call carried both observations — the model could not have
     # answered from the first alone.
     final = "\n".join(message["content"] for message in fake_llm.structured_calls[-1][1])
-    assert "get_current_time" in final and "calculate" in final
+    assert "file_info" in final and "calculate" in final
+    # Both must have *run*: a denied tool also names itself in its observation,
+    # so asserting the id alone would pass on two refusals.
+    assert final.count('"ok":true') == 2
 
 
 def test_the_round_budget_is_spent_and_then_the_turn_answers(database, fake_llm):

@@ -18,11 +18,34 @@ _WORD = re.compile(r"[A-Za-z0-9_.-]+")
 # sentence wanted. Adding a member is a capability decision, not a routing
 # tweak: `tests/integration/test_chat_tools.py` re-proves the two policy
 # properties above against the registry.
+#
+# `get_current_time` was removed 2026-08-16. It was the most-called tool in
+# production (124 calls, p50 0.00s) and returned what the same prompt had
+# already stated: `grounding_block` carries the local date, weekday, timezone
+# and offset, `current_instant_block` the sub-second `iso8601`. The tool costs
+# nothing; the *round* costs a generation call, and three of those are all a
+# turn gets. Its one unique field, `utc_iso8601`, is derivable from the instant
+# and its offset. It stays registered and stays in the task loop, where a
+# timestamp has to be citable evidence and a context block is not a receipt.
+#
+# Measured live against the deployed model on a copy of the production
+# database, three runs each, counting `tool_started` per turn:
+#
+#     question                  offered   removed
+#     "what time is it?"        2 rounds  0 rounds
+#     "…in UTC right now?"      3 rounds  3 rounds
+#
+# The UTC row is why the removal is free rather than a trade. Offered the
+# tool, the model calls it two or three times over before answering, so that
+# question already exhausted the budget; removing it changes what the wasted
+# rounds are spent on, not how many there are. Every answer was correct both
+# ways. Do not restore this member on the reasoning that UTC needs a receipt —
+# measure the round count first, because that reasoning was tested here and
+# the numbers did not support it.
 CHAT_TOOLS: tuple[str, ...] = (
     "add_duration",
     "calculate",
     "file_info",
-    "get_current_time",
     "list_directory",
     "next_occurrence",
     "read_file",
