@@ -1,5 +1,90 @@
 # Decisions
 
+## A URL-path hit keeps its result; a credential still costs it (2026-08-16)
+
+The 2026-07-29 repair split the entropy detector's two families — a hashed
+segment in a public URL path is a CDN asset, a bare high-entropy token is the
+credential backstop — and taught `redact` to name them apart and
+`observation._scrub` to weigh them differently. `secrets.check` was left as it
+was, and it cannot express the split: `secrets.py:348` returns
+`SecretMatch("high_entropy")` for a URL-path hit.
+
+`drop_redacted_results` was the one caller deciding **drop or keep** from
+`check`. So the family the earlier repair had declared harmless still cost a
+whole result, and for a provider returning one result — `get_contents` on one
+URL — cost the entire call, since the gateway turns an empty results list into
+`{"redacted": True}`. `trace_ef0adc97` (2026-08-15) lost a page to one asset
+URL, which killed the evidence path its completion criterion cited and parked
+the task on `guidance_requested`; three successful scrapes in the same task
+could not substitute, because the criterion named the dead receipt.
+`secret_detected` was 48% of all tool failures across the production record.
+
+**The declined alternative was reusing `_scrub` per item unchanged.** It is
+the obvious move — it makes one item's verdict follow exactly the rules a whole
+body already gets, and it deletes the duplicated logic. It was implemented
+first, and its test went green with an AWS-key item **kept**, redacted in
+place. That is what `_scrub` correctly does for a whole body, and it is a
+widening of the secret policy on a security boundary, well past the fault being
+repaired.
+
+So the kept path is narrower than the whole-body policy on purpose: an item
+survives only when its every hit is the URL-path family. Any credential-family
+hit drops the item entire, as does anything `_scrub` fails outright, which
+keeps the gateway's empty-list hard fail reachable. A `results[]` body can
+afford to lose one item and keep the rest usable; that asymmetry is the reason
+the stricter rule exists, and it is worth keeping.
+
+`drop_redacted_results` returns `ResultsFilter` rather than a 3-tuple so the
+gateway can audit both halves. An item kept through an in-place redaction
+arrives at `normalize` already clean, so its own scrub reports nothing and the
+redaction would otherwise never be recorded.
+
+Related, and not spec-governed but model-visible: a builtin's input fault now
+reaches the receipt as `invalid_input:<reason>` drawn from a closed vocabulary
+(`registry.TOOL_INPUT_REASONS`). The previous flattening to `execution_error`
+hid ten reasons written to say what to fix, but it was also what kept exception
+text — filesystem paths, provider bodies — out of a model-visible receipt. A
+reason outside the set still flattens, so both properties hold.
+
+## The clock is context, so the chat turn stops offering it as a tool (2026-08-16)
+
+`get_current_time` was the most-called tool in the system: 124 calls, p50
+0.00 s. Every one spent a control round fetching what the same prompt had
+already stated — `grounding_block` carries the local date, weekday, timezone
+and offset, `current_instant_block` the sub-second `iso8601`. Its only unique
+field is `utc_iso8601`, which `grounding_block` withholds deliberately
+(`temporal.py:65-70`, the 2026-07-29 two-day error) and which the instant's
+offset makes derivable.
+
+`CHAT_TOOLS` membership is BUILD_SPEC §6.1 step 2 and a capability decision, so
+this is recorded rather than treated as a routing tweak. The removal is
+**chat-scoped**: the task loop keeps the tool, because there a timestamp must
+be citable receipt evidence and a context block is not a receipt. A chat turn
+has no completion criterion to satisfy.
+
+Measured live against the deployed model on a copy of the production database,
+three runs each, counting `tool_started` per turn:
+
+| question | offered | removed |
+| --- | --- | --- |
+| "what time is it?" | 2 rounds | **0 rounds** |
+| "…in UTC right now?" | 3 rounds | 3 rounds |
+
+The UTC row is the whole decision, and it inverted the first reading of the
+probe. Seeing three `add_duration` rounds after the removal looked like a
+regression until the baseline was actually measured rather than assumed:
+offered the tool, the model calls it two or three times before answering, so
+that question already exhausted the budget. The removal changes what the wasted
+rounds are spent on, not how many there are, and buys the common case two
+rounds back. Every answer was correct in both configurations.
+
+`add_duration` and `next_occurrence` now name the CURRENT INSTANT block as a
+timestamp source alongside `get_current_time`, because one flow has the tool
+and the other does not.
+
+Do not restore this member on the reasoning that UTC needs a receipt. That
+reasoning was tested here and the round counts did not support it.
+
 ## A fix list is not a trust ledger, so feedback gets its own table (2026-08-16)
 
 Nous is used every day and the moments it answers wrong, picks the wrong tool,

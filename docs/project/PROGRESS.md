@@ -1,5 +1,56 @@
 # Progress
 
+## Five tool-layer faults found by reading the call record (2026-08-16)
+
+Asked what would make the tools more effective, the answer came from the
+production `events` table rather than the source tree: 650 `tool_started` rows
+since 2026-07-18. Every fault below had a green test proving the mechanism it
+had rather than the outcome it produced, which is why none was visible offline.
+
+`secret_detected` was 48% of all tool failures (28 of 58). `secrets.redact`
+tells a hashed CDN asset path apart from a credential and `_scrub` has weighed
+them differently since 2026-07-29, but `secrets.check` collapses both into
+`high_entropy`, and `drop_redacted_results` was the one caller making a *drop*
+decision from `check`. For a provider returning a single result the item drop
+empties the list and the whole call fails: `trace_ef0adc97` lost an
+`mcp.exa.get_contents` page to one asset URL, killed the evidence path its
+criterion cited, and parked the task on `guidance_requested` after two rejected
+revisions — while three successful scrapes sat in the same task. Items whose
+every hit is the URL-path family are now redacted in place and kept. Anything
+credential-family still drops entire; reusing `_scrub` verbatim was written
+first and rejected, because its test went green with an AWS-key item *kept*.
+
+`gateway._failure_reason` flattened every builtin's named error to
+`execution_error`, so ten reasons written to say what to fix never reached the
+model — `read_file` is 0 for 3 all time, and on 2026-08-10 spent all three
+rounds of one turn learning nothing. Input faults now surface as
+`invalid_input:<reason>` from a closed vocabulary; a reason outside it still
+flattens, because that flattening is also what keeps paths and provider bodies
+out of a model-visible receipt.
+
+`get_current_time` was the most-called tool in the system (124 calls, p50
+0.00 s) and returned what `grounding_block` and `current_instant_block` had
+already put in the same prompt. Removed from `CHAT_TOOLS` only — the task loop
+needs a citable receipt and a context block is not one. Measured live on a copy
+of the production database: "what time is it?" went from 2 rounds to 0, and the
+UTC question stayed at 3 either way, because offered the tool the model calls
+it two or three times before answering. The first reading of that probe looked
+like a regression; it was an assumed baseline rather than a measured one.
+
+Two smaller ones: the four gateway tool events now carry `task_id`, which the
+column always had and which every finding here had to be reconstructed without;
+and `read_file` gained `start_line`/`max_lines` with `total_lines` and
+`next_start_line`, while `search_files` made `pattern` optional so a file can
+be found by name. Both file tools' descriptions were rewritten — the time tools
+were rewritten after live failures and the file tools never were, and the file
+tools are the ones failing.
+
+Removed: the `secrets.check`-based drop test in `drop_redacted_results`, a
+second redaction path beside `_scrub` that could not ask the right question.
+Left open and recorded in the build-history entry: the model repeats an
+identical tool call two or three times per turn (pre-existing, visible in every
+measurement including the baseline, and probably now the largest waste left).
+
 ## Marking an interaction wrong now leaves a durable fix list (2026-08-16)
 
 The best evidence about what to repair is produced constantly during ordinary

@@ -245,6 +245,32 @@ skill has each registration point and what it rejects.
   decision, asked again after each result — not widening the schema.
 - Before agreeing an external provider is at fault, measure our own layer — the
   secret detector once scored ordinary markdown links as credentials.
+- **A repair that teaches one reader a distinction must find every reader.**
+  2026-07-29 split the entropy families and taught `secrets.redact` and
+  `observation._scrub`; `secrets.check` was left collapsing both into
+  `high_entropy`, and `drop_redacted_results` was the one caller deciding
+  drop-or-keep from `check`. So the family already declared harmless still cost
+  a whole result — and for a provider returning *one* result, the whole call,
+  then the evidence path its criterion cited, then the task. Ask which callers
+  consume the vocabulary you just widened, especially any that make a
+  destructive decision from a narrower one.
+- **A failure reason the caller cannot act on buys nothing.** The gateway
+  flattened every builtin error to `execution_error`, so ten reasons written to
+  name the broken argument never arrived; `read_file` went 0 for 3 and once
+  spent every round of a turn re-guessing. The flattening was still doing real
+  work — exception text carries paths and provider bodies — so the fix is a
+  closed vocabulary, not the message: name the fault, never with arbitrary
+  text.
+- **Measure the baseline before calling something a regression.** Removing the
+  most-called tool made the UTC question spend three rounds on `add_duration`,
+  which read as a clear regression until the before-case was measured and
+  turned out to be three rounds as well. Offered a tool, this model often calls
+  it two or three times before answering. A round count you assumed is not a
+  round count.
+- **The events table answers "is this working" and the source tree does not.**
+  Five tool-layer faults sat behind green tests, each proving the mechanism it
+  had rather than the outcome it produced. `secret_detected` was 48% of all
+  tool failures and nothing offline could have said so.
 - **A prompt change is not done until it is probed live** (`pytest -m live
   tests/live/test_chat_probes.py`). Three shipped in one day with the suite
   green — the fake LLM answers what it was scripted to answer, so offline

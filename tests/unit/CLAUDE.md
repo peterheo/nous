@@ -54,6 +54,18 @@ guarantee is stated *once* so higher layers do not have to restate it.
     compared as integers because above 2**53 distinct integers share one
     float. The proposal schema has no free-text field, so the stored sentence
     is rendered from the receipt and never carries model text.
+13. **A tool failure names what the caller can change.** An input fault comes
+    back as `invalid_input:<reason>` drawn from a closed vocabulary
+    (`registry.TOOL_INPUT_REASONS`); everything unclassified stays
+    `execution_error`, because an exception message can carry a path or a
+    provider body and the reason is model-visible. Both halves are the
+    invariant: naming the fault, and never naming it with arbitrary text.
+14. **A workspace read is requestable and resumable, and a file can be found
+    by name.** A window states `total_lines` and, while more remains,
+    `next_start_line`; a truncation the caller cannot act on is the flag that
+    turns "I saw part of it" into a confident wrong answer. `search_files`
+    without a pattern answers "where is X" without needing a string from
+    inside X.
 
 ## What to test
 
@@ -91,8 +103,15 @@ unknown tool, loud exhaustion.
 ## Budget
 
 **~45 test functions.** Roughly: context 13, registry policy 12, secrets 7
-(each parametrized over its corpus), router 6, model boundary 4, receipts 3,
-observation 3, answer claims 6. The answer-claim set was added on 2026-08-08
+(each parametrized over its corpus), router 7, model boundary 4, receipts 3,
+observation 5, answer claims 6, tool failures 4, workspace tools 6. The last
+two sets and the extra observation and router cases were added on 2026-08-16
+with invariants 13 and 14, from a sweep of the production `events` record:
+`secret_detected` was 48% of all tool failures, `read_file` was 0 for 3, and
+the most-called tool in the system returned what the same prompt had already
+stated. None of it was visible offline, because every one of those paths had a
+green test proving the mechanism it had rather than the outcome it produced.
+The answer-claim set was added on 2026-08-08
 with invariant 12: `harness/memory/answers.py` is named in the root CLAUDE.md
 for two hard rules and no test imported it, so making arbitrary strings citable
 as text — model prose entering memory as a user-trusted fact — passed the whole
