@@ -1,5 +1,32 @@
 # Progress
 
+## An expired task no longer strands its pending action (2026-08-16)
+
+Surfaced while clearing Phase 13's M50 entry gate, which requires a green prior
+suite. `test_task_properties.py` failed on `planning → commit_plan → dispatch →
+force_expire`: the task reached `expired` still holding `pending_action_id`.
+Pre-existing and intermittent — hypothesis has to generate that sequence to see
+it — and now cached, so it replays.
+
+`cancel` distinguishes a tool already in the network, which is not killed
+because its completion boundary discards the result, from an action waiting
+only on confirmation, which never started and is cancelled on the spot.
+`force_expire` had neither branch. The second case strands the action: a
+terminal task dispatches nothing and no completion boundary is coming, so it
+sits `pending` forever, against `tests/store/CLAUDE.md` invariant 5.
+
+The distinction now lives in one function that both exits call rather than
+being copied into the second — two sites encoding the same rule is what
+produced the bug. Chasing the remaining readers found the spec-governed half:
+the completion boundary tested `status == "cancelled"` at two sites, so a tool
+returning after its task *expired* stored its receipt and settled `completed`.
+Both now go through one predicate, and a late result is discarded whichever way
+the task exited. `tests/store/test_tasks.py` gains the deterministic twin of
+the existing cancellation test — red first, on the right assertion — because a
+fault only a random sequence can reproduce has not been located.
+
+Nothing was removed; 726 passed, both lint gates clean.
+
 ## M49 — Phase 13 ratified: Nous may edit code and run sandboxed commands (2026-08-16)
 
 Governance only; no code. Peter directed that Nous be given coding

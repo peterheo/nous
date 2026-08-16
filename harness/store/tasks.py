@@ -549,6 +549,48 @@ def transition(
     raise AssertionError("unreachable")
 
 
+def _abandons_in_flight_tool(status: str) -> bool:
+    """Whether a task in this status discards the result of a tool still running.
+
+    Cancellation and expiry are the two exits that can race a tool already in
+    the network — the same pair `_settle_pending_action_on_exit` leaves the
+    pointer standing for. When such a tool finally returns, the task is
+    terminal, the result is unwanted, and the receipt MUST NOT be stored.
+    """
+    return status in {"cancelled", "expired"}
+
+
+def _settle_pending_action_on_exit(
+    connection: sqlite3.Connection,
+    task_id: str,
+    *,
+    pending_action_id: str | None,
+    status: str,
+) -> None:
+    """Settle the in-flight action as a task leaves for a terminal state.
+
+    A tool already in the network is not killed: the pointer survives so its
+    completion boundary can discard the result, and nothing new can dispatch
+    because the task is already terminal. An action waiting only for user
+    confirmation never started, so it is cancelled here — leaving it `pending`
+    under a terminal task strands it, because no completion boundary is coming
+    and a terminal task dispatches nothing.
+
+    Both `cancel` and `force_expire` route through this. They encoded the same
+    distinction separately once and only `cancel` ever learned it, which
+    `tests/store/test_task_properties.py` found as an `expired` task still
+    holding a pointer. One site owns it now.
+    """
+    if pending_action_id is None or status == "waiting_for_tool":
+        return
+    connection.execute(
+        "UPDATE actions SET status = 'cancelled', updated_at = ? "
+        "WHERE action_id = ? AND status = 'pending'",
+        (utc_now(), pending_action_id),
+    )
+    connection.execute("UPDATE tasks SET pending_action_id = NULL WHERE task_id = ?", (task_id,))
+
+
 def force_expire(database: Database, task_id: str, *, trace_id: str, result: str) -> Task:
     """Expire any non-terminal task at a boundary, as required by §6.1."""
     now = utc_now()
@@ -563,6 +605,12 @@ def force_expire(database: Database, task_id: str, *, trace_id: str, result: str
             "UPDATE tasks SET status = 'expired', result = ?, version = version + 1, "
             "updated_at = ? WHERE task_id = ?",
             (result, now, task_id),
+        )
+        _settle_pending_action_on_exit(
+            connection,
+            task_id,
+            pending_action_id=row["pending_action_id"],
+            status=previous,
         )
         events.append(
             connection,
@@ -1892,7 +1940,7 @@ def complete_action_batch(
         ).fetchone()
         if task_row is None:
             raise TaskNotFound(rows[0]["task_id"])
-        cancelled = task_row["status"] == "cancelled"
+        cancelled = _abandons_in_flight_tool(task_row["status"])
         if not cancelled and (
             task_row["status"] != "waiting_for_tool"
             or task_row["pending_action_id"] != rows[0]["action_id"]
@@ -1943,7 +1991,7 @@ def complete_action(
             task_row=task_row,
             trace_id=trace_id,
             now=now,
-            cancelled=task_row["status"] == "cancelled",
+            cancelled=_abandons_in_flight_tool(task_row["status"]),
             distill=frozenset({action_id}) if distill_action else frozenset(),
         )
         updated = connection.execute(
@@ -2270,18 +2318,12 @@ def cancel(database: Database, task_id: str, *, trace_id: str) -> Task:
     current = get(database, task_id)
 
     def cancel_pending(connection: sqlite3.Connection) -> None:
-        # A running tool is not killed. Its completion boundary will discard
-        # the result and clear the pointer. An action waiting only for user
-        # confirmation has not started and can be cancelled immediately.
-        if current.pending_action_id is not None and current.status != "waiting_for_tool":
-            connection.execute(
-                "UPDATE actions SET status = 'cancelled', updated_at = ? "
-                "WHERE action_id = ? AND status = 'pending'",
-                (utc_now(), current.pending_action_id),
-            )
-            connection.execute(
-                "UPDATE tasks SET pending_action_id = NULL WHERE task_id = ?", (task_id,)
-            )
+        _settle_pending_action_on_exit(
+            connection,
+            task_id,
+            pending_action_id=current.pending_action_id,
+            status=current.status,
+        )
 
     cancelled = transition(
         database,

@@ -102,12 +102,15 @@ def _assert_invariants(database, task_id: str, previous: tasks.Task) -> tasks.Ta
 
     assert task.status in tasks.LEGAL_TRANSITIONS, f"undeclared status {task.status!r}"
 
-    # A finished task has nothing left in flight. The one documented
-    # exception is a cancellation that raced a tool already in the network:
-    # the pointer survives so its completion boundary can discard the
-    # result, and nothing new can dispatch because the task is terminal.
+    # A finished task has nothing left in flight. The documented exception is
+    # an exit that raced a tool already in the network: the pointer survives
+    # so its completion boundary can discard the result, and nothing new can
+    # dispatch because the task is terminal. Both exits that can race a
+    # running tool qualify — cancellation and expiry — and they share one
+    # cleanup (`tasks._settle_pending_action_on_exit`). A pointer surviving
+    # any *other* terminal status is a stranded action.
     if task.status in tasks.TERMINAL_STATUSES and task.pending_action_id is not None:
-        assert task.status == "cancelled"
+        assert task.status in {"cancelled", "expired"}
 
     if task.pending_action_id is not None:
         pending = actions[task.pending_action_id]

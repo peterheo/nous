@@ -472,6 +472,49 @@ def test_cancelling_stops_a_waiting_action_but_lets_a_running_tool_finish(
     assert settled.receipt is None
 
 
+def test_expiring_settles_a_waiting_action_but_lets_a_running_tool_finish(
+    database, running, trace_id, step_id
+):
+    """`force_expire` owes the same pending-action cleanup as `cancel`.
+
+    Found by `test_task_properties.py` as `expired` retaining a pointer.
+    Expiry races an in-flight tool exactly the way cancellation does, so the
+    running-tool half is deliberate — but an action parked on confirmation
+    never started, and leaving it `pending` under a terminal task strands it:
+    nothing dispatches from a terminal task, and no completion boundary is
+    coming to settle it.
+    """
+    waiting = dispatch(database, running.task_id, trace_id, step_id, requires_confirmation=True)
+    tasks.force_expire(database, running.task_id, trace_id=trace_id, result="deadline")
+
+    assert tasks.get_action(database, waiting.action_id).status == "cancelled"
+    assert tasks.get(database, running.task_id).pending_action_id is None
+
+    other = tasks.create(database, goal="Other", budgets=BUDGETS, trace_id=trace_id)
+    tasks.transition(database, other.task_id, "planning", trace_id=trace_id)
+    tasks.commit_plan(
+        database,
+        other.task_id,
+        [{"description": "Fetch", "tools": ["web_fetch"], "completion_criteria": []}],
+        trace_id=trace_id,
+    )
+    in_flight = dispatch(
+        database,
+        other.task_id,
+        trace_id,
+        tasks.active_step(database, other.task_id).step_id,
+        idempotency_key="idem_other_expire",
+    )
+    tasks.force_expire(database, other.task_id, trace_id=trace_id, result="deadline")
+
+    assert tasks.get_action(database, in_flight.action_id).status == "pending"
+    settled = tasks.complete_action(
+        database, in_flight.action_id, receipt={"leaked": True}, ok=True, trace_id=trace_id
+    )
+    assert settled.status == "cancelled"
+    assert settled.receipt is None
+
+
 # --------------------------------------------------------------------------
 # Confirmation binding
 # --------------------------------------------------------------------------

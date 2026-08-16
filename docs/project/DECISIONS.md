@@ -1,5 +1,48 @@
 # Decisions
 
+## An expired task settles its pending action, and discards a late tool result (2026-08-16)
+
+`tests/store/test_task_properties.py` failed on a four-step sequence —
+`planning`, `commit_plan`, `dispatch`, `force_expire` — leaving a task
+`expired` while still holding `pending_action_id`. Pre-existing, and found only
+because hypothesis happens to generate that sequence; the counterexample is now
+cached, so it replays.
+
+`cancel` carries a deliberate two-branch policy (`store/tasks.py`): a tool
+already in the network is not killed, because its completion boundary discards
+the result and clears the pointer, while an action waiting only on confirmation
+never started and is cancelled immediately. `force_expire` had **neither**
+branch, so both cases left a `pending` action under a terminal task. The second
+case is the real defect: nothing dispatches from a terminal task and no
+completion boundary is coming, so that action can never settle. This violates
+`tests/store/CLAUDE.md` invariant 5 — the pointer is set and cleared in the
+same transaction as the status it implies.
+
+Repaired, not patched: the distinction now lives in one function,
+`_settle_pending_action_on_exit`, which `cancel` and `force_expire` both call.
+Copying the branch into `force_expire` was declined — two sites encoding the
+same distinction is precisely what produced this, and the second site is
+exactly what CLAUDE.md's "a repair that teaches one reader a distinction must
+find every reader" warns about.
+
+**A second reader was found, and it is the spec-governed half.** The completion
+boundary computed `cancelled = task_row["status"] == "cancelled"` at two sites,
+so a tool returning after its task *expired* stored its receipt and settled
+`completed`. An expired task's late result is as unwanted as a cancelled one's.
+Both sites now call `_abandons_in_flight_tool(status)`; the action settles
+`cancelled` with `receipt = None` and an `action_denied` event, matching
+cancellation exactly. This is a behavior change in receipt handling, which is
+why it is recorded here and not only in `PROGRESS.md`.
+
+The property test's invariant was too narrow and was widened with it: a
+terminal task may hold a pointer when it is `cancelled` **or** `expired` — the
+two exits that can race a running tool — and a pointer under any other terminal
+status remains a stranded action and still fails. `tests/store/test_tasks.py`
+gains the deterministic pair of the existing cancellation test, because a
+repair that only a random sequence can falsify has not been located.
+
+Nothing was removed. 726 passed, `ruff check` and `ruff format --check` clean.
+
 ## Phase 13 ratified: Nous may edit code and run sandboxed commands (2026-08-16)
 
 Peter directed that Nous be given coding capabilities. Executed as the M17
