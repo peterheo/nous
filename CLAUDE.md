@@ -14,7 +14,7 @@ History, dates, and rationale live in `docs/project/DECISIONS.md`,
    stop-line amendments its §0.2 names exhaustively — every bullet not named
    there remains in force. `BUILD_SPEC_MOBILE.md` sits at this level too but is
    not a phase: it is normative for mobile-interface scope only and governs two
-   codebases — MB1–MB2 here, MB3–MB8 in `nous-mobile`. Its §0.2 amends six
+   codebases — MB1–MB2 here, MB3–MB9 in `nous-mobile`. Its §0.2 amends six
    of its *own* §9 lines (four 2026-08-09, one 2026-08-15, one 2026-08-16)
    and no other spec's, ever.
 2. `docs/design/cognitive_agent_harness_design_v7.md` — rationale only.
@@ -168,6 +168,8 @@ attached.
 | Mobile MB7 | built 2026-08-09 — app creates tasks (`POST /task`, already companion-classed); no harness change, §0.2 untouched | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 | Voice I/O | harness + mobile implementation in working trees; app offline green, harness contract/live gates pending | `BUILD_SPEC_MOBILE.md` §5.4, §9 |
 | Mobile MB8 | built 2026-08-15 — harness + CLI live-verified; app half offline green, device spike owed | `BUILD_SPEC_MOBILE.md` §9, `BUILD_SPEC.md` §6.1 |
+| Mobile MB9 | built 2026-08-15, app-side only — the in-flight conversation moves above the navigator so a tab switch or auto-lock no longer discards it. In memory only; a cold launch is still a new session. No route, no harness change, §0.2 untouched | `BUILD_SPEC_MOBILE.md` §6.2, §9 |
+| Fix list | built 2026-08-16 — `/wrong` and the app file feedback; escalation into Phase 9 evidence stays operator-only. `POST /feedback` is the sixth §0.2 amendment | `BUILD_SPEC_MOBILE.md` §5.1, §0.2 |
 
 Before writing or enabling anything in a phase's scope, load the
 `phase-posture` skill and that spec's §9.
