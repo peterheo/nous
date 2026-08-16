@@ -25,10 +25,12 @@ from harness.tools.credentials import (
 )
 from harness.tools.egress import EgressDenied, EgressExecutor
 from harness.tools.external import ExternalRequest
-from harness.tools.observation import drop_redacted_results
+from harness.tools.observation import ResultsFilter, drop_redacted_results
 from harness.tools.receipts import receipt_envelope
 from harness.tools.registry import (
+    TOOL_INPUT_REASONS,
     ArgumentsInvalidError,
+    ToolInputError,
     ToolRegistry,
     ToolSpec,
     reset_cancellation_event,
@@ -154,6 +156,17 @@ def _redact_gmail_listing_fields(envelope: Any) -> tuple[Any, int, list[str]]:
     )
 
 
+def _results_are_empty(body: Any) -> bool:
+    """Whether a scrubbed results body has nothing left to return.
+
+    Both container shapes `observation._results_container` recognizes, in one
+    place: the MCP branch tested both and the HTTP branch indexed `["results"]`
+    unconditionally, which would raise on the bare-list shape rather than fail
+    the observation closed.
+    """
+    return body == [] or (isinstance(body, dict) and body.get("results") == [])
+
+
 def _contains_symlink(workspace: Path, relative: Path) -> bool:
     current = workspace
     for part in relative.parts:
@@ -218,6 +231,11 @@ def _failure_reason(error: Exception) -> str:
         if "mcp_server_removed" in text:
             return "mcp_server_removed"
         return "mcp_error"
+    # Last, and only for the closed vocabulary: a reason outside it falls
+    # through to the opaque name rather than carrying the exception's text into
+    # a model-visible receipt.
+    if isinstance(error, ToolInputError) and error.reason in TOOL_INPUT_REASONS:
+        return f"invalid_input:{error.reason}"
     return "execution_error"
 
 
@@ -427,11 +445,13 @@ class ToolGateway:
         *,
         trace_id: str,
         session_id: str | None,
+        task_id: str | None = None,
     ) -> ToolResult:
         reason = _failure_reason(error)
         self._event(
             trace_id=trace_id,
             session_id=session_id,
+            task_id=task_id,
             event_type="tool_failed",
             payload={"reason": reason, "tool_id": tool_id},
         )
@@ -439,6 +459,7 @@ class ToolGateway:
             self._event(
                 trace_id=trace_id,
                 session_id=session_id,
+                task_id=task_id,
                 event_type="mcp_unsupported_server_request",
                 payload={"tool_id": tool_id},
             )
@@ -466,11 +487,12 @@ class ToolGateway:
                 idempotency_key=idempotency_key,
             )
         except _AdmissionDeniedError as denial:
-            return self._deny(tool_id, denial.reason, trace_id, session_id)
+            return self._deny(tool_id, denial.reason, trace_id, session_id, task_id=task_id)
 
         self._event(
             trace_id=trace_id,
             session_id=session_id,
+            task_id=task_id,
             event_type="tool_started",
             payload={"tool_id": tool_id},
         )
@@ -485,7 +507,9 @@ class ToolGateway:
                 idempotency_key=idempotency_key,
             )
         except Exception as error:
-            return self._fail(tool_id, error, trace_id=trace_id, session_id=session_id)
+            return self._fail(
+                tool_id, error, trace_id=trace_id, session_id=session_id, task_id=task_id
+            )
 
         normalized = observation.normalize(
             output,
@@ -508,6 +532,7 @@ class ToolGateway:
         self._event(
             trace_id=trace_id,
             session_id=session_id,
+            task_id=task_id,
             event_type="tool_failed" if normalized.failure_reason else "tool_completed",
             payload=(
                 {"reason": normalized.failure_reason, "tool_id": tool_id}
@@ -592,30 +617,26 @@ class ToolGateway:
                             "patterns": sorted(set(patterns)),
                         },
                     )
-            filtered, dropped, patterns = drop_redacted_results(envelope)
-            if dropped:
-                self._event(
-                    trace_id=trace_id,
-                    session_id=session_id,
-                    task_id=task_id,
-                    event_type="tool_result_redacted",
-                    payload={
-                        "tool_id": spec.tool_id,
-                        "dropped": dropped,
-                        "patterns": sorted(set(patterns)),
-                    },
-                )
-                remaining = filtered.get("mcp_result")
-                if remaining == [] or (
-                    isinstance(remaining, dict) and remaining.get("results") == []
-                ):
-                    return {
-                        "redacted": True,
-                        "secret_pattern": patterns[0],
-                        "_mcp_tool_error": result.is_error,
-                    }
-                envelope = filtered
-            return envelope
+            scrubbed = drop_redacted_results(
+                envelope, max_redactions=self.max_observation_redactions
+            )
+            self._audit_results_filter(
+                scrubbed,
+                tool_id=spec.tool_id,
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+            )
+            if scrubbed.dropped and _results_are_empty(scrubbed.output.get("mcp_result")):
+                return {
+                    "redacted": True,
+                    "secret_pattern": scrubbed.dropped_patterns[0],
+                    "_mcp_tool_error": result.is_error,
+                }
+            # Unconditional: items kept through an in-place redaction change the
+            # envelope without dropping anything, and returning the original
+            # here would hand the model back the text just scrubbed out of it.
+            return scrubbed.output
         if not isinstance(request, ExternalRequest):
             raise TypeError("external handler must return ExternalRequest or McpRequest")
         if self.egress is None:
@@ -660,31 +681,27 @@ class ToolGateway:
         if credential:
             serialized = serialized.replace(credential, "[REDACTED]")
             output = json.loads(serialized)
-        # A detector hit inside one results[] item costs that item, not the
-        # tool: the dirty item is dropped before the envelope scan so clean
-        # siblings stay usable evidence. Nothing redacted is ever returned.
-        filtered, dropped, patterns = drop_redacted_results(output)
-        if dropped:
-            if not filtered["body"]["results"]:
-                return {
-                    "redacted": True,
-                    "secret_pattern": patterns[0],
-                    "status_code": response.status_code,
-                }
-            output = filtered
-            serialized = json.dumps(output, ensure_ascii=False, default=str)
-            self._event(
-                trace_id=trace_id,
-                session_id=session_id,
-                task_id=task_id,
-                event_type="tool_result_redacted",
-                payload={
-                    "tool_id": spec.tool_id,
-                    "dropped": dropped,
-                    "patterns": sorted(set(patterns)),
-                },
-            )
-        return output
+        # A credential inside one results[] item costs that item, not the tool:
+        # the dirty item is dropped before the envelope scan so clean siblings
+        # stay usable evidence. An item whose only hits are hashed URL paths is
+        # kept with those spans redacted — nothing detector-matched is ever
+        # returned either way, but a CDN asset no longer costs the result it
+        # was printed in.
+        scrubbed = drop_redacted_results(output, max_redactions=self.max_observation_redactions)
+        self._audit_results_filter(
+            scrubbed,
+            tool_id=spec.tool_id,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        )
+        if scrubbed.dropped and _results_are_empty(scrubbed.output.get("body")):
+            return {
+                "redacted": True,
+                "secret_pattern": scrubbed.dropped_patterns[0],
+                "status_code": response.status_code,
+            }
+        return scrubbed.output
 
     async def verify_action(
         self,
@@ -788,10 +805,59 @@ class ToolGateway:
         )
         return {"verdict": verdict, "evidence": normalized.output}
 
-    def _deny(self, tool_id: str, reason: str, trace_id: str, session_id: str | None) -> ToolResult:
+    def _audit_results_filter(
+        self,
+        scrubbed: ResultsFilter,
+        *,
+        tool_id: str,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+    ) -> None:
+        """Record both halves of a results[] scrub.
+
+        The dropped items and the hits inside kept ones are different facts and
+        neither implies the other. A kept item arrives at `normalize` already
+        clean, so its redaction would go unrecorded if this did not state it.
+        """
+        if scrubbed.dropped:
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+                event_type="tool_result_redacted",
+                payload={
+                    "tool_id": tool_id,
+                    "dropped": scrubbed.dropped,
+                    "patterns": sorted(set(scrubbed.dropped_patterns)),
+                },
+            )
+        if scrubbed.redacted:
+            self._event(
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+                event_type="tool_tokens_redacted",
+                payload={
+                    "tool_id": tool_id,
+                    "count": scrubbed.redacted,
+                    "patterns": sorted(set(scrubbed.redacted_patterns)),
+                },
+            )
+
+    def _deny(
+        self,
+        tool_id: str,
+        reason: str,
+        trace_id: str,
+        session_id: str | None,
+        *,
+        task_id: str | None = None,
+    ) -> ToolResult:
         self._event(
             trace_id=trace_id,
             session_id=session_id,
+            task_id=task_id,
             event_type="tool_denied",
             payload={"reason": reason, "tool_id": tool_id},
         )

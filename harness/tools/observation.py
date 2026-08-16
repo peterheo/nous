@@ -26,11 +26,30 @@ from harness.memory import secrets
 
 __all__ = [
     "Normalized",
+    "ResultsFilter",
     "cap_output",
     "drop_redacted_results",
     "normalize",
     "redact_observation",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ResultsFilter:
+    """What scrubbing a results[] body cost it, split by what the caller does.
+
+    ``dropped`` items are gone and are evidence of a credential; the gateway
+    fails the call when nothing survives them. ``redacted`` counts hits inside
+    items that were *kept*, which would otherwise go unaudited: the items reach
+    :func:`normalize` already clean, so its own scrub finds nothing left to
+    report.
+    """
+
+    output: Any
+    dropped: int
+    dropped_patterns: list[str]
+    redacted: int
+    redacted_patterns: list[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,31 +150,59 @@ def cap_output(output: Any, limit: int) -> tuple[Any, bool]:
     return {"preview": source[:low]}, True
 
 
-def drop_redacted_results(output: Any) -> tuple[Any, int, list[str]]:
-    """Split detector hits out of a results[] body: (filtered output, dropped, patterns)."""
+def drop_redacted_results(output: Any, *, max_redactions: int) -> ResultsFilter:
+    """Scrub a results[] body item by item, dropping only what fails closed.
+
+    Each item is put through the same :func:`_scrub` the whole body gets, so
+    one item's verdict is decided by the same rules as any other output. That
+    is the point: this used to ask ``secrets.check``, which names both entropy
+    families ``high_entropy`` and so cannot tell a hashed CDN asset path from a
+    credential — the distinction `redact` draws and `_scrub` has weighed since
+    2026-07-29. Asking the question that cannot express it dropped whole pages
+    for one asset URL, and a provider returning a single result (a
+    `get_contents` on one URL) had its entire call fail as a result.
+
+    Only the URL-path family buys an item its life. An item whose every hit is
+    a hashed path or an opaque query value is kept *redacted*, never whole. Any
+    credential-family hit still drops the item entire, as does anything
+    `_scrub` fails outright — this stays stricter than the whole-body policy,
+    which would merely redact that credential in place, because a results[]
+    body can afford to lose one item and keep the rest usable. Dropping is
+    what keeps the gateway's empty-list hard fail reachable.
+    """
     found = _results_container(output)
     if found is None:
-        return output, 0, []
+        return ResultsFilter(output, 0, [], 0, [])
     container, body, results = found
-    direct_list = body is None
     kept: list[Any] = []
-    patterns: list[str] = []
+    dropped_patterns: list[str] = []
+    redacted_count = 0
+    redacted_patterns: list[str] = []
     for item in results:
-        match = secrets.check(json.dumps(item, ensure_ascii=False, default=str))
-        if match is None:
-            kept.append(item)
-        else:
-            patterns.append(match.pattern)
-    if not patterns:
-        return output, 0, []
-    if direct_list:
-        filtered = {**output, container: kept, "redacted_results": len(patterns)}
+        scrubbed, failed, count, patterns = _scrub(item, max_redactions=max_redactions)
+        evidence = [pattern for pattern in patterns if pattern != secrets.URL_PATH_ENTROPY]
+        if failed or evidence:
+            dropped_patterns.extend(evidence or patterns or ["unknown"])
+            continue
+        kept.append(scrubbed)
+        redacted_count += count
+        redacted_patterns.extend(patterns)
+    if not dropped_patterns and not redacted_count:
+        return ResultsFilter(output, 0, [], 0, [])
+    # `redacted_results` sits beside the list it describes: at the top level
+    # when the container *is* the list, inside the body when it wraps one.
+    if body is None:
+        filtered = {**output, container: kept}
+        if dropped_patterns:
+            filtered["redacted_results"] = len(dropped_patterns)
     else:
-        filtered = {
-            **output,
-            container: {**body, "results": kept, "redacted_results": len(patterns)},
-        }
-    return filtered, len(patterns), patterns
+        replacement = {**body, "results": kept}
+        if dropped_patterns:
+            replacement["redacted_results"] = len(dropped_patterns)
+        filtered = {**output, container: replacement}
+    return ResultsFilter(
+        filtered, len(dropped_patterns), dropped_patterns, redacted_count, redacted_patterns
+    )
 
 
 def redact_observation(value: Any) -> tuple[Any, int, list[str]]:

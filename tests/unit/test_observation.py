@@ -89,6 +89,62 @@ def test_an_output_the_cap_cannot_project_still_falls_back_to_a_bounded_preview(
     assert encoded_size(capped) <= limit, why
 
 
+def asset_page(text: str) -> dict:
+    """One search result, the shape `mcp.exa.get_contents` returns for one URL."""
+    return {"mcp_result": {"results": [{"url": "https://example.com/news/article", "text": text}]}}
+
+
+def test_a_result_is_dropped_only_for_evidence_of_a_credential():
+    """One CDN asset URL must not cost the page it was printed on.
+
+    `drop_redacted_results` decided drop-or-keep from `secrets.check`, which
+    collapses both entropy families into the name `high_entropy`. `redact`
+    tells them apart — a hashed segment inside a public URL path is
+    `high_entropy_url_path`, "no more evidence of a secret dump than the hashed
+    asset paths beside it" — and `_scrub` has honored that split since
+    2026-07-29. The one caller making a *drop* decision asked the question that
+    cannot express it.
+
+    A page with one result is where that becomes total: the item drops, the
+    results list empties, and `ToolGateway._execute_external` turns an empty
+    list into `{"redacted": True}`, so the whole call fails `secret_detected`
+    and every `…results.0.text` evidence path dies with it. That is
+    task_ef0adc97 on 2026-08-15 — one asset URL, then P2_EVIDENCE_PATH,
+    two rejected revisions, and the task parked on `guidance_requested`.
+    """
+    filtered = observation.drop_redacted_results(
+        asset_page(
+            'Report. <img src="https://cdn.example.com/a/kX9mQ2vR7pL4nT8wZ1cY6bH3jD5sA0fG/x.jpg">'
+        ),
+        max_redactions=10,
+    )
+
+    results = filtered.output["mcp_result"]["results"]
+    assert filtered.dropped == 0, "a hashed asset path is not evidence of a credential"
+    assert len(results) == 1, "the page survives"
+    assert results[0]["url"] == "https://example.com/news/article", "clean fields are untouched"
+    assert "kX9mQ2vR7pL4nT8wZ1cY6bH3jD5sA0fG" not in json.dumps(results), "still redacted"
+    assert filtered.redacted == 1, "the redaction is still audited, it is just not fatal"
+    assert filtered.redacted_patterns == ["high_entropy_url_path"]
+
+
+def test_a_result_carrying_a_real_credential_is_still_dropped_whole():
+    """The keep path must not become a way to launder a credential through.
+
+    Redacting in place is only safe while something still drops the items that
+    are evidence rather than noise. One AWS key in the only result must empty
+    the list exactly as before, so the gateway's `{"redacted": True}` hard fail
+    still fires.
+    """
+    filtered = observation.drop_redacted_results(
+        asset_page("credentials AKIAIOSFODNN7EXAMPLE for the console"), max_redactions=10
+    )
+
+    assert filtered.dropped == 1
+    assert filtered.output["mcp_result"]["results"] == [], "an emptied list still fails closed"
+    assert "AKIA" not in json.dumps(filtered.output)
+
+
 def test_the_density_cutoff_counts_the_results_the_cap_is_about_to_drop():
     """Order is the contract, and projection is what made it load-bearing.
 
