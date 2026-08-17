@@ -12,7 +12,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 from harness.agent.memory import forget_task_retrieval
-from harness.config import ContextSettings, IngestSettings, MemorySettings
+from harness.config import CodeSettings, ContextSettings, IngestSettings, MemorySettings
 from harness.ids import new_id
 from harness.llm.client import LLMProvider
 from harness.store import tasks
@@ -34,6 +34,7 @@ async def run_iteration(
     memory_settings: MemorySettings | None = None,
     embedding_query_prefix: str = "",
     ingest_settings: IngestSettings | None = None,
+    code_settings: CodeSettings | None = None,
     trace_id: str | None = None,
 ) -> None:
     """Run or resume one durable iteration through the LangGraph runtime."""
@@ -53,6 +54,7 @@ async def run_iteration(
         memory_settings=memory_settings,
         embedding_query_prefix=embedding_query_prefix,
         ingest_settings=ingest_settings,
+        code_settings=code_settings,
     )
     runtime = runtime_for(database)
     graph = runtime.graph

@@ -1,5 +1,55 @@
 # Progress
 
+## M52 — the sandbox, and the container hardening it costs (2026-08-16)
+
+`run_command` runs one model-authored shell command inside `bwrap` with no
+network namespace. `harness/tools/sandbox.py` is the only module that spawns
+one, and it fails closed: if `bwrap` is missing or the kernel refuses a user
+namespace the tool is **not registered**, `/health` degrades, and there is no
+`subprocess` fallback and no config key naming a weaker containment.
+
+Probed in the deployed image before the code was written, not after
+(`build_history/phase13/verification/SANDBOX_PROBE_2026-08-16.md`). All four
+§6.4.1 properties hold under `nous-harness:latest` with host networking and
+`/secrets` mounted: no network by TCP, TLS, or DNS with a single loopback
+interface visible; `/secrets` hidden from a sandbox that the container itself
+can read; the project bind writable; nothing else writable. A protected
+subtree re-bound read-only *over* the writable project bind wins, which is the
+mechanism §6.4 needs so a command cannot write what `edit_file` is refused.
+
+**The deployment cost is real and now in the compose file.** `bwrap` cannot
+create a namespace under Docker's defaults, and the three relaxations were each
+found by a distinct failure — no seccomp gives "No permissions to create new
+namespace", no apparmor "Failed to make / slave", no systempaths "Can't mount
+proc on /newroot/proc". `cap_add: SYS_ADMIN` was probed and is not needed.
+This trades container-to-host hardening for sandbox-to-container hardening;
+§0.3 and `RISKS.md` say so plainly. **The live container does not have them
+yet** — applying them is a redeploy and an operator act, and until then
+`run_command` would be absent there and `/health` would say so.
+
+**One hole, caught by asking who supplies what.** The handler read a
+`protected` set that nothing ever set, so every command dispatched through the
+gateway would have run with an empty read-only set while the module's own
+tests stayed green. It travels now the way the cancellation signal does — a
+contextvar the gateway sets from the durable project row — and the test that
+proves it drives the gateway rather than the module, verified able to fail by
+removing the wiring.
+
+**One test taught a real property rather than a bug.** A write beside the
+project bind *succeeds* and escapes nothing: bwrap auto-creates the bind's
+parent directories inside the sandbox's own root, so the bytes land in
+disposable space. The invariant is the host file being unchanged, not the
+command erroring — asserting the exit code was testing which shape the path
+happened to have.
+
+Also built: the per-task command budget, counted over the task's own action
+rows rather than session history, and revisable so an exhausted task can still
+complete on the evidence it has. `prepare_dispatch` was split into two named
+helpers when the complexity gate fired, rather than the gate being suppressed.
+
+Nothing was removed. 805 passed, both lint gates clean; the security budget
+moves 71 → 89.
+
 ## `edit_file` learns from opencode by measuring rather than copying (2026-08-16)
 
 Peter asked what could be taken from how opencode edits code. Its edit tool

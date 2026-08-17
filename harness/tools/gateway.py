@@ -35,7 +35,9 @@ from harness.tools.registry import (
     ToolRegistry,
     ToolSpec,
     reset_cancellation_event,
+    reset_protected_paths,
     set_cancellation_event,
+    set_protected_paths,
 )
 
 
@@ -494,13 +496,23 @@ class ToolGateway:
         """
         return grant_store.usage_for_action(self.database, action_id) is not None
 
-    async def _run_local(self, spec: ToolSpec, validated: dict[str, Any], root: Path) -> Any:
+    async def _run_local(
+        self,
+        spec: ToolSpec,
+        validated: dict[str, Any],
+        root: Path,
+        protected: tuple[str, ...] = (),
+    ) -> Any:
         """Run a builtin against ``root`` -- the same root `prepare` validated
         the arguments against. Handing the handler `self.workspace` while
         validation used a project root is how a confined path lands in the
         wrong tree, so the root is passed, never re-derived."""
         cancellation = threading.Event()
         token = set_cancellation_event(cancellation)
+        # From the durable project row, never from the model: `run_command`
+        # binds these read-only so a command cannot write what `edit_file` is
+        # refused (§6.2, §6.4).
+        protected_token = set_protected_paths(protected)
         try:
             return await asyncio.wait_for(
                 asyncio.to_thread(spec.handler, root, validated),
@@ -512,6 +524,7 @@ class ToolGateway:
             # after the gateway deadline.
             cancellation.set()
             reset_cancellation_event(token)
+            reset_protected_paths(protected_token)
 
     async def _dispatch(
         self,
@@ -524,10 +537,11 @@ class ToolGateway:
         task_id: str | None,
         idempotency_key: str | None,
         root: Path,
+        protected: tuple[str, ...] = (),
     ) -> Any:
         """Run an admitted call, local or external, under the spec's deadline."""
         if spec.side_effect_level != "external":
-            return await self._run_local(spec, validated, root)
+            return await self._run_local(spec, validated, root, protected)
         if spec.receipt_class == "fire_and_forget":
             if action_id is None:
                 raise ValueError("fire_and_forget requires a durable action")
@@ -625,6 +639,7 @@ class ToolGateway:
                 task_id=task_id,
                 idempotency_key=idempotency_key,
                 root=policy.root,
+                protected=policy.protected,
             )
         except Exception as error:
             return self._fail(

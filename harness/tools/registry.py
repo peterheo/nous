@@ -28,6 +28,30 @@ def reset_cancellation_event(token: Token) -> None:
     _CANCELLATION_EVENT.reset(token)
 
 
+# The project's write-denied globs, for the one handler that needs them. It
+# travels the same way the cancellation signal does -- a contextvar the gateway
+# sets and `asyncio.to_thread` copies -- rather than as a handler argument,
+# because every other builtin takes `(root, arguments)` and widening that
+# signature for one tool would put an unused parameter on all of them.
+#
+# It is set by the gateway from the durable project row, never by the model:
+# `run_command`'s schema is `additionalProperties: False` and has no field for
+# it, so a command cannot name or narrow its own read-only set.
+_PROTECTED_PATHS: ContextVar[tuple[str, ...]] = ContextVar("tool_protected_paths", default=())
+
+
+def set_protected_paths(paths: tuple[str, ...]) -> Token:
+    return _PROTECTED_PATHS.set(paths)
+
+
+def reset_protected_paths(token: Token) -> None:
+    _PROTECTED_PATHS.reset(token)
+
+
+def protected_paths() -> tuple[str, ...]:
+    return _PROTECTED_PATHS.get()
+
+
 def check_cancelled() -> None:
     event = _CANCELLATION_EVENT.get()
     if event is not None and event.is_set():

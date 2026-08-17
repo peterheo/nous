@@ -37,7 +37,7 @@ from harness.agent.schema import (
     decision_repair_guidance,
     validate_decision_document,
 )
-from harness.config import ContextSettings, IngestSettings, MemorySettings
+from harness.config import CodeSettings, ContextSettings, IngestSettings, MemorySettings
 from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider, Message, StructuredOutputError, TruncatedOutputError
 from harness.store import core, events, jobs, sessions, tasks
@@ -66,6 +66,7 @@ class IterationDeps:
     memory_settings: MemorySettings | None
     embedding_query_prefix: str
     ingest_settings: IngestSettings | None
+    code_settings: CodeSettings | None = None
     failure: BaseException | None = None
     parallel_failures: dict[str, BaseException] = field(default_factory=dict)
 
@@ -961,6 +962,76 @@ async def repeat_guard(state: IterationState, deps: IterationDeps) -> dict[str, 
     return {"route": "ok"}
 
 
+def _command_budget_denial(
+    deps: IterationDeps, task: tasks.Task, tool_id: str
+) -> dict[str, Any] | None:
+    """Refuse a command once the task has spent its allowance (§6.4.3).
+
+    Counted over this task's own action rows, not the session's history: a
+    bound that counts history is a lifetime quota wearing a concurrency
+    limit's name, which is the fault the chat origination cap already paid for.
+
+    Revisable, because there is a legal move left — complete the step on the
+    evidence already gathered, or revise the plan toward a route needing fewer
+    commands. A denial that names no alternative burns the retry budget until
+    the task dies.
+    """
+    if tool_id != "run_command" or deps.code_settings is None:
+        return None
+    spent = tasks.tool_action_count(deps.database, task.task_id, tool_id)
+    if spent < deps.code_settings.max_commands_per_task:
+        return None
+    return {
+        "denial": {"tool_id": tool_id, "reason": "command_budget_exhausted", "revisable": True},
+        "route": "deny",
+    }
+
+
+def _prepare_file_mutation(
+    deps: IterationDeps,
+    state: IterationState,
+    task: tasks.Task,
+    tool_id: str,
+    arguments: dict[str, Any],
+) -> tuple[tuple[str | None, dict[str, Any] | None, bool], dict[str, Any] | None]:
+    """Capture prior state and intent for a write or an edit, or deny.
+
+    The two failure kinds are deliberately different. A named input fault is
+    *revisable* -- `edit_no_match` means "quote more lines", not "this tool is
+    broken" -- and it also records what a relaxed matcher would have done, so
+    the exact-match decision is settled from evidence. A policy denial is not
+    revisable: rewording will not make the path legal.
+    """
+    try:
+        return prepare_write(deps.database, deps.gateway, task, arguments, tool_id), None
+    except ToolInputError as error:
+        record_edit_match_shadow(
+            deps.database,
+            task=task,
+            arguments=arguments,
+            gateway=deps.gateway,
+            reason=error.reason,
+            trace_id=state["trace_id"],
+        )
+        return (None, None, False), {
+            "denial": {
+                "tool_id": tool_id,
+                "reason": f"invalid_input:{error.reason}",
+                "revisable": True,
+            },
+            "route": "deny",
+        }
+    except (ArgumentsInvalidError, OSError) as error:
+        return (None, None, False), {
+            "denial": {
+                "tool_id": tool_id,
+                "reason": str(error) or "write_policy_denied",
+                "revisable": False,
+            },
+            "route": "deny",
+        }
+
+
 @_node("prepare_dispatch")
 async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
     task = state["task"]
@@ -974,40 +1045,14 @@ async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[s
     intent_hash = None
     prior_state = None
     requires_confirmation = False
+    exhausted = _command_budget_denial(deps, task, tool_id)
+    if exhausted is not None:
+        return exhausted
     if tool_id in MUTATING_FILE_TOOLS:
-        try:
-            intent_hash, prior_state, requires_confirmation = prepare_write(
-                deps.database, deps.gateway, task, arguments, tool_id
-            )
-        except ToolInputError as error:
-            # A named input fault the model can act on -- `edit_no_match`
-            # means "quote more lines", not "this tool is broken" -- so it is
-            # revisable, unlike a policy denial.
-            record_edit_match_shadow(
-                deps.database,
-                task=task,
-                arguments=arguments,
-                gateway=deps.gateway,
-                reason=error.reason,
-                trace_id=state["trace_id"],
-            )
-            return {
-                "denial": {
-                    "tool_id": tool_id,
-                    "reason": f"invalid_input:{error.reason}",
-                    "revisable": True,
-                },
-                "route": "deny",
-            }
-        except (ArgumentsInvalidError, OSError) as error:
-            return {
-                "denial": {
-                    "tool_id": tool_id,
-                    "reason": str(error) or "write_policy_denied",
-                    "revisable": False,
-                },
-                "route": "deny",
-            }
+        prepared, denial = _prepare_file_mutation(deps, state, task, tool_id, arguments)
+        if denial is not None:
+            return denial
+        intent_hash, prior_state, requires_confirmation = prepared
     if spec.confirmation_policy == "always":
         requires_confirmation = True
     external_disclosure = None

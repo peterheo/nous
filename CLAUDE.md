@@ -46,8 +46,9 @@ harness/
   router/       pure rules, never calls a model
   grants/       Phase 9 argument shapes, granting, trust ledger
   (code)        Phase 13 lives in existing packages: store/code_projects.py,
-                tools/code.py (edit_file + MUTATING_FILE_TOOLS), the root
-                selection in tools/gateway.py, cli/code.py
+                tools/code.py (edit_file), tools/sandbox.py (the ONLY module
+                that spawns a model-authored command), the root selection in
+                tools/gateway.py, cli/code.py
   initiative/   Phase 11 message classes and composition (dormant)
   ingest/       passive ingestion pipeline + deterministic containment
   schedule/     cron subset parser + firing decision
@@ -126,6 +127,7 @@ attached.
 | Import confinement (langgraph/langchain_core → `harness/agent/` only; mcp → `harness/mcp/` only) | `tests/security/test_import_confinement.py` |
 | A tool path stays inside its root, and never mutates a protected one | `tools/gateway.py:resolve_workspace_path` (one site; validation and execution take the same root) |
 | A project root is operator-registered, lands disabled, and the protected floor cannot be lowered | `store/code_projects.py` |
+| A model-authored command runs only inside the sandbox, with no network, or not at all | `tools/sandbox.py` (`available` gates registration; there is no fallback) |
 
 ## Hard rules
 

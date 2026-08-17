@@ -1139,6 +1139,24 @@ def action_attempt(database: Database, task_id: str, step_id: str) -> int:
         )
 
 
+def tool_action_count(database: Database, task_id: str, tool_id: str) -> int:
+    """How many actions this task has dispatched for one tool.
+
+    Task state, not session history. Phase 13 §6.4.3 bounds commands per task,
+    and the distinction is the one the chat origination cap got wrong: a bound
+    that counts everything a session ever did is a lifetime quota wearing a
+    concurrency limit's name. A task is finite by construction — its own
+    budgets terminate it — so counting its own rows is the right scope.
+    """
+    with closing(database.connect()) as connection:
+        return int(
+            connection.execute(
+                "SELECT COUNT(*) FROM actions WHERE task_id = ? AND tool_id = ?",
+                (task_id, tool_id),
+            ).fetchone()[0]
+        )
+
+
 def _material_disclosure(row: sqlite3.Row | None) -> Json | None:
     """What the operator was actually shown, minus its action-scoped binding.
 

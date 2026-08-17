@@ -9,6 +9,7 @@ from contextlib import contextmanager
 
 from harness.config import (
     ArtifactMemorySettings,
+    CodeSettings,
     ContextSettings,
     IngestSettings,
     InitiativeSettings,
@@ -93,6 +94,7 @@ class Worker:
         agent_memory_settings: MemorySettings | None = None,
         artifact_memory_settings: ArtifactMemorySettings | None = None,
         ingest_settings: IngestSettings | None = None,
+        code_settings: CodeSettings | None = None,
         embedding_query_prefix: str = "",
         workspace=None,
         schedule_settings: ScheduleSettings | None = None,
@@ -120,6 +122,7 @@ class Worker:
         self.agent_memory_settings = agent_memory_settings
         self.artifact_memory_settings = artifact_memory_settings
         self.ingest_settings = ingest_settings
+        self.code_settings = code_settings
         self.embedding_query_prefix = embedding_query_prefix
         self.workspace = workspace
         self.schedule_settings = schedule_settings
@@ -277,6 +280,7 @@ class Worker:
                         memory_settings=self.agent_memory_settings,
                         embedding_query_prefix=self.embedding_query_prefix,
                         ingest_settings=self.ingest_settings,
+                        code_settings=self.code_settings,
                         trace_id=trace_id,
                     )
                 except asyncio.CancelledError:

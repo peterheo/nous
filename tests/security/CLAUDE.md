@@ -102,10 +102,10 @@ no egress leaves the configured endpoints.
 
 ## Budget
 
-**~71 test functions.** Roughly: injection and poisoning 7, capability
+**~89 test functions.** Roughly: injection and poisoning 7, capability
 escalation 5, SSRF 6 (parametrized by class), hostile MCP 9, ingestion 6,
 ingestion wiring 7, import confinement 2, companion scope 6, receipt-shape
-offer 3, docling launcher 14, code confinement 13. Companion scope grew to 6
+offer 3, docling launcher 14, code confinement 13, code sandbox 18. Companion scope grew to 6
 on 2026-08-16: `POST /task` must stay companion-reachable while its Phase 13
 `project_id` field is refused, which is a distinction the route table alone
 cannot express. The wiring set was added on 2026-08-08 because `ingest/pipeline.py`
@@ -123,6 +123,19 @@ readable and never writable, so the model can consult the text that governs it
 and cannot rewrite it. Two directions, because a later edit collapsing the
 asymmetry either way is a silent failure — denying reads makes the capability
 useless, permitting writes makes it dangerous.
+
+The code-sandbox set was added on 2026-08-16 with `run_command`, and owns the
+half of invariant 11 a file tool cannot state: a command must not reach what
+`edit_file` is refused. The network case is asserted by three routes rather
+than one address, because the containment is an *absent namespace* -- the
+container runs `network_mode: host`, `tools/egress.py` cannot constrain a
+subprocess, and so what has to be proven is that no kind of egress works.
+Tests that spawn a sandbox skip where `bwrap` is unavailable, the way the
+docling set runs without its bundle; the ones that matter most when it is
+absent -- that `run_command` then does not exist, and that no fallback path
+was added -- run everywhere. One test drives the gateway rather than the
+module, because the module honouring `protected=` proves nothing about
+anything supplying it.
 
 The docling launcher set was added on 2026-08-12 with the first third-party stdio server:
 its containment is an environment this repository builds, so it is testable

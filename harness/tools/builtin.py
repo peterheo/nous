@@ -366,6 +366,8 @@ def build_registry(
     write_file_max_bytes: int | None = None,
     allowed_hosts: tuple[str, ...] = (),
     code_enabled: bool = False,
+    command_timeout_s: int = 300,
+    command_output_limit_bytes: int = 200_000,
 ) -> ToolRegistry:
     registry = ToolRegistry(allowed_hosts=set(allowed_hosts))
     registry.register(
@@ -589,6 +591,15 @@ def build_registry(
         # switch gates the capability, not merely the offer.
         if code_enabled:
             from harness.tools.code import register_edit_file
+            from harness.tools.sandbox import register_run_command
 
             register_edit_file(registry, max_bytes=write_file_max_bytes)
+            # Registers only if a sandbox can actually be created here (§6.4.3).
+            # A missing or refused `bwrap` leaves the tool absent rather than
+            # degraded: there is no second execution path to fall back to.
+            register_run_command(
+                registry,
+                timeout_s=command_timeout_s,
+                output_limit_bytes=command_output_limit_bytes,
+            )
     return registry

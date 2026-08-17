@@ -66,6 +66,23 @@ services:
       # needs to read weights and nothing else, and its writable cache is a
       # workspace directory passed as --cache-dir.
       - /opt/docling-mcp:/opt/docling-mcp:ro
+    # Phase 13 §6.4.2, and the real cost of the phase (§0.3, RISKS.md).
+    # bwrap cannot create a user namespace under Docker's defaults, and each of
+    # these three was found by a distinct failure: without seccomp, "No
+    # permissions to create new namespace"; without apparmor, "Failed to make /
+    # slave"; without systempaths, "Can't mount proc on /newroot/proc".
+    # `cap_add: SYS_ADMIN` was probed and is NOT required -- do not add it.
+    #
+    # This trades container-to-host hardening for sandbox-to-container
+    # hardening. Favourable for the threat this phase introduces, because the
+    # harness process already holds full container authority under host
+    # networking with /secrets mounted; worse for a compromise of the harness
+    # process itself. Removing these lines does not disable the capability
+    # safely -- it makes run_command silently absent and /health degrade.
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
     restart: unless-stopped
     # /health degrades when the background worker is dead or stalled or when
     # dead jobs are waiting, so `docker ps` shows those states instead of a

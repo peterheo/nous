@@ -1,5 +1,14 @@
 FROM python:3.12-slim
 
+# bubblewrap contains every model-authored command (BUILD_SPEC_PHASE13 §6.4);
+# git takes the per-task snapshot the operator reviews (§6.5). Both are
+# load-bearing for a security property rather than conveniences: without bwrap
+# `run_command` does not register at all, and without a snapshot a project task
+# refuses to start.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends bubblewrap git \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY pyproject.toml requirements.lock ./
 COPY harness ./harness

@@ -104,6 +104,8 @@ def build_services(
         write_file_max_bytes=settings.agent.write_file_max_bytes,
         allowed_hosts=settings.egress.allowed_hosts,
         code_enabled=settings.code.enabled,
+        command_timeout_s=settings.code.command_timeout_s,
+        command_output_limit_bytes=settings.code.command_output_limit_bytes,
     )
     if settings.egress.allowed_hosts:
         fallback_host = settings.egress.allowed_hosts[0]
@@ -147,6 +149,7 @@ def build_services(
         agent_memory_settings=settings.memory,
         artifact_memory_settings=settings.artifact_memory,
         ingest_settings=settings.ingest,
+        code_settings=settings.code,
         embedding_query_prefix=settings.embeddings.query_prefix,
         workspace=settings.workspace.root,
         schedule_settings=settings.schedules,
