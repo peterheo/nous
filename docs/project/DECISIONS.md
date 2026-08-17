@@ -1,5 +1,57 @@
 # Decisions
 
+## `uniqueItems` is dropped, and the schema surface is swept against the engine (2026-08-17)
+
+The relevance judge had been dead since the vLLM swap the day before, on one
+JSON Schema keyword. `_relevance_schema` emitted `uniqueItems: true`; posted
+under `strict: true` that schema returns **HTTP 500 with an empty error
+message**, and the byte-identical schema without it answers correctly.
+llama.cpp accepted it, which is why it shipped unnoticed, and the judge fails
+open by design, which is why nothing user-visible broke while **every
+retrieval since the swap ran unjudged** — precision only, 106
+`degraded_retrieval {"reason":"judge_error"}` events, no alarm.
+
+**Decision 1: dropped, not moved out of `strict`.** Uniqueness was never
+load-bearing. The judge's answer is consumed as `admitted = set(...)`
+(`retrieval.py:206`), so a repeated id changes nothing, and the ids are also
+`enum`-constrained to the candidates. Keeping the keyword and stripping it at
+the client would have preserved a constraint nothing reads at the cost of a
+transformation between what the code says and what the engine gets — the
+inspection problem that made this hard to find in the first place. Verified
+live: the judge admits `profile.employer` and rejects `profile.wife` for
+"Where do I work?".
+
+**Decision 2: no other schema is affected — measured, not reasoned.** All nine
+structured schemas the harness sends were posted to the deployed vLLM build
+under `strict: true`: control, decision, plan (static and tool-enum),
+extraction and ingest extraction (lifecycle on and off), relevance,
+contradiction, narrative, answer distillation. `uniqueItems` on the judge was
+the only rejection; everything else returned 200. The keywords in use —
+`oneOf`, `const`, `pattern`, `minItems`/`maxItems`, `minLength`/`maxLength`,
+`enum`, `description`, `additionalProperties` — are therefore vouched for by a
+real engine rather than by a reading of the spec.
+
+**What stops the third engine surprise.** Two consumers of one registry,
+`harness/llm/schemas.py`:
+
+- Offline, `tests/unit/test_model_interface.py` walks every schema and fails on
+  any keyword outside `SUPPORTED_KEYWORDS`. That list is evidence from the
+  sweep, so widening it is a live act, not an editorial one.
+- Live, `tests/live/test_commissioning.py` now posts **every production
+  schema** to the configured server. It previously posted a toy schema and was
+  green throughout the outage; a ceremony that does not exercise the real
+  surface proves nothing about it. Truncation counts as acceptance there — the
+  grammar ran — and only a refusal fails.
+
+Neither could have been the *only* fix: the fake model never sees a schema, so
+nothing offline can know what an engine rejects, and the allowlist is only as
+current as the last sweep.
+
+**Unrelated, found by the same run and left open:**
+`test_embeddings_are_stable_across_two_calls` fails against the live embedding
+server — the same sentence embedded twice differs by up to 7.7e-5 (969 of 1024
+components). It predates this change and is untouched by it. See TODO.
+
 ## `[lifecycle].enabled = true`: the 2026-07-24 waiver's re-validation, discharged (2026-08-17)
 
 Peter directed the switch on. This entry is the recorded act the 2026-07-24

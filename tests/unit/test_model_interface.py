@@ -14,6 +14,7 @@ import pytest
 from harness.config import EmbeddingSettings, LLMSettings
 from harness.llm.client import LLMClient, StructuredOutputError, TruncatedOutputError
 from harness.llm.fake import FakeLLM
+from harness.llm.schemas import structured_schemas, unsupported_keywords
 
 SCHEMA = {
     "type": "object",
@@ -179,3 +180,43 @@ async def test_the_fake_model_can_force_every_branch_the_loop_must_survive():
 
     assert await fake.embed("same text") == await fake.embed("same text")
     assert len(await fake.embed("x")) == 8
+
+
+def test_no_structured_schema_carries_a_keyword_the_engine_rejects():
+    """The fake model never sees a schema, so nothing else offline can catch a
+    keyword the serving engine refuses. `uniqueItems` on the relevance judge
+    was accepted by llama.cpp and answered with an empty HTTP 500 by vLLM,
+    and because the judge fails open every retrieval ran unjudged for a day
+    after the swap (DECISIONS.md 2026-08-17).
+
+    The allowlist is evidence from the live sweep, not a reading of the JSON
+    Schema spec — so a new keyword fails here until someone posts it to a real
+    engine and adds it in `tests/live/test_commissioning.py`'s company.
+    """
+    offenders = {
+        name: sorted(unsupported_keywords(schema))
+        for name, schema in structured_schemas().items()
+        if unsupported_keywords(schema)
+    }
+
+    assert offenders == {}, (
+        f"unvetted schema keywords: {offenders}. Post the schema to the configured engine "
+        "before widening harness.llm.schemas.SUPPORTED_KEYWORDS."
+    )
+
+
+def test_the_keyword_walk_reaches_a_nested_offender_and_spares_field_names():
+    """Both halves matter: the keyword that broke the judge sat two levels
+    down beside a legitimate `items`, and a memory field legitimately *named*
+    like a keyword is data, not grammar."""
+    nested = {
+        "type": "object",
+        "properties": {"ids": {"type": "array", "items": {"type": "string"}, "uniqueItems": True}},
+    }
+    field_named_like_a_keyword = {
+        "type": "object",
+        "properties": {"uniqueItems": {"type": "string", "enum": ["oneOf", "uniqueItems"]}},
+    }
+
+    assert unsupported_keywords(nested) == {"uniqueItems"}
+    assert unsupported_keywords(field_named_like_a_keyword) == set()

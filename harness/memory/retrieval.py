@@ -144,13 +144,18 @@ def build_relevance_messages(payload: dict) -> list[Message]:
 
 
 def _relevance_schema(memory_ids: list[str]) -> dict[str, object]:
+    # No `uniqueItems`: vLLM's grammar backend answers a strict schema carrying
+    # it with HTTP 500 and an empty error message, which killed every judged
+    # retrieval for a day after the engine swap — silently, because the judge
+    # fails open (DECISIONS.md 2026-08-17). It was never load-bearing anyway:
+    # the admitted ids become a `set` below, so a repeated id changes nothing.
+    # Keywords sent here must be in `harness.llm.schemas.SUPPORTED_KEYWORDS`.
     return {
         "type": "object",
         "properties": {
             "relevant_memory_ids": {
                 "type": "array",
                 "items": {"type": "string", "enum": memory_ids},
-                "uniqueItems": True,
             }
         },
         "required": ["relevant_memory_ids"],

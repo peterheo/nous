@@ -22,7 +22,8 @@ import httpx
 import pytest
 
 from harness.config import load
-from harness.llm.client import LLMClient
+from harness.llm.client import LLMClient, StructuredOutputError, TruncatedOutputError
+from harness.llm.schemas import structured_schemas
 
 CONFIG = "config.toml"
 
@@ -62,31 +63,50 @@ async def test_the_generation_endpoint_answers_with_the_configured_model(setting
     assert answer.strip()
 
 
-async def test_the_generation_endpoint_honours_the_structured_output_contract(settings):
-    """The contract the whole agent depends on: a strict schema comes back
-    as a parseable object. This is the check worth running after a model,
-    quantization, or llama.cpp change."""
+async def test_the_generation_endpoint_accepts_every_schema_the_harness_sends(settings):
+    """The contract the whole agent depends on, swept over the *real* schemas.
+
+    A toy schema stood here until 2026-08-17 and proved nothing: the engine
+    swap to vLLM left `uniqueItems` on the relevance judge answering HTTP 500
+    with an empty error message, this ceremony green throughout, and — because
+    the judge fails open — every retrieval running unjudged for a day
+    (DECISIONS.md 2026-08-17). Only posting each production schema to the
+    engine that will serve it can catch the next such keyword, which is why
+    this runs after a model, quantization, or serving-engine change.
+
+    Acceptance is the assertion, not content: a schema the backend refuses
+    fails the request outright, and what the model *says* under it is
+    `evals/`' business.
+    """
     if not reachable(settings.llm.base_url):
         pytest.skip(f"generation endpoint {settings.llm.base_url} is not reachable")
 
     client = LLMClient(llm=settings.llm, embeddings=settings.embeddings)
-    schema = {
-        "type": "object",
-        "properties": {"decision": {"type": "string", "enum": ["finish"]}},
-        "required": ["decision"],
-        "additionalProperties": False,
-    }
+    rejected: dict[str, str] = {}
     try:
-        result = await client.chat_structured(
-            [{"role": "user", "content": "Return the finish decision."}],
-            schema_name="live_probe",
-            schema=schema,
-            max_output_tokens=64,
-        )
+        for name, schema in structured_schemas().items():
+            try:
+                result = await client.chat_structured(
+                    [{"role": "user", "content": "Return the required JSON object."}],
+                    schema_name=name,
+                    schema=schema,
+                    max_output_tokens=256,
+                )
+            except TruncatedOutputError:
+                # The grammar was accepted and ran; this probe's throwaway
+                # prompt simply invited a longer document than a probe budget
+                # covers. Output budgets are each caller's business.
+                continue
+            except (httpx.HTTPStatusError, StructuredOutputError) as error:
+                # Named per schema: the operator running this is usually
+                # mid-deploy, and "one of nine failed" is not diagnosable.
+                rejected[name] = repr(error)
+                continue
+            assert isinstance(result, dict), f"{name} did not decode to an object"
     finally:
         await client.aclose()
 
-    assert result == {"decision": "finish"}
+    assert rejected == {}, f"the engine refused these schemas: {rejected}"
 
 
 async def test_the_embedding_endpoint_returns_the_configured_dimension(settings):

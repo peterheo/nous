@@ -35,9 +35,14 @@ OAuth behavior · provider-generated identifiers · timezone handling ·
 actual network policy · undocumented response semantics
 ```
 
-Per integration: read, write, verify, clean up. For the llama.cpp endpoints:
-one generation and one embedding round trip, asserting shape and dimension
-rather than content.
+Per integration: read, write, verify, clean up. For the generation and
+embedding endpoints: one generation round trip, one embedding round trip
+asserting shape and dimension rather than content, and a sweep that posts
+**every schema the harness sends** (`harness/llm/schemas.py`) to the
+configured server. The sweep exists because a toy schema stood in its place
+and stayed green while `uniqueItems` on the relevance judge killed every
+judged retrieval for a day after the vLLM swap (DECISIONS.md 2026-08-17): only
+the real surface can prove the real surface.
 
 Skip cleanly with a clear reason when an endpoint is unreachable or a
 credential is absent. A ceremony that errors out on a missing credential

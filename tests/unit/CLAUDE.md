@@ -33,7 +33,12 @@ guarantee is stated *once* so higher layers do not have to restate it.
 9. **Model boundary: structured output comes from `response_format
    json_schema` with a strict schema.** JSON is never parsed out of free
    text. Decisions decode greedily. Truncation is distinguishable from
-   malformation, because the remedies differ.
+   malformation, because the remedies differ. And **every schema the harness
+   sends uses only keywords a real engine has accepted** — the allowlist in
+   `harness/llm/schemas.py` is evidence from the live sweep, not a reading of
+   the JSON Schema spec, because `uniqueItems` was legal, accepted by
+   llama.cpp, and answered with an empty HTTP 500 by vLLM (DECISIONS.md
+   2026-08-17). Widening it is a live-sweep act.
 10. **Receipts: the envelope's six keys are always present**, `ok` is the
     only authority on success, and `truncated` is orthogonal to failure.
     `reconciliation` joined them on 2026-07-28 and is `null` wherever no

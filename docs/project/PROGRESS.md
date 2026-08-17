@@ -1,5 +1,40 @@
 # Progress
 
+## The relevance judge comes back, and the schema surface gets a live sweep (2026-08-17)
+
+One JSON Schema keyword had killed the judge since the vLLM swap the day
+before. `uniqueItems: true` on `relevant_memory_ids`, posted under
+`strict: true`, returns HTTP 500 with an empty error message; llama.cpp had
+accepted the identical document. Because the judge fails open, nothing
+user-visible broke — every retrieval simply ran unjudged, on precision alone,
+106 `degraded_retrieval` events deep, with no alarm anywhere.
+
+The keyword is gone. It was never load-bearing: the admitted ids become a
+`set` at `retrieval.py:206` and are `enum`-constrained to the candidates
+besides, so dropping it beat keeping it behind a client-side strip that would
+have put a transformation between what the code says and what the engine gets.
+Verified live — "Where do I work?" now admits `profile.employer` and rejects
+`profile.wife`.
+
+The second question was whether any *other* schema carried a rejected keyword,
+and it was answered by measurement: all nine structured schemas the harness
+sends were posted to the deployed engine, and only the judge's was refused.
+What keeps the answer true is `harness/llm/schemas.py`, one registry with two
+consumers — an offline test that fails any keyword outside a sweep-vetted
+allowlist, and the live ceremony, which now posts **every production schema**
+instead of the toy one that stayed green through the whole outage.
+
+Offline suite 826 green, ruff clean, live ceremony green. **Deployed to
+peter-sys 2026-08-17** (`docker compose up -d --build nous`), health `ok`,
+worker alive, zero crashes. Verified on the running harness rather than
+inferred from a green build: "Where do I work?" retrieved and answered from
+memory, the last LLM call reads `ok=True`, and no `degraded_retrieval` event
+has been written since the deploy — the last of the 106 is stamped 17:09, and
+the turn ran at 17:42.
+
+The same live run turned up an unrelated open item: the embedding server
+returns measurably different vectors for the same sentence (TODO 8).
+
 ## Memory learns what expires, and the prompt names the action it should default to (2026-08-17)
 
 **Phase 8 leaves dormancy.** `[lifecycle].enabled = true`, discharging the
