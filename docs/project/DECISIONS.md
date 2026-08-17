@@ -1,5 +1,142 @@
 # Decisions
 
+## `[lifecycle].enabled = true`: the 2026-07-24 waiver's re-validation, discharged (2026-08-17)
+
+Peter directed the switch on. This entry is the recorded act the 2026-07-24
+waiver demands — *"before `[lifecycle].enabled` is ever set `true`, the waived
+evidence must be re-measured and every provisional threshold confirmed or
+replaced against the then-real corpus, recorded here"* — and Phase 8 leaves
+dormancy. Measurements:
+`build_history/phase8/planning/PHASE8_ENABLEMENT_EVIDENCE_2026-08-17.md`.
+
+**Gate evidence, re-measured.**
+
+| Waived item | 2026-07-22 | 2026-08-17 | Disposition |
+|---|---:|---:|---|
+| ≥ 100 external-provenance memories | 15 | **310** (244 live) | **CONFIRMED**, 3.1× |
+| `[ingest].enabled` ≥ 28 days | ~2 days | **25.93 d** from the first durable external memory; **28.97 d** from the first `ingest_items` row | **WAIVED AGAIN**, see below |
+| A real contradiction, with row ids | accepted | unchanged | Stands as accepted 2026-07-24 |
+| Suite, lint, posture reports | green / waived | suite 824 green, ruff clean; posture reports **still not regenerated** | Regeneration still owed |
+
+**The duration gate is short by two days and was flipped anyway, deliberately.**
+The 2026-07-22 memo anchored the clock at the first durable external memory,
+which puts the 28-day mark at `2026-08-19T18:20:21Z`. Anchoring instead at the
+first `ingest_items` row clears it today at 28.97 days. Rather than pick the
+anchor that gives the wanted answer, the honest record is: the operator elected
+not to wait the two days, on a threshold that was itself a placeholder no
+evidence ever supported. Recorded as a second waiver, not as a gate met.
+
+**Thresholds.**
+
+- `volatile_horizon_days`: **REPLACED, 30 → 7.** The one threshold the corpus
+  can speak to, and it contradicts the placeholder. Of 74 supersession-closed
+  rows, 57 closed inside one day; median lifetime 0.02 days, p90 5.84, max
+  19.04. The live verification run had set a 30-day expiry on a weather reading
+  that is wrong within hours. 7 covers the measured p90 with margin.
+- `seasonal_horizon_days` (180), `staleness_halflife_days` (90),
+  `digest_max_items` (20): **RETAINED PROVISIONAL, explicitly not confirmed.**
+  Nothing in this corpus can exercise them — the oldest live row is 36.5 days
+  and `contradiction_items` is 0. Converting "not falsified" into "confirmed"
+  is the failure this waiver existed to prevent. Noted for the next pass: a
+  half-life of 90 against a horizon of 7 can never do meaningful work before the
+  sweep's status flip overrides it, so re-derive it *from* the horizon.
+- `default_validity_class` (`durable`) and `partition_default` (`personal`):
+  unchanged, and both are conservative-by-construction rather than thresholds.
+
+**What turns on.** Classification on both extraction paths (the external one as
+of the entry below), the `active → stale` sweep on the existing daily job
+cadence, the §6.2 staleness ranking factor, age and class in the
+relevance-judge payload, contradiction detection and its digests, and
+consolidation across both partitions.
+
+**What does not change.** The 400 rows already stored are entirely `durable`,
+and `staleness_factor` decays only `volatile` and `seasonal`, so **no existing
+memory is reranked and none is swept**. The 59 stale point-in-time readings stay
+exactly as they are — the operator directed that, and no classifier fix retires
+them. Only rows written from now on are classified.
+
+**Reversal.** Setting `enabled = false` restores every behavior above; a
+leftover queued sweep completes as a no-op (`jobs/handlers.py:100`), and an
+operator's archive decision keeps holding, which is the 2026-07-24 M31
+deviation 3 working as designed.
+
+**Stop lines.** Phase 8 §9 is untouched by enabling: expiry stays a status flip
+and never a deletion, resolution stays operator-only, partition still comes from
+the operator's session context rather than model output, digests stay pull-only,
+and the "no ranking change while `[lifecycle].enabled = false`" bullet is
+satisfied by the switch, not evaded — the ranking change is what the switch is
+for.
+
+## Phase 8's validity field reaches the external ingest path (2026-08-17)
+
+**The defect.** `weather.barcelona.current` — "Barcelona, Catalonia, Spain
+current weather is 84°F" — was written 2026-08-14 and was still retrievable as
+current three days later. Counting the corpus behind it turned up 59 live
+point-in-time readings in the same state (58 weather, 1 air quality), and one
+structural fact that reframed all of them: **all 400 memories in the store carry
+`validity_class = 'durable'`**, because `memory/extraction.py:400` hardcodes the
+class while `[lifecycle].enabled = false`. Nothing was misclassifying; nothing
+was classifying.
+
+**The mechanism, diagnosed to the fault.** Phase 8 §6.1's classification was
+wired into the conversational extraction path only.
+`ingest/pipeline.py:INGEST_EXTRACTION_SCHEMA` had no `validity_class` field, so
+the ingest call never asked for one, and
+`store/memories.py:write_external_candidate_in_transaction` accepted none, so
+the insert took the column defaults. All 59 rows are `external_document`,
+written by that path. **Flipping `[lifecycle].enabled` to `true` would not have
+prevented one of them** — which was the assumption the work was queued under,
+and it was wrong.
+
+Whether that gap is a spec deviation is not settled here. What the text says:
+§6.1 assigns validity on "the existing schema-constrained control calls"
+without exempting external ones, and §6.2's *"human-stated facts never decay
+below external memories of equal age"* presupposes external rows carry a class
+that can decay. Neither line names the ingest call.
+
+**Disposition: augment, on operator direction.** One field and its plumbing on
+the existing path — no second write route, no fallback, no flag beyond the
+`[lifecycle].enabled` gate that was already there.
+
+- `ingest_extraction_schema(lifecycle_enabled=...)` mirrors
+  `memory/extraction.py:extraction_schema`. Disabled, it returns the
+  pre-existing constant itself, so the dormant surface is not a copy that could
+  drift.
+- `contain_response(..., lifecycle_enabled=...)` widens the exact-shape check by
+  exactly one field. The shape stays exact in both directions: absent while off,
+  required while on. A class outside the enum resolves to `durable` rather than
+  rejecting the candidate — `assign_validity`'s own reasoning, since dropping it
+  loses the fact hardest of all.
+- `_classified` applies §6.1's rules-first order: the deterministic date rules
+  run over the verbatim span first and outrank the model's enum, exactly as a
+  user-stated date does on the conversational path.
+- `write_external_candidate_in_transaction` gains two defaulted parameters. A
+  caller that does not classify writes exactly what it wrote before.
+
+**Partition was deliberately not added.** §6.4 gives the operator's session
+context authority over it, and an ingested document has no session, so the field
+would have nothing to defer to.
+
+**Stop lines.** Phase 8 §9 is untouched: no automatic deletion (this sets a
+horizon, and expiry remains a status flip), no model-initiated contradiction
+resolution, no partition from model output, no new dependency, no autonomous
+loop, and no ranking change while disabled — the classification is switch-gated
+end to end, and the dormant path writes `durable`/`NULL` as before.
+
+**Verified.** Red first: eight new tests failed for the intended reasons before
+the change. Offline suite 824 passed, ruff clean. Then live against vLLM through
+the real prompt, the real schema, containment, and `_classified`: a page
+carrying both kinds produced `barcelona.weather.current` → `volatile` with a
+horizon, and `barcelona.geography.status` → `durable` with none.
+
+**What this does not do.** It changes nothing until `[lifecycle].enabled` is
+`true`, which remains gated by the 2026-07-24 waiver's re-validation duty, and
+it does not retire the 59 rows already written — the operator directed on
+2026-08-17 that they stay. Measurements toward that gate are in
+`build_history/phase8/planning/PHASE8_ENABLEMENT_EVIDENCE_2026-08-17.md`,
+including that the corpus contradicts `volatile_horizon_days = 30`: the live
+check above set a horizon 30 days out on a reading that is wrong within hours.
+
 ## `edit_file` stays exact-match, and measures what relaxing would buy (2026-08-16)
 
 Peter asked what could be learned from how opencode edits code. Its edit tool

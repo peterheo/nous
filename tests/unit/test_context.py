@@ -331,6 +331,21 @@ def test_the_no_tools_clause_refuses_plainly_and_names_the_one_path_that_can_act
     # Nothing to route around when a tool is actually on offer.
     assert "task" not in TOOLS_OFFERED_CLAUSE.lower()
 
+    # 2026-08-17: and the clause must name `respond`, the same repair made to
+    # AUTO_TASK_CLAUSE the same day. Naming an action by its literal schema
+    # spelling primes that token at the decision position, so a clause naming
+    # `call_tool` and `call_tools` alone leaves the default action the only one
+    # unnamed. On `auto_task = false` turns nothing else names it, and three of
+    # four captured control payloads sat 9-12 nats deep in `call_tool` —
+    # including "what time is it", which the turn's own CURRENT INSTANT block
+    # already answers. Naming it moved those by 5-11 nats.
+    assert "`respond`" in TOOLS_OFFERED_CLAUSE
+
+    # Position was measured: naming it first or mid-clause regressed the
+    # auto_task-on turn, flipping "what is 17 times 23" back to `call_tool`.
+    # Last is the only placement that lost no probe in either world.
+    assert TOOLS_OFFERED_CLAUSE.rstrip().endswith("set `action` to `respond` and answer directly.")
+
 
 def test_an_appended_observation_is_fenced_as_untrusted_before_the_request():
     messages = build()

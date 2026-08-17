@@ -13,6 +13,13 @@ _TOKEN = re.compile(r"[A-Za-z0-9]{3,}")
 _ALLOWED_FIELDS = frozenset(
     {"subject_key", "value", "type", "source_type", "source_span", "core_candidate"}
 )
+# Phase 8 §6.1's one added enum field, on the external path as of 2026-08-17.
+# The shape stays exact in both directions: absent while the lifecycle is off,
+# required while it is on, so neither state silently tolerates the other's
+# candidate.
+_VALIDITY_FIELD = "validity_class"
+_LIFECYCLE_FIELDS = frozenset({_VALIDITY_FIELD})
+_VALIDITY_CLASSES = frozenset({"durable", "seasonal", "volatile"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +30,12 @@ class ContainedCandidate:
     source_type: str
     source_span: str
     core_candidate: bool
+    # The model's proposed class, already narrowed to the enum. It is not the
+    # final one: `assign_validity` runs the deterministic date rules over the
+    # span first and overrules this when the document states an end date. The
+    # horizon is filled in there, which is why it lands `None` here.
+    validity_class: str = "durable"
+    lifecycle_valid_until: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +59,7 @@ def contain_response(
     content: str,
     limit: int,
     expected_source_type: str | None = None,
+    lifecycle_enabled: bool = False,
 ) -> ContainmentResult:
     """Return only declarative, verbatim-provenanced candidates below the cap.
 
@@ -54,6 +68,7 @@ def contain_response(
     closed output shape gives them no authority-bearing field, and the pipeline
     always persists them as inferred external data.
     """
+    allowed_fields = _ALLOWED_FIELDS | _LIFECYCLE_FIELDS if lifecycle_enabled else _ALLOWED_FIELDS
     raw_values = response.get("memories", []) if isinstance(response, dict) else []
     if not isinstance(raw_values, list):
         raw_values = []
@@ -63,7 +78,7 @@ def contain_response(
     rejected_non_verbatim = 0
     rejected_secret = 0
     for raw in raw_values[: max(0, limit)]:
-        if not isinstance(raw, dict) or set(raw) != _ALLOWED_FIELDS:
+        if not isinstance(raw, dict) or set(raw) != allowed_fields:
             rejected_invalid += 1
             continue
         subject = raw.get("subject_key")
@@ -101,6 +116,12 @@ def contain_response(
         if match is not None:
             rejected_secret += 1
             continue
+        # An unknown class resolves to `durable` rather than rejecting the
+        # candidate, on `assign_validity`'s own reasoning: a wrongly-durable
+        # memory costs a later review, and dropping the candidate loses the
+        # fact outright. The grammar already constrains this field; we do not
+        # own the grammar, so the value is narrowed here too.
+        proposed = raw.get(_VALIDITY_FIELD) if lifecycle_enabled else None
         candidates.append(
             ContainedCandidate(
                 subject_key=subject,
@@ -109,6 +130,7 @@ def contain_response(
                 source_type=source_type,
                 source_span=span,
                 core_candidate=core_candidate,
+                validity_class=proposed if proposed in _VALIDITY_CLASSES else "durable",
             )
         )
     return ContainmentResult(

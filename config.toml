@@ -228,13 +228,36 @@ answer_max_claims = 5
 answer_retention_days = 90
 
 [lifecycle]
-# Phase 8 lands dormant. Every numeric below is a PROVISIONAL PLACEHOLDER
-# adopted by the 2026-07-24 entry-gate waiver: before `enabled` may ever be
-# set true, the waived evidence must be re-measured and every threshold
-# confirmed or replaced, recorded in DECISIONS.md.
-enabled = false
+# Enabled 2026-08-17 by operator direction, discharging the 2026-07-24 waiver's
+# re-validation duty against the real corpus (measurements:
+# build_history/phase8/planning/PHASE8_ENABLEMENT_EVIDENCE_2026-08-17.md;
+# disposition: DECISIONS.md 2026-08-17).
+#
+# What flipping this on actually turns on: validity classification on both
+# extraction paths, the active→stale sweep, the §6.2 staleness ranking factor,
+# age and class in the relevance-judge payload, contradiction detection with its
+# digests, and consolidation across both partitions. Turning it back off
+# restores every one of those; a leftover queued sweep completes as a no-op.
+#
+# The existing corpus is entirely `durable`, and `staleness_factor` decays only
+# volatile and seasonal rows, so nothing already stored is reranked by this.
+enabled = true
 default_validity_class = "durable"
-volatile_horizon_days = 30
+# REPLACED 2026-08-17, 30 → 7. The 30 was a placeholder no evidence supported;
+# the corpus contradicts it. Of 74 supersession-closed rows, 57 closed inside
+# one day, the median lifetime is 0.02 days and p90 is 5.84 — and the dominant
+# volatile population is hourly weather, wrong within hours. 30 days left the
+# Barcelona-style reading live and undecayed for a month, which is the defect
+# this whole change exists for. 7 covers the measured p90 with margin; nothing
+# is deleted at the horizon, the row goes `stale` and stays operator-restorable.
+volatile_horizon_days = 7
+# RETAINED PROVISIONAL, all three. Not confirmed — unmeasurable against this
+# corpus, which is what the memo records rather than converting "not falsified"
+# into "confirmed". The oldest live row is 36.5 days, so no 180-day horizon and
+# no 90-day half-life has ever applied to anything; `contradiction_items` is 0,
+# so the digest cap has never bound. Revisit once the lifecycle has run: a
+# half-life longer than the horizon can never do meaningful work before the
+# sweep's status flip overrides it, so re-derive it FROM the horizon.
 seasonal_horizon_days = 180
 staleness_halflife_days = 90
 digest_max_items = 20

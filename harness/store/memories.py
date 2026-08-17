@@ -689,6 +689,8 @@ def write_external_candidate_in_transaction(
     sensitivity: str,
     trace_id: str,
     session_id: str | None,
+    validity_class: str = "durable",
+    lifecycle_valid_until: str | None = None,
 ) -> WriteResult:
     """Write one contained external candidate inside contract 13's transaction.
 
@@ -782,6 +784,10 @@ def write_external_candidate_in_transaction(
         pinned_by_user=False,
         sensitivity=sensitivity,
         now=now,
+        # Defaulted, so a caller that does not classify writes exactly what it
+        # wrote before Phase 8 reached this path (2026-08-17).
+        validity_class=validity_class,
+        lifecycle_valid_until=lifecycle_valid_until,
     )
     events.append(
         connection,

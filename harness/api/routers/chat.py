@@ -63,6 +63,37 @@ memory is absent, say so rather than guess."""
 # (2026-08-16). Both halves are named here, with the rule that decides between
 # them: independence. Dependent calls still go one at a time, because the
 # second one's arguments do not exist until the first returns.
+#
+# It also names `respond`, for the reason recorded on AUTO_TASK_CLAUSE below:
+# naming an action by its literal schema spelling primes that token at the
+# decision position. Until 2026-08-17 this clause named `call_tool` and
+# `call_tools` and nothing named `respond`, which on an `auto_task = false`
+# turn — where AUTO_TASK_CLAUSE is absent and `start_task` is not in the schema
+# — left the default action the only one unnamed. Measured on four captured
+# control payloads as logprob(respond) - logprob(the winning `call` token),
+# bit-identical across repeat runs at temperature 0:
+#
+#                       B-tree     17x23    listdir   what time is it
+#   auto_task OFF, before   +0.625   -11.938   -11.625   -9.375
+#   auto_task OFF, after    +6.500    -1.125    -4.625   +0.875
+#   auto_task ON,  before   +8.375    +0.625    -3.375   +3.750
+#   auto_task ON,  after    +8.125    +1.625    -4.250   +3.000
+#
+# The OFF world is where it bit: three of four probes sat 9 to 12 nats deep in
+# `call_tool`, including "what time is it" when the turn already carries an
+# authoritative CURRENT INSTANT block. Naming the token is worth 5 to 11 nats
+# and fixes that probe; `listdir` still calls a tool, which is correct.
+#
+# **Position is load-bearing and was measured, not chosen.** The same sentence
+# placed first, or mid-clause, or reduced to a bare "the action for answering
+# directly is `respond`" at the front, all *regressed* the ON world: `17x23`
+# flipped from `respond` to `call_tool` (+0.625 → 0.000, -0.375, -1.250). Last
+# is the only placement that never loses a probe in either world. Do not move
+# this sentence, shorten it, or "tidy" it forward.
+#
+# `task` must never appear in this clause (tests/unit/test_context.py) — the
+# task instruction is AUTO_TASK_CLAUSE's job and this clause ships on turns
+# where origination is off.
 TOOLS_OFFERED_CLAUSE = """You have tools this turn. To use one, set `action` to `call_tool` with `tool_id`
 and `arguments`. To run several tools that do not depend on each other, set
 `action` to `call_tools` with `calls` — a list of `{tool_id, arguments}` — and
@@ -76,7 +107,9 @@ when one call needs what another returns: after each result you are asked
 again, so ask for the dependent one then. Once you have a tool's result, do not
 ask for the same tool with the same arguments again — read the result above and
 answer, or ask for something different. You do not execute tools yourself or
-access credentials."""
+access credentials.
+
+If you do not need a tool, set `action` to `respond` and answer directly."""
 
 # Name `respond` explicitly. Every action this prompt mentions by its literal
 # schema spelling gets primed at the decision token, and until 2026-08-17 this

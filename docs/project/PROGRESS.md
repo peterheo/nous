@@ -1,5 +1,60 @@
 # Progress
 
+## Memory learns what expires, and the prompt names the action it should default to (2026-08-17)
+
+**Phase 8 leaves dormancy.** `[lifecycle].enabled = true`, discharging the
+2026-07-24 waiver's re-validation duty against the real corpus (DECISIONS.md;
+measurements in
+`build_history/phase8/planning/PHASE8_ENABLEMENT_EVIDENCE_2026-08-17.md`). The
+count gate cleared at 310 external memories against 100; the 28-day duration
+gate was waived a second time, short by two days, and is recorded as waived
+rather than met. Of four numeric thresholds only `volatile_horizon_days` had
+corpus evidence, and it was replaced 30 → 7: 57 of 74 supersession-closed rows
+closed inside a day, median lifetime 0.02 days, p90 5.84. The other three are
+retained provisional and explicitly not confirmed — nothing in a corpus where
+every row is `durable` can exercise them, and calling that confirmation is the
+failure the waiver existed to prevent.
+
+**The defect that started it was not the classifier.** `weather.barcelona.current`
+answered "84°F in Barcelona right now" from a row three days old, and counting
+the corpus behind it found 59 live point-in-time readings in the same state —
+and that **all 400 memories were `durable`**, because `extraction.py:400`
+hardcodes the class while the lifecycle is off. Nothing was misclassifying;
+nothing was classifying. Worse, Phase 8's classification was wired into the
+conversational extraction path only: `INGEST_EXTRACTION_SCHEMA` had no
+`validity_class` field and `write_external_candidate_in_transaction` accepted
+none, so all 59 rows — every one `external_document` — would have stayed durable
+**with the switch on**. Enabling would have fixed nothing. The field now reaches
+that path as an augment: one enum on the existing call, containment's exact
+shape widened by exactly one field in both directions, and `_classified`
+applying §6.1's rules-first order so a date in the document outranks the model's
+enum. Partition deliberately did not follow — §6.4 gives the operator's session
+context authority over it and an ingested document has no session.
+
+Nothing already stored moves: the existing corpus is entirely `durable` and
+`staleness_factor` decays only volatile and seasonal rows, so no memory is
+reranked and none is swept. The 59 stale rows stay by operator direction;
+retiring them is a separate data action.
+
+**`TOOLS_OFFERED_CLAUSE` had the same priming asymmetry repaired in
+`AUTO_TASK_CLAUSE` the day before, and much larger.** On `auto_task = false`
+turns, three of four captured control payloads sat **9 to 12 nats** deep in
+`call_tool` against the 0.125-nat margin that produced the original defect —
+including "what time is it", which the turn's own CURRENT INSTANT block already
+answers. Naming `respond` is worth 5 to 11 nats. **Position was measured, not
+chosen**: naming it first, mid-clause, or as a bare sentence at the front each
+regressed the `auto_task = true` world, flipping "what is 17 times 23" back to
+`call_tool`. Last is the only placement that loses no probe in either world, and
+the clause comment says not to move it.
+
+Also measured: **vLLM prefill at 1224.3 tok/s** on the standing 23,122-token
+prompt (median of 3, warmup discarded), just above the upstream repo's ~1210.
+The llama.cpp side was not re-measured — the 1254 it is compared against is read
+from a 2026-08-08 tuning note, not measured today — so the end-to-end gain from
+the swap is below the +35% decode headline by an amount nobody has established
+yet. The vLLM embedding-quant patch was verified present on the running install,
+both hunks, against vLLM 0.27.1.
+
 ## vLLM is the generation server, and two production defects behind it (2026-08-17)
 
 `vllm-gen.service` serves :11235 and is enabled at boot; `llama-gen.service` is

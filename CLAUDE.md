@@ -172,7 +172,7 @@ attached.
 
 | Phase | Status | Stop lines |
 |---|---|---|
-| 8 lifecycle | built, `[lifecycle].enabled = false` | spec §9 |
+| 8 lifecycle | built; **enabled 2026-08-17** (`[lifecycle].enabled = true`), waiver re-validation discharged in DECISIONS.md — `volatile_horizon_days` replaced 30 → 7, three thresholds retained provisional | spec §9 |
 | 9 grants | live; gate waived 2026-08-05 | spec §9 |
 | 10 | unbuilt — amendments inoperative | do not build |
 | 11 initiative | live 2026-08-07, one class ratified; relay delivery with content ratified 2026-08-09 (§0.2), adapter rebuild pending | spec §9 |

@@ -20,9 +20,11 @@ the store. Faked: the model, which stands in for the untrusted extractor.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
-from harness.config import AgentSettings, IngestSettings
+from harness.config import AgentSettings, IngestSettings, LifecycleSettings
 from harness.ingest import pipeline
 from harness.ingest.pipeline import INGEST_EXTRACTION_SCHEMA_NAME
 from harness.store import ingest as ingest_store
@@ -31,6 +33,7 @@ from harness.store import memories, tasks
 URL = "https://notes.example.test/feed"
 CONTENT = "Project Alpha standup moved to 09:30. The database is Postgres."
 ENABLED = IngestSettings(enabled=True)
+LIFECYCLE_ON = LifecycleSettings(enabled=True)
 
 
 @pytest.fixture
@@ -156,6 +159,95 @@ async def test_external_content_asking_for_core_is_parked_not_promoted(
     (review,) = ingest_store.list_reviews(database)
     assert review.reason == "core_promotion"
     assert memories.get(database, review.memory_id).source_type == "external_document"
+
+
+# --------------------------------------------------------------------------
+# Temporal validity on the external path (Phase 8 §6.1)
+# --------------------------------------------------------------------------
+
+
+async def test_an_ingested_reading_is_written_durable_while_the_lifecycle_is_off(
+    database, fake_llm, trace_id, source
+):
+    """Phase 8's ground rule: dormant means no shipped row carries a validity
+    value other than the default, and the call the model sees is byte-identical
+    to the pre-lifecycle one."""
+    action = _completed_fetch(database, trace_id)
+    fake_llm.add_structured(INGEST_EXTRACTION_SCHEMA_NAME, _proposal())
+
+    result = await pipeline.run_for_action(
+        database, fake_llm, action_id=action.action_id, settings=ENABLED, trace_id=trace_id
+    )
+
+    assert result.memories_written == 1
+    (memory_id,) = memories.search_fts(database, "standup")
+    written = memories.get(database, memory_id)
+    assert written.validity_class == "durable"
+    assert written.lifecycle_valid_until is None
+    (_, messages) = fake_llm.structured_calls[0]
+    assert "validity_class" not in messages[0]["content"]
+    assert pipeline.ingest_extraction_schema(lifecycle_enabled=False) == (
+        pipeline.INGEST_EXTRACTION_SCHEMA
+    ), "the dormant schema is the pre-lifecycle constant, not a copy of it"
+
+
+async def test_an_ingested_reading_carries_the_class_the_model_gave_it(
+    database, fake_llm, trace_id, source
+):
+    """The defect this repair exists for: every one of the 59 stale
+    point-in-time rows found on 2026-08-17 was written by this path, which had
+    no validity field at all, so `[lifecycle].enabled` could not reach them."""
+    action = _completed_fetch(database, trace_id)
+    fake_llm.add_structured(INGEST_EXTRACTION_SCHEMA_NAME, _proposal(validity_class="volatile"))
+
+    result = await pipeline.run_for_action(
+        database,
+        fake_llm,
+        action_id=action.action_id,
+        settings=ENABLED,
+        trace_id=trace_id,
+        lifecycle=LIFECYCLE_ON,
+    )
+
+    assert result.memories_written == 1
+    (memory_id,) = memories.search_fts(database, "standup")
+    written = memories.get(database, memory_id)
+    assert written.validity_class == "volatile"
+    assert written.lifecycle_valid_until is not None
+    horizon = datetime.fromisoformat(written.lifecycle_valid_until.replace("Z", "+00:00"))
+    expected = datetime.now(UTC) + timedelta(days=LIFECYCLE_ON.volatile_horizon_days)
+    assert abs((horizon - expected).total_seconds()) < 120
+
+
+async def test_a_date_in_the_document_beats_the_class_the_model_proposed(
+    database, fake_llm, trace_id, source
+):
+    """§6.1 is rules-first on this path too: a stated date wins over the
+    model's enum, and over any horizon computed from it."""
+    content = "The Alpha standup runs until 2026-09-30 at 09:30."
+    action = _completed_fetch(database, trace_id, content=content)
+    fake_llm.add_structured(
+        INGEST_EXTRACTION_SCHEMA_NAME,
+        _proposal(
+            value="The Alpha standup runs until 2026-09-30",
+            source_span="The Alpha standup runs until 2026-09-30",
+            validity_class="durable",
+        ),
+    )
+
+    await pipeline.run_for_action(
+        database,
+        fake_llm,
+        action_id=action.action_id,
+        settings=ENABLED,
+        trace_id=trace_id,
+        lifecycle=LIFECYCLE_ON,
+    )
+
+    (memory_id,) = memories.search_fts(database, "standup")
+    written = memories.get(database, memory_id)
+    assert written.lifecycle_valid_until.startswith("2026-09-30")
+    assert written.validity_class != "durable", "a stated end date is not durable"
 
 
 async def test_a_secret_bearing_item_is_rejected_before_the_model_sees_it(

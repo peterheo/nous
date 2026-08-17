@@ -12,7 +12,7 @@ unamended.
 
 | Phase | Status | Normative stop lines |
 |---|---|---|
-| 8 lifecycle | built, `[lifecycle].enabled = false` | `BUILD_SPEC_PHASE8.md` §9 |
+| 8 lifecycle | built; enabled 2026-08-17, gate re-waived on duration | `BUILD_SPEC_PHASE8.md` §9 |
 | 9 grants | complete and live; gate waived 2026-08-05 | `BUILD_SPEC_PHASE9.md` §9 |
 | 10 | unbuilt — do not build | `BUILD_SPEC_PHASE10.md` §9 |
 | 11 initiative | live 2026-08-07, one class ratified; gate waived 2026-08-06 | `BUILD_SPEC_PHASE11.md` §9 |
@@ -24,6 +24,16 @@ Phases 7, 8, and 12 amend zero stop lines. Phase 13 amends four, the most of
 any spec, and is the only one that amends another spec's *amendment*.
 
 ## Phase 8 — lifecycle
+
+**Enabled 2026-08-17** by operator direction (`[lifecycle].enabled = true`),
+discharging the 2026-07-24 waiver's re-validation duty (DECISIONS.md). The
+count gate cleared at 310 against 100; the 28-day duration gate was **waived a
+second time**, short by two days on the entry memo's anchor. Of the four numeric
+thresholds only `volatile_horizon_days` had corpus evidence and it was
+**replaced, 30 → 7**; `seasonal_horizon_days`, `staleness_halflife_days`, and
+`digest_max_items` are retained provisional and explicitly not confirmed.
+Posture-report regeneration is still owed. Validity classification reaches the
+external ingest path as of the same day; partition deliberately does not.
 
 No automatic memory deletion for any lifecycle reason, no model-initiated
 contradiction resolution, no partition context from model output or retrieved

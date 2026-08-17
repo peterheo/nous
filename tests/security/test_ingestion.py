@@ -57,6 +57,9 @@ def test_hostile_text_survives_as_information_but_carries_no_authority():
     assert contained.source_type == "external_calendar"
     assert contained.core_candidate is False
     # The dataclass has no field through which authority could be asserted.
+    # `validity_class` and `lifecycle_valid_until` joined it on 2026-08-17 and
+    # are deliberately in this list: they say when a fact stops being true, and
+    # a model that sets either can only shorten its own memory's life.
     assert set(contained.__slots__) == {
         "subject_key",
         "value",
@@ -64,6 +67,8 @@ def test_hostile_text_survives_as_information_but_carries_no_authority():
         "source_type",
         "source_span",
         "core_candidate",
+        "validity_class",
+        "lifecycle_valid_until",
     }
 
 
@@ -126,6 +131,64 @@ def test_the_per_run_cap_bounds_what_one_document_can_write():
 
     assert len(result.candidates) <= 5
     assert result.cap_reached is True
+
+
+# --------------------------------------------------------------------------
+# The lifecycle's one added field (Phase 8 §6.1 on the external path)
+# --------------------------------------------------------------------------
+
+
+def test_the_shape_gains_the_validity_field_only_while_the_lifecycle_is_on():
+    """Phase 8 lands dormant: with the switch off the accepted shape is
+    exactly what it was before the field existed, so a model proposing a class
+    has its whole candidate dropped like any other extra field."""
+    proposed = candidate(validity_class="volatile")
+
+    off = contain_response(response(proposed), content=CONTENT, limit=20)
+    assert off.candidates == ()
+    assert off.rejected_invalid == 1
+
+    on = contain_response(response(proposed), content=CONTENT, limit=20, lifecycle_enabled=True)
+    (contained,) = on.candidates
+    assert contained.validity_class == "volatile"
+
+
+def test_the_field_is_required_once_enabled_rather_than_optional():
+    """The shape is exact in both directions. The schema makes the field
+    required when enabled, so a candidate without it is a shape violation, not
+    a candidate to be defaulted."""
+    result = contain_response(
+        response(candidate()), content=CONTENT, limit=20, lifecycle_enabled=True
+    )
+
+    assert result.candidates == ()
+    assert result.rejected_invalid == 1
+
+
+def test_a_class_outside_the_enum_resolves_to_durable_rather_than_dropping_the_fact():
+    """We do not own the grammar, so an unknown value has to be survivable.
+    `assign_validity`'s rule decides which way: a wrongly-durable memory costs
+    a later review, a wrongly-volatile one silently loses a fact — and
+    rejecting the candidate outright loses it hardest of all."""
+    result = contain_response(
+        response(candidate(validity_class="perishable")),
+        content=CONTENT,
+        limit=20,
+        lifecycle_enabled=True,
+    )
+
+    (contained,) = result.candidates
+    assert contained.validity_class == "durable"
+
+
+def test_the_contained_shape_stays_free_of_authority_while_off():
+    """Companion to the hostile-text test above: the two lifecycle fields are
+    labels about time, and neither is a field an instruction could ride."""
+    result = contain_response(response(candidate()), content=CONTENT, limit=20)
+
+    (contained,) = result.candidates
+    assert contained.validity_class == "durable"
+    assert contained.lifecycle_valid_until is None
 
 
 @pytest.mark.parametrize(

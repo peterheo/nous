@@ -499,6 +499,8 @@ def commit_extraction(
                 source_span=candidate.source_span,
                 ingest_item_id=item_id,
                 sensitivity=source_row["sensitivity_default"],
+                validity_class=candidate.validity_class,
+                lifecycle_valid_until=candidate.lifecycle_valid_until,
                 trace_id=trace_id,
                 session_id=session_id,
             )
