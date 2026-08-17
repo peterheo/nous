@@ -1,5 +1,30 @@
 # Progress
 
+## Phase 13 deployed to peter-sys, still dormant (2026-08-17)
+
+First deploy carrying Phase 13: `4534c56..368bdcb` pushed and
+`docker compose up -d --build nous`. Health `ok` before and after, worker
+alive, WAL 0.
+
+This is what M52 left owed. The image now carries `bubblewrap 0.11.0` and
+`git 2.47.3`, and the container runs with the three §6.4.2 relaxations —
+`seccomp` and `apparmor` visible in `SecurityOpt`, and `systempaths` visible
+only as `MaskedPaths=0`/`ReadonlyPaths=0`, because Docker translates that one
+into emptying the lists rather than recording it by name. Looking for it in
+`SecurityOpt` and concluding it had not applied would be the easy mistake.
+
+Containment was proven in the running container rather than inferred from
+`sandbox.available()`, which only says a namespace can be created: network
+`BLOCKED`, `/secrets` `HIDDEN`, protected write `DENIED`, project write `OK`,
+`/app` `HIDDEN`. The network row is the one that matters — the container
+shares the host network namespace, so this is the whole of the containment.
+
+Posture unchanged and dormant: `[code].enabled = false`, zero project rows,
+`/health` reporting no `code` block at all. Nothing on this deployment behaves
+differently — no code tool is registered and every file tool still resolves
+against `[workspace].root`. What did change is the container's own posture, so
+`RISKS.md` row 1 now describes the running system rather than a plan.
+
 ## M53 — snapshot before mutation, and a disabled project that actually denies (2026-08-16)
 
 A project task now branches before it changes anything. `ensure_snapshot`
