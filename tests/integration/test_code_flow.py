@@ -26,6 +26,7 @@ from harness.config import (
     WorkspaceSettings,
 )
 from harness.store import code_projects, events, tasks
+from harness.tools.gateway import ProjectDisabledError
 from harness.tools.registry import ToolInputError
 
 
@@ -167,12 +168,19 @@ def test_a_task_bound_to_a_project_resolves_against_that_root(
     assert gateway.path_policy(unbound.task_id).protected == ()
 
 
-def test_disabling_a_project_drops_its_tasks_back_to_the_workspace(
+def test_disabling_a_project_denies_its_tasks_rather_than_relocating_them(
     database, fake_llm, work_tree, trace_id
 ):
     """Disabling takes effect on the next call rather than needing the task
-    torn down — so an operator can stop a running task reaching a tree without
-    having to cancel it."""
+    torn down, so an operator can stop a running task reaching a tree without
+    cancelling it — and the stop is a *denial*.
+
+    Corrected 2026-08-16. M50 shipped the fallback this test originally
+    asserted: a disabled project dropped its tasks back to `[workspace].root`,
+    which relocates a task's writes into a different tree than the one it
+    planned against and reads to the operator as "disabling did nothing".
+    §6.7 says deny.
+    """
     app = create_app(
         settings=Settings(
             embeddings=EmbeddingSettings(dimension=8),
@@ -203,7 +211,11 @@ def test_disabling_a_project_drops_its_tasks_back_to_the_workspace(
     assert gateway.path_policy(task.task_id).root == work_tree.resolve()
 
     code_projects.set_enabled(database, project.project_id, False, trace_id=trace_id)
-    assert gateway.path_policy(task.task_id).root == gateway.workspace
+
+    with pytest.raises(ProjectDisabledError):
+        gateway.path_policy(task.task_id)
+    # A task that never had a project is untouched by any of this.
+    assert gateway.path_policy(None).root == gateway.workspace
 
 
 async def test_a_write_to_a_protected_path_is_denied_and_names_the_rule(

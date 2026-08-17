@@ -47,8 +47,9 @@ harness/
   grants/       Phase 9 argument shapes, granting, trust ledger
   (code)        Phase 13 lives in existing packages: store/code_projects.py,
                 tools/code.py (edit_file), tools/sandbox.py (the ONLY module
-                that spawns a model-authored command), the root selection in
-                tools/gateway.py, cli/code.py
+                that spawns a model-authored command), tools/vcs.py
+                (harness-initiated git, fixed argv), agent/snapshot.py, the
+                root selection in tools/gateway.py, cli/code.py
   initiative/   Phase 11 message classes and composition (dormant)
   ingest/       passive ingestion pipeline + deterministic containment
   schedule/     cron subset parser + firing decision
@@ -128,6 +129,8 @@ attached.
 | A tool path stays inside its root, and never mutates a protected one | `tools/gateway.py:resolve_workspace_path` (one site; validation and execution take the same root) |
 | A project root is operator-registered, lands disabled, and the protected floor cannot be lowered | `store/code_projects.py` |
 | A model-authored command runs only inside the sandbox, with no network, or not at all | `tools/sandbox.py` (`available` gates registration; there is no fallback) |
+| A project task branches before its first mutation, or fails | `agent/snapshot.py:ensure_snapshot`, `graph._project_preconditions` |
+| Nothing auto-reverts, merges, pushes, or deploys | `tools/vcs.py` has no such function; `reset_hard` is operator-invoked |
 
 ## Hard rules
 

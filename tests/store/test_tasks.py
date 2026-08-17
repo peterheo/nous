@@ -472,6 +472,27 @@ def test_cancelling_stops_a_waiting_action_but_lets_a_running_tool_finish(
     assert settled.receipt is None
 
 
+def test_dispatching_against_an_unknown_step_is_refused_by_the_store(database, running, trace_id):
+    """`create` validates both of its foreign keys and raises a domain error;
+    `dispatch_action` validated neither and let SQLite refuse `step_id` with a
+    raw `IntegrityError`. Found by `test_task_properties.py`, unreachable from
+    the one production caller (which always passes a real step), and repaired
+    where the other two are — in the store, so no caller can opt out."""
+    with pytest.raises(ValueError, match="unknown step"):
+        tasks.dispatch_action(
+            database,
+            task_id=running.task_id,
+            step_id="step_absent",
+            tool_id="web_fetch",
+            arguments={"url": "https://example.test/x"},
+            idempotency_key="idem_absent_step",
+            trace_id=trace_id,
+        )
+
+    assert tasks.get(database, running.task_id).pending_action_id is None
+    assert tasks.list_actions(database, running.task_id) == []
+
+
 def test_expiring_settles_a_waiting_action_but_lets_a_running_tool_finish(
     database, running, trace_id, step_id
 ):

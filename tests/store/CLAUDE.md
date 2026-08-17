@@ -23,7 +23,9 @@ with the test.
 5. **At most one action is in flight per task**, and its pointer is set and
    cleared in the same transaction as the status it implies.
 6. **An idempotency key names one action forever.** A replay returns the
-   original row: no second dispatch, no second spend, no second event.
+   original row: no second dispatch, no second spend, no second event. All
+   three of `actions`' foreign keys refuse as domain errors, not as a raw
+   `IntegrityError` the dispatch path does not catch.
 7. **Trust ordering is enforced in the store, not at the caller**, so no
    writer can opt out of it. Assistant speculation never overwrites a human
    statement, whatever order they arrive in.

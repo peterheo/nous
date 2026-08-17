@@ -37,6 +37,11 @@ from harness.agent.schema import (
     decision_repair_guidance,
     validate_decision_document,
 )
+from harness.agent.snapshot import (
+    MUTATING_PROJECT_TOOLS,
+    SnapshotUnavailable,
+    ensure_snapshot,
+)
 from harness.config import CodeSettings, ContextSettings, IngestSettings, MemorySettings
 from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider, Message, StructuredOutputError, TruncatedOutputError
@@ -962,29 +967,42 @@ async def repeat_guard(state: IterationState, deps: IterationDeps) -> dict[str, 
     return {"route": "ok"}
 
 
-def _command_budget_denial(
-    deps: IterationDeps, task: tasks.Task, tool_id: str
+def _project_preconditions(
+    deps: IterationDeps, task: tasks.Task, tool_id: str, trace_id: str
 ) -> dict[str, Any] | None:
-    """Refuse a command once the task has spent its allowance (§6.4.3).
+    """Everything a project task owes before it may change its tree.
 
-    Counted over this task's own action rows, not the session's history: a
-    bound that counts history is a lifetime quota wearing a concurrency
-    limit's name, which is the fault the chat origination cap already paid for.
+    Two checks, and they end differently on purpose.
 
-    Revisable, because there is a legal move left — complete the step on the
-    evidence already gathered, or revise the plan toward a route needing fewer
-    commands. A denial that names no alternative burns the retry budget until
-    the task dies.
+    The command budget is a *denial*: revisable, because there is a legal move
+    left — complete the step on the evidence gathered, or revise toward a route
+    needing fewer commands. It counts this task's own action rows rather than
+    session history, which is the distinction the chat origination cap got
+    wrong.
+
+    A missing snapshot **fails the task** (§5.1 contract 1). There is no legal
+    alternative to offer: without a branch and a base commit the work would be
+    unreviewable and unrevertible, and an unrevertible edit is worse than a
+    task that did not run.
     """
-    if tool_id != "run_command" or deps.code_settings is None:
+    if tool_id == "run_command" and deps.code_settings is not None:
+        spent = tasks.tool_action_count(deps.database, task.task_id, tool_id)
+        if spent >= deps.code_settings.max_commands_per_task:
+            return {
+                "denial": {
+                    "tool_id": tool_id,
+                    "reason": "command_budget_exhausted",
+                    "revisable": True,
+                },
+                "route": "deny",
+            }
+    if task.project_id is None or tool_id not in MUTATING_PROJECT_TOOLS:
         return None
-    spent = tasks.tool_action_count(deps.database, task.task_id, tool_id)
-    if spent < deps.code_settings.max_commands_per_task:
-        return None
-    return {
-        "denial": {"tool_id": tool_id, "reason": "command_budget_exhausted", "revisable": True},
-        "route": "deny",
-    }
+    try:
+        ensure_snapshot(deps.database, task, trace_id=trace_id)
+    except SnapshotUnavailable as error:
+        return {"route": "fail", "fail_reason": f"snapshot unavailable: {error}"}
+    return None
 
 
 def _prepare_file_mutation(
@@ -1045,9 +1063,9 @@ async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[s
     intent_hash = None
     prior_state = None
     requires_confirmation = False
-    exhausted = _command_budget_denial(deps, task, tool_id)
-    if exhausted is not None:
-        return exhausted
+    blocked = _project_preconditions(deps, task, tool_id, state["trace_id"])
+    if blocked is not None:
+        return blocked
     if tool_id in MUTATING_FILE_TOOLS:
         prepared, denial = _prepare_file_mutation(deps, state, task, tool_id, arguments)
         if denial is not None:

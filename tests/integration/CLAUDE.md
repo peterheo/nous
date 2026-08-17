@@ -106,8 +106,11 @@ declared-order receipts, pre-dispatch denial of an unsafe member.
 
 ## Budget
 
-**~72 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
-tool flow 6, reconciliation flow 11, chat tools 15, code flow 12. The code-flow
+**~82 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
+tool flow 6, reconciliation flow 11, chat tools 15, code flow 12, code snapshot 10. The snapshot set was added on
+2026-08-16 with Phase 13's M53 and runs against real git, because git is a
+deployment dependency of the phase and faking it would prove only that the
+fake agrees with the test. The code-flow
 set was added on 2026-08-16 with Phase 13 and is wiring only: that the master
 switch gates the surface and the registry, that registration reaches the store,
 that a task bound to a project resolves against its root, and that registration

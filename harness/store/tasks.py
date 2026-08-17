@@ -1584,6 +1584,33 @@ def _write_dispatch_member(
     )
 
 
+def _dispatch_preconditions(
+    connection: sqlite3.Connection, task_id: str, step_id: str, width: int
+) -> tuple[sqlite3.Row, Json]:
+    """Everything true before an action row may be written, and the spend it costs.
+
+    All three of `actions`' foreign keys and both budget rules refuse here, as
+    domain errors. `step_id` used to be the exception: it was left to SQLite
+    and surfaced as a raw `IntegrityError` that no caller catches, while
+    `create` had already been raising "unknown session" and "unknown or
+    disabled project" for its own two.
+    """
+    task_row = connection.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+    if task_row is None:
+        raise TaskNotFound(task_id)
+    step = connection.execute("SELECT 1 FROM plan_steps WHERE step_id = ?", (step_id,)).fetchone()
+    if step is None:
+        raise ValueError("unknown step")
+    if task_row["status"] != "running" or task_row["pending_action_id"] is not None:
+        raise IllegalTransition("task cannot dispatch an action")
+    spent = json.loads(task_row["spent"])
+    next_tool_calls = int(spent.get("tool_calls", 0)) + width
+    if next_tool_calls > int(json.loads(task_row["budgets"])["max_tool_calls"]):
+        raise IllegalTransition("action dispatch exceeds tool-call budget")
+    spent["tool_calls"] = next_tool_calls
+    return task_row, spent
+
+
 def _dispatch(
     database: Database,
     *,
@@ -1619,18 +1646,7 @@ def _dispatch(
         replay = _dispatch_replay(connection, requests=requests, task_id=task_id, step_id=step_id)
         if replay is not None:
             return replay
-        task_row = connection.execute(
-            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
-        ).fetchone()
-        if task_row is None:
-            raise TaskNotFound(task_id)
-        if task_row["status"] != "running" or task_row["pending_action_id"] is not None:
-            raise IllegalTransition("task cannot dispatch an action")
-        spent = json.loads(task_row["spent"])
-        next_tool_calls = int(spent.get("tool_calls", 0)) + width
-        if next_tool_calls > int(json.loads(task_row["budgets"])["max_tool_calls"]):
-            raise IllegalTransition("action dispatch exceeds tool-call budget")
-        spent["tool_calls"] = next_tool_calls
+        task_row, spent = _dispatch_preconditions(connection, task_id, step_id, width)
 
         authority = (
             None

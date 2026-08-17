@@ -64,6 +64,11 @@ max-complexity = 10
 "harness/agent/plan.py" = ["C901"]
 "harness/agent/recover.py" = ["C901"]
 "harness/agent/schema.py" = ["C901"]
+# Five handlers: register, list, enable, diff, revert. The branching is the
+# refusal rules each one owes -- an unregistered root, a task with no snapshot,
+# a work tree git can no longer read -- and each refusal names which rule
+# fired, which is the point of them.
+"harness/api/routers/code.py" = ["C901"]
 "harness/api/routers/feedback.py" = ["C901"]
 "harness/api/routers/ingest.py" = ["C901"]
 "harness/api/routers/mcp.py" = ["C901"]

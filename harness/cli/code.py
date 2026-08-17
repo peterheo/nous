@@ -5,9 +5,11 @@ a mistyped path is inert rather than live. `enable` is the second, separate
 act. Nothing here is reachable by the model or by a companion token; these are
 thin wrappers over the operator-only `/code/projects` routes.
 
-`M53` adds `diff` and `revert` over the task snapshot. They are absent rather
-than stubbed: a subcommand that prints "not implemented yet" is a path the
-operator has to learn twice.
+`diff` and `revert` read a task's snapshot. `revert` is the only destructive
+subcommand in the phase and the only one that discards work: it requires
+`--yes`, and without it prints the diff and stops. The harness never reverts by
+itself (§9), so this is the single path by which a task's work disappears, and
+it is deliberately one the operator has to mean.
 """
 
 from __future__ import annotations
@@ -53,6 +55,17 @@ def _parser() -> argparse.ArgumentParser:
 
     disable = commands.add_parser("disable", help="stop new calls resolving against it")
     disable.add_argument("project_id")
+
+    diff = commands.add_parser("diff", help="what a task changed, against its base commit")
+    diff.add_argument("task_id")
+
+    revert = commands.add_parser("revert", help="discard a task's work back to its base commit")
+    revert.add_argument("task_id")
+    revert.add_argument(
+        "--yes",
+        action="store_true",
+        help="actually discard; without it the diff is shown and nothing changes",
+    )
     return parser
 
 
@@ -78,6 +91,20 @@ def execute(argv: list[str], *, client: Any) -> Any:
             f"/code/projects/{args.project_id}/enable",
             json={"enabled": args.command == "enable"},
         )
+    elif args.command == "diff":
+        response = client.get(f"/code/tasks/{args.task_id}/diff")
+    elif args.command == "revert":
+        preview = client.get(f"/code/tasks/{args.task_id}/diff")
+        preview.raise_for_status()
+        if not args.yes:
+            # Refusing to guess is the whole point: this is the one command
+            # that destroys work, so it shows what would go and stops.
+            return {
+                "would_discard": preview.json()["changed_files"],
+                "stat": preview.json()["stat"],
+                "confirm_with": f"nous code revert {args.task_id} --yes",
+            }
+        response = client.post(f"/code/tasks/{args.task_id}/revert")
     else:
         response = client.get("/code/projects")
     response.raise_for_status()

@@ -115,6 +115,25 @@ def reconcile(
                         trace_id=trace_id,
                     )
                     decision = "write_failed_no_matching_effect"
+            elif action.tool_id == "run_command":
+                # §6.7. A command's effects are unknown after a crash: it may
+                # have run to completion, partly, or not at all, and unlike a
+                # write there is no intent hash to compare the tree against.
+                # Say so rather than guessing, and never re-run it -- the spec
+                # is `max_retries = 0` because a second `git commit` or a
+                # second migration is not the same as one.
+                tasks.complete_action(
+                    database,
+                    action.action_id,
+                    receipt=receipt_envelope(
+                        tool_id=action.tool_id,
+                        ok=False,
+                        error="ambiguous_execution",
+                    ),
+                    ok=False,
+                    trace_id=trace_id,
+                )
+                decision = "command_ambiguous_after_restart"
             elif (
                 registry is not None
                 and registry.get(action.tool_id) is not None

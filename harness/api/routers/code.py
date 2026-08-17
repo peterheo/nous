@@ -21,7 +21,9 @@ from harness.api.dependencies import feature_operator_dependency, secret_rejecto
 from harness.api.models import CodeProjectCreate, CodeProjectEnable
 from harness.api.services import Services
 from harness.ids import new_id
-from harness.store import code_projects
+from harness.store import code_projects, events
+from harness.store.db import transaction
+from harness.tools import vcs
 
 
 def build_router(services: Services) -> APIRouter:
@@ -80,5 +82,56 @@ def build_router(services: Services) -> APIRouter:
         except code_projects.RootRejected as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         return asdict(project)
+
+    @router.get("/code/tasks/{task_id}/diff")
+    async def code_task_diff(task_id: str) -> dict[str, Any]:
+        snapshot, project = _snapshot_and_project(task_id)
+        try:
+            diff = vcs.working_diff(project.root)
+        except vcs.GitUnavailable as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {
+            "task_id": task_id,
+            "project": project.name,
+            "branch": snapshot.branch,
+            "base_commit": snapshot.base_commit,
+            "changed_files": diff.changed_files,
+            "stat": diff.stat,
+            "porcelain": diff.porcelain,
+        }
+
+    @router.post("/code/tasks/{task_id}/revert")
+    async def code_task_revert(task_id: str) -> dict[str, Any]:
+        """Discard the task's work back to its base commit.
+
+        Operator-invoked only, and irreversible: the harness never calls this
+        (§9 forbids auto-revert). The CLI shows the diff and requires an
+        explicit confirmation before reaching here.
+        """
+        snapshot, project = _snapshot_and_project(task_id)
+        try:
+            before = vcs.working_diff(project.root).changed_files
+            vcs.reset_hard(project.root, snapshot.base_commit)
+        except vcs.GitUnavailable as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        with transaction(database) as connection:
+            events.append(
+                connection,
+                trace_id=new_id("trace"),
+                session_id=None,
+                task_id=task_id,
+                event_type="code_task_reverted",
+                payload={"base_commit": snapshot.base_commit, "discarded_files": before},
+            )
+        return {"task_id": task_id, "reverted_to": snapshot.base_commit, "discarded": before}
+
+    def _snapshot_and_project(task_id: str):
+        snapshot = code_projects.get_snapshot(database, task_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="no snapshot for this task")
+        project = code_projects.get(database, snapshot.project_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="project not found")
+        return snapshot, project
 
     return router

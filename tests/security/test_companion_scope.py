@@ -67,6 +67,8 @@ OPERATOR_ROUTES = frozenset(
         ("GET", "/code/projects"),
         ("POST", "/code/projects"),
         ("POST", "/code/projects/{project_id}/enable"),
+        ("GET", "/code/tasks/{task_id}/diff"),
+        ("POST", "/code/tasks/{task_id}/revert"),
         ("GET", "/core-memory"),
         ("GET", "/core-memory/pending"),
         ("GET", "/grants"),

@@ -208,6 +208,90 @@ def set_enabled(database: Database, project_id: str, enabled: bool, *, trace_id:
     return _project(updated)
 
 
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    task_id: str
+    project_id: str
+    base_commit: str
+    branch: str
+    created_at: str
+
+
+def _snapshot(row: sqlite3.Row) -> Snapshot:
+    return Snapshot(
+        task_id=row["task_id"],
+        project_id=row["project_id"],
+        base_commit=row["base_commit"],
+        branch=row["branch"],
+        created_at=row["created_at"],
+    )
+
+
+def record_snapshot(
+    database: Database,
+    *,
+    task_id: str,
+    project_id: str,
+    base_commit: str,
+    branch: str,
+    trace_id: str,
+) -> Snapshot:
+    """Record the point a task's work will be measured and reverted against.
+
+    Written before the first mutation (§5.1 contract 1) and never updated: the
+    base commit is what `revert` restores, so moving it would silently redefine
+    what "revert" means half way through a task.
+    """
+    now = utc_now()
+    with transaction(database) as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO code_task_snapshots("
+            "task_id, project_id, base_commit, branch, created_at) VALUES (?, ?, ?, ?, ?)",
+            (task_id, project_id, base_commit, branch, now),
+        )
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=None,
+            task_id=task_id,
+            event_type="code_snapshot_taken",
+            payload={"project_id": project_id, "branch": branch, "base_commit": base_commit},
+        )
+        row = connection.execute(
+            "SELECT * FROM code_task_snapshots WHERE task_id = ?", (task_id,)
+        ).fetchone()
+    return _snapshot(row)
+
+
+def get_snapshot(database: Database, task_id: str) -> Snapshot | None:
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT * FROM code_task_snapshots WHERE task_id = ?", (task_id,)
+        ).fetchone()
+    return _snapshot(row) if row is not None else None
+
+
+def is_bound_to_disabled_project(database: Database, task_id: str | None) -> bool:
+    """Whether this task names a project that is no longer enabled.
+
+    The distinction `enabled_for_task` cannot make on its own, and §6.7 turns
+    on it: a task with *no* project resolves against `[workspace].root`, while
+    a task whose project was disabled mid-flight must be **denied**. Treating
+    the second as the first would silently relocate its writes into a different
+    tree than the one it planned against.
+    """
+    if task_id is None:
+        return False
+    with transaction(database) as connection:
+        row = connection.execute(
+            "SELECT p.enabled FROM tasks t "
+            "JOIN code_projects p ON p.project_id = t.project_id "
+            "WHERE t.task_id = ?",
+            (task_id,),
+        ).fetchone()
+    return row is not None and not bool(row["enabled"])
+
+
 def enabled_for_task(database: Database, task_id: str | None) -> Project | None:
     """The enabled project a task resolves against, or None.
 

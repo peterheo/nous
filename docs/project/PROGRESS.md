@@ -1,5 +1,52 @@
 # Progress
 
+## M53 — snapshot before mutation, and a disabled project that actually denies (2026-08-16)
+
+A project task now branches before it changes anything. `ensure_snapshot`
+records `git rev-parse HEAD` and opens `nous/task-<id>` before the first
+`edit_file`, `write_file`, or `run_command` action is dispatched, and a task
+that cannot take one **fails outright** — the two outcomes are deliberately
+different, because there is no legal alternative to offer a task whose work
+would be unreviewable. It is idempotent, since it runs before every mutation
+and a second branch would orphan the first one's work.
+
+`harness/tools/vcs.py` holds the git calls: fixed argv, no shell, no model
+input, so they sit inside Phase 5's existing narrowing and needed none of §0.2.
+It has no `commit`, `merge`, `push`, or remote operation of any kind — §9
+forbids self-deployment, and a function that does not exist cannot be called by
+mistake. The diff is computed on demand rather than stored at settle: the
+branch is the source of truth, and a captured diff would disagree with the tree
+it claims to describe the moment anything moved.
+
+`nous code revert` is the only destructive subcommand in the phase and the only
+path by which a task's work disappears. Without `--yes` it prints what would
+go and stops.
+
+**A defect from M50, corrected.** §6.7 says a project disabled mid-task
+*denies* subsequent calls. M50 shipped a silent fallback to `[workspace].root`
+— and a test asserting it — so disabling a project would have relocated a
+running task's writes into a different tree than the one it planned against,
+while reading to the operator as though disabling had done nothing. The gateway
+now raises, the call is denied `project_disabled`, and the test says so.
+
+**A second pre-existing fault, found by the property test and repaired at its
+root.** `dispatch_action` let SQLite refuse an unknown `step_id` with a raw
+`IntegrityError` that no caller catches, while `create` had been raising
+domain errors for its own two foreign keys since Phase 3. Present at
+`4534c56`, before Phase 13 existed; unreachable from the one production caller,
+which always passes a real step. All three keys now refuse the same way, from
+one extracted `_dispatch_preconditions`.
+
+Recovery: a command interrupted by a crash settles `ambiguous_execution` and is
+never re-run. Unlike a write there is no intent hash to compare the tree
+against — it may have run fully, partly, or not at all — so the receipt says
+that rather than guessing, and the branch is what the operator reads.
+
+Nothing was removed. 816 passed, both lint gates clean; integration budget
+72 → 82. `harness/api/routers/code.py` joins the recorded C901 baseline for the
+documented reason: `build_router` is a factory whose handlers are nested
+functions, so mccabe attributes all five handlers' refusal rules to it.
+
 ## M52 — the sandbox, and the container hardening it costs (2026-08-16)
 
 `run_command` runs one model-authored shell command inside `bwrap` with no

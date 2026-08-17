@@ -72,6 +72,10 @@ class PathDeniedError(ValueError):
     pass
 
 
+class ProjectDisabledError(ValueError):
+    """The task is bound to a project the operator has since disabled."""
+
+
 class PathProtectedError(PathDeniedError):
     """A write to a path inside the root that the operator marked unwritable.
 
@@ -369,7 +373,15 @@ class ToolGateway:
         carries an operator-set `project_id` or it does not. A task with no
         project — every task that predates Phase 13 — gets `[workspace].root`
         and an empty protected set, which is byte-for-byte the prior behavior.
+
+        A task whose project was *disabled* mid-flight is a third case and
+        raises (§6.7). Folding it into the first would silently relocate the
+        task's writes from the tree it planned against into the workspace,
+        which is a worse outcome than the denial the operator asked for by
+        disabling the project.
         """
+        if code_projects.is_bound_to_disabled_project(self.database, task_id):
+            raise ProjectDisabledError
         project = code_projects.enabled_for_task(self.database, task_id)
         if project is None:
             return PathPolicy(root=self.workspace, protected=())
@@ -601,7 +613,10 @@ class ToolGateway:
         # One lookup, one decision, threaded through both halves of the call:
         # admission validates paths against this root and dispatch executes
         # against the same one. Deriving it twice is how they drift.
-        policy = self.path_policy(task_id)
+        try:
+            policy = self.path_policy(task_id)
+        except ProjectDisabledError:
+            return self._deny(tool_id, "project_disabled", trace_id, session_id, task_id=task_id)
         try:
             spec, validated = self._admit(
                 tool_id,
