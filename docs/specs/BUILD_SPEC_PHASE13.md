@@ -336,10 +336,26 @@ tool is refused (§6.4).
 
 `edit_file(path, old_text, new_text, expect_count = 1)`. `old_text` MUST occur
 exactly `expect_count` times in the file; otherwise the call fails without
-mutating. Two additions to the closed `TOOL_INPUT_REASONS` vocabulary:
-`edit_no_match` and `edit_match_not_unique`. They are named, closed reasons and
-never arbitrary text — a failure reason the caller cannot act on buys nothing,
-and exception text carries paths.
+mutating. Three additions to the closed `TOOL_INPUT_REASONS` vocabulary:
+`edit_no_match`, `edit_match_not_unique`, and `edit_no_change` (an edit whose
+`old_text` equals its `new_text` writes the file back unchanged and spends a
+round). They are named, closed reasons and never arbitrary text — a failure
+reason the caller cannot act on buys nothing, and exception text carries paths.
+
+**Matching is exact, and relaxation is measured rather than applied**
+(DECISIONS.md 2026-08-16). A failed match SHOULD record an `edit_match_shadow`
+event carrying what a layout-only relaxation would have matched — counts under
+indentation-flexible and line-trimmed, and which tier would have rescued the
+miss. The payload MUST carry derived facts only and MUST NOT carry `old_text`,
+which is model-authored, drawn from a source file, and can hold a credential.
+
+Adopting a relaxed tier is a later code change against that recorded rate, and
+two constraints bind it in advance. Matches MUST be counted under the tier that
+found them — counting exact occurrences while matching relaxed ones is how a
+relaxed strategy replaces the wrong one of two whitespace-variants. And a tier
+that matches on approximate *content* rather than on layout MUST NOT be
+adopted: a strategy that can select text the model did not quote produces an
+edit written against code that does not exist.
 
 `side_effect_level = "local_reversible"`, `receipt_class = "transactional"`,
 `confirmation_policy = "required_when_overwriting"`, `parallel_safe = false`.

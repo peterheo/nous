@@ -26,6 +26,7 @@ from harness.agent.execution import (
     fingerprint_count,
     ingest_completed_action,
     prepare_write,
+    record_edit_match_shadow,
     write_preconditions,
 )
 from harness.agent.memory import retrieve_for_task
@@ -42,9 +43,15 @@ from harness.llm.client import LLMProvider, Message, StructuredOutputError, Trun
 from harness.store import core, events, jobs, sessions, tasks
 from harness.store.db import Database
 from harness.temporal import relative_calendar_year_error
+from harness.tools.code import MUTATING_FILE_TOOLS
 from harness.tools.gateway import ToolGateway
 from harness.tools.receipts import receipt_envelope
-from harness.tools.registry import ArgumentsInvalidError, ToolRegistry, ToolSpec
+from harness.tools.registry import (
+    ArgumentsInvalidError,
+    ToolInputError,
+    ToolRegistry,
+    ToolSpec,
+)
 
 
 @dataclass(slots=True)
@@ -512,7 +519,9 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
         steps=steps,
         tool_schemas=deps.registry.schemas(callable_tools),
         capability_catalog=deps.registry.capability_catalog(
-            allowed_tools=set(plan.allowed_tool_ids(deps.registry, task.goal))
+            allowed_tools=set(
+                plan.allowed_tool_ids(deps.registry, task.goal, project_id=task.project_id)
+            )
         ),
         core_memory=state["core_memory"],
         retrieved_memories=state["retrieved_memories"],
@@ -965,11 +974,31 @@ async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[s
     intent_hash = None
     prior_state = None
     requires_confirmation = False
-    if tool_id == "write_file":
+    if tool_id in MUTATING_FILE_TOOLS:
         try:
             intent_hash, prior_state, requires_confirmation = prepare_write(
-                deps.database, deps.gateway, task, arguments
+                deps.database, deps.gateway, task, arguments, tool_id
             )
+        except ToolInputError as error:
+            # A named input fault the model can act on -- `edit_no_match`
+            # means "quote more lines", not "this tool is broken" -- so it is
+            # revisable, unlike a policy denial.
+            record_edit_match_shadow(
+                deps.database,
+                task=task,
+                arguments=arguments,
+                gateway=deps.gateway,
+                reason=error.reason,
+                trace_id=state["trace_id"],
+            )
+            return {
+                "denial": {
+                    "tool_id": tool_id,
+                    "reason": f"invalid_input:{error.reason}",
+                    "revisable": True,
+                },
+                "route": "deny",
+            }
         except (ArgumentsInvalidError, OSError) as error:
             return {
                 "denial": {
@@ -1043,8 +1072,12 @@ async def dispatch_action(state: IterationState, deps: IterationDeps) -> dict[st
             prior_state=state["prior_state"],
             requires_confirmation=state["requires_confirmation"],
             prior_state_loader=(
-                (lambda: prepare_write(deps.database, deps.gateway, task, state["arguments"])[1:])
-                if spec.tool_id == "write_file"
+                (
+                    lambda: prepare_write(
+                        deps.database, deps.gateway, task, state["arguments"], spec.tool_id
+                    )[1:]
+                )
+                if spec.tool_id in MUTATING_FILE_TOOLS
                 else None
             ),
             external_disclosure=state["external_disclosure"],

@@ -152,6 +152,9 @@ class CoreResponse(BaseModel):
 class TaskCreate(BaseModel):
     goal: str
     session_id: str | None = None
+    # Operator-only (Phase 13 §6.6). `POST /task` is companion-classed, so a
+    # device could otherwise start a task that edits a source tree.
+    project_id: str | None = None
 
 
 class TaskSessionCreate(BaseModel):

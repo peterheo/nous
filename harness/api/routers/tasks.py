@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from harness.api.dependencies import require_operator_context
 from harness.api.models import TaskConfirm, TaskCreate, TaskReply, TaskSessionCreate
@@ -28,14 +28,23 @@ def build_router(services: Services) -> APIRouter:
     router = APIRouter()
 
     @router.post("/task")
-    async def create_task(request: TaskCreate) -> dict[str, Any]:
+    async def create_task(request: TaskCreate, http_request: Request) -> dict[str, Any]:
         if not settings.agent.enabled:
             raise HTTPException(status_code=403, detail="agent mode is disabled")
+        if request.project_id is not None:
+            # Binding a task to a source tree is a management act. The route is
+            # companion-classed for ordinary task creation and this field is
+            # not part of that classing.
+            if getattr(http_request.state, "companion", False):
+                raise HTTPException(status_code=403, detail="project_id is operator-only")
+            if not settings.code.enabled:
+                raise HTTPException(status_code=409, detail="code capability is disabled")
         try:
             value = tasks.create(
                 database,
                 goal=request.goal,
                 session_id=request.session_id,
+                project_id=request.project_id,
                 budgets=settings.agent.budget_snapshot(),
                 trace_id=new_id("trace"),
             )

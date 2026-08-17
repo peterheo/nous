@@ -6,8 +6,9 @@ from pathlib import Path
 
 from harness.agent.execution import expire_with_partial_result
 from harness.ids import new_id
-from harness.store import graph_checkpoints, tasks
+from harness.store import code_projects, graph_checkpoints, tasks
 from harness.store.db import Database
+from harness.tools.code import MUTATING_FILE_TOOLS
 from harness.tools.receipts import receipt_envelope
 
 
@@ -67,24 +68,32 @@ def reconcile(
             elif action.requires_confirmation and action.confirmed_at is None:
                 # A confirmation request is durable and must survive restart untouched.
                 decision = "awaiting_confirmation"
-            elif action.tool_id == "write_file":
-                target = workspace_path / action.arguments["path"]
+            elif action.tool_id in MUTATING_FILE_TOOLS:
+                # The root the write was validated against, not the workspace:
+                # a project task's file landed in its project tree, and looking
+                # for it under [workspace].root would reconcile every one of
+                # them as "never happened".
+                project = code_projects.enabled_for_task(database, task.task_id)
+                root = project.root if project is not None else workspace_path
+                target = root / action.arguments["path"]
                 try:
-                    observed_hash = (
-                        tasks.content_hash(target.read_bytes()) if target.is_file() else None
-                    )
+                    observed = target.read_bytes() if target.is_file() else None
                 except OSError:
-                    observed_hash = None
+                    observed = None
+                observed_hash = None if observed is None else tasks.content_hash(observed)
                 if observed_hash == action.intent_hash:
                     tasks.complete_action(
                         database,
                         action.action_id,
                         receipt=receipt_envelope(
-                            tool_id="write_file",
+                            tool_id=action.tool_id,
                             ok=True,
                             output={
                                 "path": action.arguments["path"],
-                                "bytes": len(action.arguments["content"].encode("utf-8")),
+                                # Measured from the file, not from the arguments:
+                                # `edit_file` carries no full content to size, and
+                                # the file is the thing the hash just matched.
+                                "bytes": len(observed or b""),
                                 "sha256": observed_hash,
                                 "reconciled": True,
                             },
@@ -98,7 +107,7 @@ def reconcile(
                         database,
                         action.action_id,
                         receipt=receipt_envelope(
-                            tool_id="write_file",
+                            tool_id=action.tool_id,
                             ok=False,
                             error="interrupted_before_effect",
                         ),

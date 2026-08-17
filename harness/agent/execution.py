@@ -23,9 +23,20 @@ from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider
 from harness.store import tasks
 from harness.store.db import Database
+from harness.tools.code import (
+    MUTATING_FILE_TOOLS,
+    apply_edit,
+    match_diagnostics,
+    read_for_edit,
+)
 from harness.tools.gateway import ToolGateway, ToolResult
 from harness.tools.receipts import receipt_envelope
-from harness.tools.registry import ArgumentsInvalidError, ToolRegistry, ToolSpec
+from harness.tools.registry import (
+    ArgumentsInvalidError,
+    ToolInputError,
+    ToolRegistry,
+    ToolSpec,
+)
 
 __all__ = [
     "POLICY_DENIAL_REASONS",
@@ -40,6 +51,7 @@ __all__ = [
     "fingerprint_count",
     "ingest_completed_action",
     "prepare_write",
+    "record_edit_match_shadow",
     "write_preconditions",
 ]
 
@@ -422,8 +434,8 @@ async def execute_action(
     ingest_settings: IngestSettings | None = None,
 ) -> None:
     task = tasks.get(database, action.task_id)
-    if action.tool_id == "write_file":
-        target = gateway.workspace / action.arguments["path"]
+    if action.tool_id in MUTATING_FILE_TOOLS:
+        target = gateway.path_policy(action.task_id).root / action.arguments["path"]
         prior = action.prior_state or {"exists": False}
         changed = False
         if prior.get("exists"):
@@ -551,20 +563,88 @@ async def ingest_completed_action(
         )
 
 
+_EDIT_MATCH_REASONS = frozenset({"edit_no_match", "edit_match_not_unique"})
+
+
+def record_edit_match_shadow(
+    database: Database,
+    *,
+    task: tasks.Task,
+    arguments: dict[str, Any],
+    gateway: ToolGateway,
+    reason: str,
+    trace_id: str,
+) -> None:
+    """Record what a relaxed matcher would have done with a failed edit.
+
+    `edit_file` matches exactly, and the case for forgiving layout rests on
+    another harness's model rather than ours (DECISIONS.md 2026-08-16). This is
+    how that gets settled from evidence: every miss writes what tier *would*
+    have rescued it, so the adoption decision reads a rate off `events` instead
+    of an inference. Best-effort — a diagnostic that could fail an edit would
+    be worse than the uncertainty it measures.
+    """
+    if reason not in _EDIT_MATCH_REASONS:
+        return
+    try:
+        target = gateway.path_policy(task.task_id).root / arguments["path"]
+        report = match_diagnostics(
+            read_for_edit(target),
+            arguments["old_text"],
+            int(arguments.get("expect_count", 1)),
+        )
+    except (ToolInputError, OSError, KeyError):
+        return
+    tasks.record_event(
+        database,
+        task.task_id,
+        trace_id=trace_id,
+        event_type="edit_match_shadow",
+        payload={"reason": reason, **report},
+    )
+
+
 def prepare_write(
     database: Database,
     gateway: ToolGateway,
     task: tasks.Task,
     arguments: dict[str, Any],
+    tool_id: str = "write_file",
 ) -> tuple[str, dict[str, Any], bool]:
-    content = arguments["content"]
-    encoded = content.encode("utf-8")
+    """Capture prior state and the intended result before a file mutation.
+
+    `intent_hash` is the sha256 of the bytes the file is *meant to end up*
+    with, which is what `agent/recover.py` compares against the file after a
+    crash to decide whether the write landed. For `edit_file` that means
+    computing the edit here through the same `apply_edit` the handler uses —
+    two computations of one result is how a reconciled write comes to differ
+    from the intended one.
+
+    Confirmation: an overwrite parks, *unless* the task is bound to an enabled
+    project. Registration is the operator's ratification of mutation inside
+    that root (§6.3), the same shape as a Phase 9 standing grant clearing
+    confirmation on an action that already required it. It grants nothing else
+    — not a wider root, not a narrower protected set, not any external tool.
+    """
     cap = int(task.budgets["write_file_max_bytes"])
+    # The root this task's paths were validated against, not the workspace: a
+    # project task's prior state and its intent must be read from the tree the
+    # write will actually land in.
+    target = gateway.path_policy(task.task_id).root / arguments["path"]
+    if tool_id == "edit_file":
+        content = apply_edit(
+            read_for_edit(target),
+            arguments["old_text"],
+            arguments["new_text"],
+            int(arguments.get("expect_count", 1)),
+        )
+    else:
+        content = arguments["content"]
+    encoded = content.encode("utf-8")
     if len(encoded) > cap:
         raise ArgumentsInvalidError("content_too_large")
-    target = gateway.workspace / arguments["path"]
     prior: dict[str, Any] = {"exists": target.exists()}
-    requires_confirmation = target.exists()
+    requires_confirmation = target.exists() and task.project_id is None
     if target.exists():
         if not target.is_file() or target.is_symlink():
             raise ArgumentsInvalidError("path_denied")

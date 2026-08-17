@@ -1,5 +1,99 @@
 # Progress
 
+## `edit_file` learns from opencode by measuring rather than copying (2026-08-16)
+
+Peter asked what could be taken from how opencode edits code. Its edit tool
+runs nine replacement strategies in order, relaxing the match each time. The
+ladder is itself the useful evidence: nobody writes nine fallbacks unless exact
+match fails constantly, and our model is smaller than the ones it was tuned
+against.
+
+Sorting those nine by one question — can this relaxation select text the model
+did not quote? — splits them cleanly. Forgiving indentation or per-line
+whitespace preserves every token. Anchoring on the first and last line and
+accepting a middle at ≥0.65 Levenshtein does not, and upstream #2433 reports
+exactly what that produces: duplicate closing braces, syntax errors, and a
+cascade the tool then cannot fix. The deeper lesson is #1261 — opencode's
+ambiguity check counts *exact* occurrences while its replacers match relaxed
+ones, so a relaxed strategy yielding two whitespace-variants passes a check
+measuring something else. Two sites disagreeing about what a match is.
+
+Nothing was relaxed. The case for forgiving layout rests on another harness's
+model, and this codebase has already paid for assuming a baseline rather than
+running one. So `apply_edit` stays exact, and `match_diagnostics` computes what
+a layout-only tier *would* have matched — recorded as `edit_match_shadow` on
+every miss, with the exact count, the counts under indentation-flexible and
+line-trimmed, and which tier would have rescued it. Adopting a tier becomes a
+change against a rate read off `events`; the two fuzzy strategies are not
+measured at all, because measuring cannot show they are safe.
+
+Taken outright: a no-op edit is now refused as `edit_no_change` instead of
+rewriting the file unchanged and spending a round. Declined: `replaceAll`,
+because `expect_count` already makes the model assert what it means, and
+empty-`old_text`-creates-the-file, because `write_file` exists and a second
+path into creation is one more branch to keep covered.
+
+The payload carries counts and lengths, never `old_text` — it is model-authored,
+read out of a source file, and can hold a credential. A test puts an AWS key in
+the quoted text and asserts it does not reach the event.
+
+785 passed, both lint gates clean; budgets move unit 53 → 58, integration
+71 → 72.
+
+## M51 — precise editing, and what a project registration actually buys (2026-08-16)
+
+`edit_file` replaces an exact block of text and refuses an ambiguous match
+rather than applying it somewhere the model did not mean. `old_text` must
+appear exactly `expect_count` times — multiplicity is not the fault, ambiguity
+is, so a model that says how many it expects may change several — and both
+`edit_no_match` and `edit_match_not_unique` leave the file byte-identical,
+because an edit that half-applied would be worse than one that never ran.
+
+**Registration clears the per-edit park, and buys nothing else.** Every
+overwrite parked before, which is unusable for coding: a fifteen-edit task
+would need the operator fifteen times. `prepare_write` now returns
+`requires_confirmation = False` when the task carries a project — the existing
+mechanism used as designed, the same shape as a Phase 9 standing grant clearing
+confirmation on an action that already required it, with an operator
+registration as the authority source instead of the trust ledger. The test
+asserts the "and nothing else" half too: same root, same protected floor.
+
+**One computation, not two.** `intent_hash` is the sha256 of the bytes the file
+is meant to end up with, which is what crash recovery compares against the file
+to decide whether a write landed. For an edit that means computing the result
+at prepare time, so `apply_edit` is called by the prepare step and by the
+handler and by nothing else. If those disagreed, a reconciled write would
+differ from the write that was intended.
+
+`edit_file` also needs no idempotency key of its own, which is worth recording
+rather than rediscovering: its precondition is the old text being present, and
+its own success removes it, so a retry after an interrupted edit fails closed
+instead of double-applying.
+
+**A sweep for readers, not a patch at one site.** Four places decided something
+from the literal string `"write_file"` — the prepare step, the dispatch
+prior-state loader, the pre-execution target-changed check, and crash
+reconciliation. They now share `MUTATING_FILE_TOOLS`, so a fifth reader
+inherits the set rather than a fifth string literal. Reconciliation gained the
+project root along the way: looking for a project task's file under
+`[workspace].root` would have reconciled every one of them as "never happened",
+and it now sizes the receipt from the file rather than from an argument
+`edit_file` does not carry.
+
+**Gating is durable state, never goal text.** `edit_file` is offered only to a
+task bound to an enabled project, and with `[code].enabled = false` it is not
+registered at all — off means absent, not merely unoffered. The pre-Phase-13
+word match still gates `write_file` for tasks without a project; retiring that
+guess remains a separate decision with its own evidence. `POST /task` accepts
+`project_id` from an operator token only: the route stays companion-reachable
+because creating tasks is what the phone is for, while the one field that binds
+a task to a source tree is refused — a distinction the route table alone cannot
+express, so the bearer dependency now records which credential class was
+presented.
+
+Nothing was removed. 779 passed, both lint gates clean; budgets move unit
+45 → 53, integration 60 → 71, security 70 → 71.
+
 ## M50 — project registration, and the root a tool call is confined to (2026-08-16)
 
 Phase 13's first code. An operator registers a project root through

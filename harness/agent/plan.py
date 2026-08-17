@@ -154,6 +154,12 @@ _EVIDENCE_PATH = re.compile(
 )
 
 
+# Reachable only from a task bound to an enabled project. `run_command` joins
+# this set at M52; it is named here so the gate exists before the tool does,
+# rather than being remembered afterwards.
+PROJECT_ONLY_TOOLS: frozenset[str] = frozenset({"edit_file", "run_command"})
+
+
 def _goal_authorizes_write_file(goal: str) -> bool:
     words = {word.lower() for word in _GOAL_WORD.findall(goal)}
     stripped = goal.strip().lower()
@@ -163,11 +169,28 @@ def _goal_authorizes_write_file(goal: str) -> bool:
     )
 
 
-def allowed_tool_ids(registry: ToolRegistry, goal: str) -> list[str]:
-    """Offer local mutation only when the user's goal explicitly requests a file write."""
+def allowed_tool_ids(
+    registry: ToolRegistry, goal: str, *, project_id: str | None = None
+) -> list[str]:
+    """Offer local mutation only when the task is authorized to perform it.
+
+    Two gates, deliberately different in kind. A task bound to an
+    operator-registered project may edit inside it, because registration was
+    the authorization (Phase 13 §6.6) — durable state, not a reading of the
+    goal text. Every other task keeps the pre-Phase-13 word match for
+    `write_file`, which is a guess at intent of the sort `router/rules.py`
+    already removed once; retiring it is a separate decision with its own
+    evidence, not a rider on this one.
+
+    `edit_file` is offered *only* with a project. Outside one there is no
+    review surface — no branch, no snapshot, no diff — and precise editing of
+    scratch files is not what it is for.
+    """
     allowed = registry.tool_ids()
-    if not _goal_authorizes_write_file(goal):
-        allowed = [tool_id for tool_id in allowed if tool_id != "write_file"]
+    if project_id is None:
+        allowed = [tool_id for tool_id in allowed if tool_id not in PROJECT_ONLY_TOOLS]
+        if not _goal_authorizes_write_file(goal):
+            allowed = [tool_id for tool_id in allowed if tool_id != "write_file"]
     words = {word.lower() for word in _GOAL_WORD.findall(goal)}
     if not (words & _REMINDER_VERBS and words & _REMINDER_NOUNS):
         allowed = [tool_id for tool_id in allowed if tool_id != "create_reminder"]
@@ -721,7 +744,7 @@ async def produce(
     last_rule = "P0_STRUCTURED_OUTPUT"
     last_detail: dict[str, Any] = {}
     task = tasks.get(database, task_id)
-    allowed_tools = allowed_tool_ids(registry, task.goal)
+    allowed_tools = allowed_tool_ids(registry, task.goal, project_id=task.project_id)
     capability_catalog = registry.capability_catalog(allowed_tools=set(allowed_tools))
     # Only a revision can empty a plan of its remaining work; a first plan has
     # no completed steps to rebuild itself from.

@@ -365,6 +365,7 @@ def build_registry(
     *,
     write_file_max_bytes: int | None = None,
     allowed_hosts: tuple[str, ...] = (),
+    code_enabled: bool = False,
 ) -> ToolRegistry:
     registry = ToolRegistry(allowed_hosts=set(allowed_hosts))
     registry.register(
@@ -583,4 +584,11 @@ def build_registry(
         from harness.tools.write import register_write_file
 
         register_write_file(registry, max_bytes=write_file_max_bytes)
+        # Phase 13 §4: with `[code].enabled = false` the tool is not registered
+        # at all, so a task cannot reach it however its plan is written. The
+        # switch gates the capability, not merely the offer.
+        if code_enabled:
+            from harness.tools.code import register_edit_file
+
+            register_edit_file(registry, max_bytes=write_file_max_bytes)
     return registry

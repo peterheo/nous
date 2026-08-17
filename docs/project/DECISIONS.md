@@ -1,5 +1,75 @@
 # Decisions
 
+## `edit_file` stays exact-match, and measures what relaxing would buy (2026-08-16)
+
+Peter asked what could be learned from how opencode edits code. Its edit tool
+(`packages/opencode/src/tool/edit.ts`) runs nine replacement strategies in
+order, progressively relaxing the match: exact, line-trimmed, block-anchor,
+whitespace-normalized, indentation-flexible, escape-normalized,
+trimmed-boundary, context-aware, multi-occurrence. That ladder is itself the
+evidence worth having — nobody writes nine fallbacks unless exact match fails
+constantly — and our model is smaller than the ones it was tuned against, so
+our miss rate is plausibly worse.
+
+**Three things were taken.** A no-op edit (`old_text == new_text`) is refused
+as `edit_no_change` rather than writing the file back unchanged and spending a
+round. The nine strategies were sorted by one question — *can this relaxation
+select text the model did not quote?* — which is the distinction that decides
+everything else. And the answer for the fuzzy tier is yes, with receipts:
+`BlockAnchorReplacer` anchors on first and last line and accepts a middle
+scoring ≥0.65 Levenshtein, `ContextAwareReplacer` accepts ≥50% matching middle
+lines, and upstream #2433 reports the former inserting duplicate closing
+braces and cascading into unfixable syntax errors.
+
+**The deepest lesson is upstream #1261, and it is a shape this codebase already
+names.** opencode's top-level ambiguity check counts *exact* occurrences while
+its replacers match *relaxed* ones, so a relaxed strategy yielding two
+whitespace-variants of one logical block passes a uniqueness check that was
+measuring something else, and the wrong block is replaced. Two sites
+disagreeing about what "a match" means. Any relaxation we adopt must count
+matches under the tier that found them, and that requirement is recorded here
+rather than left to be rediscovered.
+
+**What was not taken, and why not yet.** No relaxation is applied. The case for
+forgiving layout rests entirely on another harness's model, and this codebase
+has already paid for assuming a baseline instead of running it — the clock-tool
+removal was scored as a win, then a regression, then correctly a regression,
+because the before-case kept being assumed. So `apply_edit` stays exact and
+`match_diagnostics` computes what a layout-only tier *would* have matched,
+recorded as an `edit_match_shadow` event on every miss: the exact count, the
+count under indentation-flexible and line-trimmed, and which tier would have
+rescued it. Adopting a tier becomes a code change against a rate read off
+`events`, and the two fuzzy strategies are not measured at all, because
+measuring cannot tell us they are safe.
+
+Only the two layout relaxations are computed — they preserve every token and
+forgive indentation and per-line whitespace. Whitespace-normalized and
+escape-normalized are excluded with the fuzzy pair: collapsing whitespace runs
+makes `a  b` and `a\nb` the same string, and unescaping alters string literals.
+
+**The payload carries derived facts only** — counts, line counts, byte lengths,
+the tier name. Never `old_text`. It is model-authored, drawn from a source
+file, and can carry a credential; an event payload is durable. Same rule that
+has `events` record a secret's pattern name and never its value, asserted by a
+test that puts an AWS key in the quoted text and checks it does not appear in
+the payload.
+
+**Declined:** opencode's `replaceAll`. Our `expect_count` is the stricter and
+better shape — it makes the model *assert* how many occurrences it means, so
+ambiguity is a refusal rather than a silent guess at "all of them". Also
+declined: its empty-`oldString`-creates-the-file behaviour, which folds two
+tools into one; `write_file` already exists and a second path into creation is
+a branch the specs and tests would have to keep covering.
+
+Also recorded for whenever a tier is adopted: opencode's
+`isDisproportionateMatch` guard, which rejects a match spanning more than
+`max(oldLines + 3, oldLines * 2)` lines or `max(len + 500, len * 4)`
+characters. It is a cheap backstop against exactly the fuzzy failures above and
+buys nothing while matching is exact, so it is not built yet.
+
+`BUILD_SPEC_PHASE13.md` §6.3 gains the third reason and a sentence on the
+shadow; no stop line moves and §0.2 is untouched.
+
 ## An expired task settles its pending action, and discards a late tool result (2026-08-16)
 
 `tests/store/test_task_properties.py` failed on a four-step sequence —

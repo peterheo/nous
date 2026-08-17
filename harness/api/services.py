@@ -103,6 +103,7 @@ def build_services(
     registry = build_registry(
         write_file_max_bytes=settings.agent.write_file_max_bytes,
         allowed_hosts=settings.egress.allowed_hosts,
+        code_enabled=settings.code.enabled,
     )
     if settings.egress.allowed_hosts:
         fallback_host = settings.egress.allowed_hosts[0]

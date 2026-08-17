@@ -102,9 +102,17 @@ unknown tool, loud exhaustion.
 
 ## Budget
 
-**~45 test functions.** Roughly: context 13, registry policy 12, secrets 7
+**~58 test functions.** Roughly: context 13, registry policy 12, secrets 7
 (each parametrized over its corpus), router 7, model boundary 4, receipts 3,
-observation 5, answer claims 6, tool failures 4, workspace tools 6. The last
+observation 5, answer claims 6, tool failures 4, workspace tools 6, edit_file 13.
+The `edit_file` set was added on 2026-08-16 with Phase 13: an ambiguous edit
+must be refused rather than applied somewhere the model did not mean, and a
+refused one must leave the file byte-identical, so both failure reasons assert
+the file is unchanged as well as the reason raised. Five of the thirteen cover
+the shadow matcher, which computes what a relaxed tier *would* have matched and
+never applies it: the tier that rescues a flattened-indentation miss, the two
+cases no relaxation may claim (wrong tokens, ambiguous quote), and that the
+payload carries no quoted text — asserted with an AWS key in the `old_text`. The last
 two sets and the extra observation and router cases were added on 2026-08-16
 with invariants 13 and 14, from a sweep of the production `events` record:
 `secret_detected` was 48% of all tool failures, `read_file` was 0 for 3, and

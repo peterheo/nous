@@ -78,6 +78,11 @@ def bearer_dependency(settings: Settings) -> Callable[[Request], object]:
     """
 
     async def require_bearer(request: Request) -> None:
+        # Default operator: an unenforced deployment is loopback-only, so there
+        # is no companion in play. Route classing is coarse -- a route is in the
+        # table or it is not -- but a classed route may still carry a field only
+        # the operator may set, and that decision needs the credential class.
+        request.state.companion = False
         enforced = settings.server.require_bearer == "always" or settings.server.host != "127.0.0.1"
         if not enforced:
             return
@@ -85,6 +90,7 @@ def bearer_dependency(settings: Settings) -> Callable[[Request], object]:
         if _presents(header, settings.server.bearer_token):
             return
         if _presents(header, settings.server.companion_token):
+            request.state.companion = True
             if _route_key(request) in COMPANION_ROUTES:
                 return
             raise HTTPException(status_code=404, detail="Not Found")

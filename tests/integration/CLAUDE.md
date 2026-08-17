@@ -106,8 +106,14 @@ declared-order receipts, pre-dispatch denial of an unsafe member.
 
 ## Budget
 
-**~60 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
-tool flow 6, reconciliation flow 11, chat tools 15. The chat-tool set was never
+**~72 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
+tool flow 6, reconciliation flow 11, chat tools 15, code flow 12. The code-flow
+set was added on 2026-08-16 with Phase 13 and is wiring only: that the master
+switch gates the surface and the registry, that registration reaches the store,
+that a task bound to a project resolves against its root, and that registration
+clears the per-edit park and nothing else. The confinement *rules* are proven in
+`security/`, so a test here that would pass with the resolver stubbed out
+belongs there instead. The chat-tool set was never
 counted here and is now: it grew by four on 2026-08-16 for the bounded loop's
 own failures rather than the gateway's — that a repeated `(tool_id, arguments)`
 is not dispatched twice, that a denial names the tools that do exist, that

@@ -15,18 +15,50 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from harness.agent import plan
+from harness.agent.execution import prepare_write, record_edit_match_shadow
 from harness.api.app import create_app
-from harness.config import AgentSettings, CodeSettings, EmbeddingSettings, Settings
+from harness.config import (
+    AgentSettings,
+    CodeSettings,
+    EmbeddingSettings,
+    Settings,
+    WorkspaceSettings,
+)
 from harness.store import code_projects, events, tasks
+from harness.tools.registry import ToolInputError
 
 
-def client_for(database, fake_llm, *, enabled=True):
-    settings = Settings(
+def _settings(enabled=True, workspace_root=None):
+    kwargs = {}
+    if workspace_root is not None:
+        kwargs["workspace"] = WorkspaceSettings(root=workspace_root)
+    return Settings(
         embeddings=EmbeddingSettings(dimension=8),
         agent=AgentSettings(enabled=True),
         code=CodeSettings(enabled=enabled),
+        **kwargs,
     )
-    return TestClient(create_app(settings=settings, database=database, llm=fake_llm))
+
+
+def client_for(database, fake_llm, *, enabled=True):
+    return TestClient(create_app(settings=_settings(enabled), database=database, llm=fake_llm))
+
+
+def _services(database, fake_llm, *, enabled=True, workspace_root=None):
+    app = create_app(settings=_settings(enabled, workspace_root), database=database, llm=fake_llm)
+    return app.state.services
+
+
+def _enabled_project(database, work_tree, trace_id, *, name="nous-work"):
+    project = code_projects.register(
+        database,
+        name=name,
+        root_path=str(work_tree),
+        purpose="Phase 13",
+        trace_id=trace_id,
+    )
+    return code_projects.set_enabled(database, project.project_id, True, trace_id=trace_id)
 
 
 @pytest.fixture
@@ -242,6 +274,151 @@ async def test_a_write_to_a_protected_path_is_denied_and_names_the_rule(
         task_id=task.task_id,
     )
     assert read.ok is True, "a protected path must stay readable"
+
+
+def test_registration_clears_the_per_edit_park_and_only_that(
+    database, fake_llm, work_tree, trace_id
+):
+    """§6.3. Every overwrite parks without a project, which is unusable for
+    coding — a 15-edit task would need the operator 15 times. Registration is
+    the operator's standing answer for that root, and it clears exactly that
+    one thing: same root, same protected set, no external authority.
+    """
+    workspace = work_tree.parent / "workspace"
+    workspace.mkdir()
+    (workspace / "app.py").write_text("print('workspace')\n")
+
+    services = _services(database, fake_llm, workspace_root=workspace)
+    gateway = services.gateway
+    project = _enabled_project(database, work_tree, trace_id)
+    budgets = AgentSettings().budget_snapshot()
+
+    bound = tasks.create(
+        database,
+        goal="fix the bug",
+        budgets=budgets,
+        project_id=project.project_id,
+        trace_id=trace_id,
+        enqueue=False,
+    )
+    unbound = tasks.create(
+        database, goal="write a file", budgets=budgets, trace_id=trace_id, enqueue=False
+    )
+
+    arguments = {"path": "app.py", "content": "print('replaced')\n"}
+    _, _, bound_parks = prepare_write(database, gateway, bound, arguments)
+    assert bound_parks is False, "a registered project must not park on every edit"
+
+    # Same relative path, resolved against [workspace].root, where it also
+    # exists -- so the only difference between the two cases is the project.
+    _, _, unbound_parks = prepare_write(database, gateway, unbound, arguments)
+    assert unbound_parks is True, "an unregistered overwrite still needs the operator"
+
+    # Cleared the park, granted nothing else: the root and the floor are
+    # untouched, so a protected path is still refused.
+    assert gateway.path_policy(bound.task_id).root == work_tree.resolve()
+    assert "docs/specs/**" in gateway.path_policy(bound.task_id).protected
+
+
+def test_an_edit_intent_hash_is_the_post_edit_content(database, fake_llm, work_tree, trace_id):
+    """`intent_hash` is what crash recovery compares against the file, so for
+    an edit it must be the bytes the file ends up with — not the arguments."""
+    services = _services(database, fake_llm)
+    project = _enabled_project(database, work_tree, trace_id)
+    task = tasks.create(
+        database,
+        goal="rename the greeting",
+        budgets=AgentSettings().budget_snapshot(),
+        project_id=project.project_id,
+        trace_id=trace_id,
+        enqueue=False,
+    )
+
+    intent_hash, prior, parks = prepare_write(
+        database,
+        services.gateway,
+        task,
+        {"path": "app.py", "old_text": "hi", "new_text": "hello"},
+        "edit_file",
+    )
+
+    expected = (work_tree / "app.py").read_text().replace("hi", "hello")
+    assert intent_hash == tasks.content_hash(expected.encode("utf-8"))
+    assert prior["content"] == "print('hi')\n", "prior state is what revert restores"
+    assert parks is False
+
+
+def test_the_new_tools_are_offered_only_to_a_project_task(database, fake_llm, work_tree, trace_id):
+    """§6.6. Durable operator-set state decides, not a reading of the goal."""
+    registry = _services(database, fake_llm).registry
+    assert registry.get("edit_file") is not None, "[code].enabled should register the tool"
+
+    without = plan.allowed_tool_ids(registry, "edit app.py to fix the bug", project_id=None)
+    assert "edit_file" not in without
+    assert "run_command" not in without
+
+    project = _enabled_project(database, work_tree, trace_id)
+    with_project = plan.allowed_tool_ids(registry, "fix the bug", project_id=project.project_id)
+    assert "edit_file" in with_project
+    assert "write_file" in with_project, "a project task may create new files too"
+
+
+def test_the_master_switch_keeps_edit_file_out_of_the_registry(database, fake_llm):
+    """Off means absent, not merely unoffered: a plan naming the tool cannot
+    reach it however it is written."""
+    registry = _services(database, fake_llm, enabled=False).registry
+    assert registry.get("edit_file") is None
+    assert "edit_file" not in registry.tool_ids()
+
+
+def test_a_failed_edit_records_what_a_relaxed_matcher_would_have_done(
+    database, fake_llm, work_tree, trace_id
+):
+    """The measurement `edit_file` stays exact-match *for* (DECISIONS.md
+    2026-08-16). A miss writes the tier that would have rescued it, so the
+    question "does forgiving layout actually help, on our model" is answered
+    from `events` rather than from another harness's design.
+    """
+    services = _services(database, fake_llm)
+    project = _enabled_project(database, work_tree, trace_id)
+    task = tasks.create(
+        database,
+        goal="fix the greeting",
+        budgets=AgentSettings().budget_snapshot(),
+        project_id=project.project_id,
+        trace_id=trace_id,
+        enqueue=False,
+    )
+    (work_tree / "nested.py").write_text("def f():\n    if x:\n        return 1\n")
+
+    # Correct tokens, flattened indentation — the commonest edit failure.
+    with pytest.raises(ToolInputError):
+        prepare_write(
+            database,
+            services.gateway,
+            task,
+            {
+                "path": "nested.py",
+                "old_text": "if x:\n    return 1",
+                "new_text": "if y:\n    return 2",
+            },
+            "edit_file",
+        )
+    record_edit_match_shadow(
+        database,
+        task=task,
+        arguments={"path": "nested.py", "old_text": "if x:\n    return 1"},
+        gateway=services.gateway,
+        reason="edit_no_match",
+        trace_id=trace_id,
+    )
+
+    shadow = [e for e in events.list_events(database) if e.type == "edit_match_shadow"]
+    assert len(shadow) == 1
+    assert shadow[0].payload["exact"] == 0
+    assert shadow[0].payload["rescued_by"] == "indentation_flexible"
+    # Derived facts only: the quoted text never reaches a durable payload.
+    assert "return 1" not in repr(shadow[0].payload)
 
 
 def test_a_task_cannot_bind_to_a_disabled_project(database, work_tree, trace_id):

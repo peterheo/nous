@@ -201,6 +201,38 @@ def test_a_companion_token_reaches_every_classed_route(database, fake_llm):
     assert client.get(f"/task/{task_id}", headers=headers).status_code == 200
 
 
+def test_a_companion_token_cannot_bind_a_task_to_a_source_tree(database, fake_llm):
+    """Route classing is coarse — a route is in the table or it is not — and
+    `POST /task` has to stay in it, because creating tasks is what the phone is
+    for (MB7). Phase 13 §6.6 adds a field to that route which is a management
+    act: binding a task to a project is what lets it edit source. The field is
+    refused for a companion credential while the route itself stays reachable,
+    which is a distinction the table alone cannot make.
+    """
+    client = companion_client(database, fake_llm)
+    companion = {"authorization": f"Bearer {COMPANION_TOKEN}"}
+    operator = {"authorization": f"Bearer {OPERATOR_TOKEN}"}
+
+    refused = client.post(
+        "/task", json={"goal": "edit the harness", "project_id": "project_abc"}, headers=companion
+    )
+    assert refused.status_code == 403
+    assert refused.content != NOT_FOUND_BODY, "the route itself stays reachable"
+
+    # ...and the reachability of the ordinary field is not vacuous: the same
+    # credential creates an ordinary task without one.
+    allowed = client.post("/task", json={"goal": "what is the weather"}, headers=companion)
+    assert allowed.status_code == 200
+    assert allowed.json()["project_id"] is None
+
+    # The operator is refused too, but for the honest reason — the capability
+    # is off — rather than by credential class.
+    operator_refused = client.post(
+        "/task", json={"goal": "edit the harness", "project_id": "project_abc"}, headers=operator
+    )
+    assert operator_refused.status_code == 409
+
+
 def test_the_api_schema_is_not_served_to_anyone(database, fake_llm):
     """FastAPI mounts /openapi.json and /docs outside the dependency chain, so
     they answered every caller unauthenticated. A schema that lists every

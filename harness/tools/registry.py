@@ -52,6 +52,13 @@ TOOL_INPUT_REASONS = frozenset(
     {
         "directory_not_found",
         "duration_out_of_range",
+        # Phase 13 §6.3. `edit_match_not_unique` covers "more than one match"
+        # and "not the number you said you expected" alike: both mean the model
+        # does not know which text it is changing, and both are fixed the same
+        # way — quote more surrounding lines.
+        "edit_match_not_unique",
+        "edit_no_change",
+        "edit_no_match",
         "exponent_too_large",
         "expression_too_complex",
         "file_not_found",
