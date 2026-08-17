@@ -1,5 +1,62 @@
 # Progress
 
+## vLLM is the generation server, and two production defects behind it (2026-08-17)
+
+`vllm-gen.service` serves :11235 and is enabled at boot; `llama-gen.service` is
+disabled and one command away, with `Conflicts=` guaranteeing exactly one runs.
+Qwen3.8-27B W4A16 + fp8 KV + MTP-2 on the same RTX 3090, from
+[syv-ai/qwen38-27b-rtx3090](https://github.com/syv-ai/qwen38-27b-rtx3090). 82.9
+tok/s single-stream against llama.cpp's **measured** 61.3 — not the 56.0
+`run-llm.sh` documents, and the comparison was nearly published against the stale
+number. 93,934 KV tokens where llama.cpp had 32,768. Four Nous-compat flags carry
+it with no harness change, of which `--default-chat-template-kwargs
+'{"enable_thinking": false}'` is load-bearing: `llm/client.py` never sends
+`chat_template_kwargs`, so without it every call emits reasoning and blows the
+300-token control cap. Full record in
+`build_history/operations/VLLM_TRIAL_2026-08-17.md`.
+
+**The agent loop was dead and nothing said so.** `jobs/worker.py:283` passed
+`code_settings=` to `run_and_reschedule`, whose signature never gained the
+parameter when M50-M53 threaded it through `run_iteration`. Every `agent_step`
+job raised `TypeError` on entry — 15 `job_failed` and 5 `job_dead` in one
+30-minute window, tasks expiring with `steps: 0`, the hourly mail check dead
+since 6d74f24, and `/health` green throughout. Phase 13 is dormant, so the
+argument does nothing; passing it was still fatal. Repaired, and the reason
+nothing caught it is the durable lesson: **every existing test of that path
+monkeypatches `run_and_reschedule` with a `*args, **kwargs` stub**, which erases
+the contract the fault lived in. `tests/CLAUDE.md` lists the worker as real,
+always. The new test fakes only the model, and is the first in
+`tests/integration/` to build a `Worker`.
+
+**A chat decision was riding on quantization noise.** vLLM originated a durable
+task for "what is a B-tree index?" where llama.cpp answered directly, 10/10
+against 6/6, from the same prompt at `temperature: 0`. Chasing the engine was
+wrong: the captured control payload showed `logprob(start) = -0.8880` against
+`logprob(respond) = -1.0130`, **a 0.125-nat margin** — a coin flip, and llama.cpp
+was winning it by luck. The lever is that **naming an action by its literal
+schema spelling primes that token at the decision position**, worth ~3.9 nats,
+isolated by two variants differing in nothing but whether `start_task` appears.
+`AUTO_TASK_CLAUSE` named `start_task` and `TOOLS_OFFERED_CLAUSE` names
+`call_tool` / `call_tools`, while the default action was only ever described in
+prose: three of four actions primed, and not the one that should win by default.
+Naming `respond` took the margin to +8.750 and the prompt now answers in 3 s with
+no task. Two fixes were tried first and **measured worse** — arguing with the
+model ("do not start a task for something you already know", -0.750, because it
+mentions the task again) and shortening (400 chars of task-free padding held
++2.250 while a *shorter* rewrite naming `start_task` reached -3.000). Neither
+length nor emphasis; name both alternatives or neither. Accepted 8/8 on eight
+probes with all four live/external cases still originating a task, so it is not
+blanket suppression, and paired with the existing weather probe so a
+suppress-everything fix fails one of the two.
+
+Two things left owed, both in the record. `TOOLS_OFFERED_CLAUSE` still carries the
+same asymmetry, unmeasured. And the weather probe fails on llama.cpp because
+`weather.barcelona.current` was stored **2026-08-14** with
+`validity_class = 'durable'` and no `valid_until` or `expires_at` — three-day-old
+weather served as current, which is a memory-classification defect rather than a
+prompt or engine one, and `[lifecycle].enabled = false` means nothing would expire
+it regardless.
+
 ## Phase 13 deployed to peter-sys, still dormant (2026-08-17)
 
 First deploy carrying Phase 13: `4534c56..368bdcb` pushed and

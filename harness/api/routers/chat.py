@@ -78,18 +78,51 @@ ask for the same tool with the same arguments again — read the result above an
 answer, or ask for something different. You do not execute tools yourself or
 access credentials."""
 
+# Name `respond` explicitly. Every action this prompt mentions by its literal
+# schema spelling gets primed at the decision token, and until 2026-08-17 this
+# clause named `start_task` (and TOOLS_OFFERED_CLAUSE named `call_tool` and
+# `call_tools`) while the default action was only ever described in prose. Three
+# of four actions primed, and not the one that should win by default.
+#
+# Measured on the real captured control payload for "In one sentence, what is a
+# B-tree index?", as logprob(respond) - logprob(start) at the decision token:
+#
+#   this clause, `respond` unnamed   -0.125 nats   -> start_task, 5/5
+#   this clause, `respond` named     +8.750 nats   -> respond,    5/5
+#   clause deleted entirely          +6.313 nats
+#   two-sentence clause naming neither token       +2.375 nats
+#   same two sentences, naming `start_task` only   -1.500 nats
+#
+# The token is worth ~3.9 nats on its own; that middle pair isolates it, holding
+# the wording otherwise identical. At -0.125 the decision was a coin flip decided
+# by quantization noise: llama.cpp's UD-Q4_K_XL happened to land on `respond` and
+# vLLM's AutoRound int4 on `start_task`, from the same prompt at temperature 0.
+# vLLM was never wrong here -- the prompt was undecided and llama.cpp was lucky.
+#
+# So do not fix a decision like this by arguing with the model. Adding "do not
+# start a task for something you already know" measured *worse* (-0.750), and so
+# did every longer rewrite, because each one mentions the task again. Length is
+# not the driver either: padding the short clause with 400 characters that say
+# nothing about tasks held the margin at +2.250. Name both alternatives, or
+# neither.
+#
+# Accepted against eight probes, four of each kind, on the captured payload:
+# 8/8 after, 7/8 before. All four live/external cases still originate a task, so
+# this is not a blanket suppression -- and "what is 17 times 23" stopped burning
+# a `call_tool` round on arithmetic.
 AUTO_TASK_CLAUSE = """You cannot search, fetch, or act on the outside world yourself, but you can
 start a durable task that will, and it often finishes before this turn is over.
 If answering needs anything live, external, or real-time — weather, news,
 prices, the state of a web page, a calendar or mailbox, a file you have not been
 given — reply with the structured action `start_task` and nothing else. Do not
 write the task's goal: the user's own message becomes the goal, so a goal you
-compose would be discarded. If an observation from that task then comes back,
-the task is work you did: report what it found as your own answer, in your own
-words, and never say you cannot check something you have just checked. Do not
+compose would be discarded. For anything else — anything you already know, and
+anything in this conversation or the memory provided — reply with the structured
+action `respond` and answer directly. If an observation from that task then comes
+back, the task is work you did: report what it found as your own answer, in your
+own words, and never say you cannot check something you have just checked. Do not
 answer from memory or guess when the answer must be current, and never tell the
-user to check a website, app, or service themselves. Anything you can answer
-from this conversation and the memory provided, answer directly."""
+user to check a website, app, or service themselves."""
 
 OWN_TASKS_CLAUSE = """A TASK block is work this conversation already started, and its result is an
 answer you obtained — report it directly when the user asks for it or follows

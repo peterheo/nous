@@ -106,6 +106,33 @@ def test_a_live_question_starts_a_task_and_never_deflects(chat):
         assert disclaimer not in lowered, f"disclaimed work it did: {body['response']!r}"
 
 
+def test_a_question_the_model_knows_is_answered_without_starting_a_task(chat):
+    """Shipped defect: "what is a B-tree index?" originated a durable task.
+
+    Found 2026-08-17 while trialling vLLM. `AUTO_TASK_CLAUSE` named
+    `start_task` by its literal schema spelling and described the default action
+    only in prose, which primes the named token at the decision position: the
+    margin between `respond` and `start` measured -0.125 nats on the real
+    captured payload, a coin flip resolved by whichever quantization was serving.
+    llama.cpp landed on `respond` and vLLM on `start_task` from the same prompt
+    at temperature 0, so this was never engine-specific — it was undecided, and
+    one engine was lucky. Naming `respond` too took the margin to +8.750.
+
+    This probe is the pair to `test_a_live_question_starts_a_task_and_never_deflects`
+    and must be read with it: a fix that suppressed origination entirely would
+    pass this and fail that one. Both directions or neither.
+    """
+    body = chat("In one sentence, what is a B-tree index?")
+
+    assert body["task"] is None, (
+        f"originated a task for a question it can answer: {body['response']!r}"
+    )
+    lowered = body["response"].lower()
+    assert "b-tree" in lowered or "b tree" in lowered, f"never answered: {body['response']!r}"
+    for stall in ("started a task", "still running", "ask me again"):
+        assert stall not in lowered, f"deferred instead of answering: {body['response']!r}"
+
+
 @pytest.mark.skipif(
     not os.environ.get("NOUS_PROBE_SESSION"),
     reason="set NOUS_PROBE_SESSION to a session whose task has completed",
