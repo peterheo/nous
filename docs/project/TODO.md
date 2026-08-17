@@ -190,6 +190,38 @@ against raising it, and says nothing about lowering; its MTP decode path OOMs
 above 0.90), stopping vLLM while training, or accepting that the two no longer
 coexist. If the answer is the third, it belongs in `RISKS.md` rather than here.
 
+### 7. The relevance judge has been dead since the vLLM swap — one schema keyword
+
+**Found 2026-08-17 while verifying the lifecycle deploy**, and unrelated to it:
+`/health` reported the last LLM call `ok=False`, and the store holds **106
+`degraded_retrieval {"reason":"judge_error"}` events** — from well before that
+deploy, back to the vLLM adoption the day before.
+
+Isolated to a single keyword. `_relevance_schema` (`memory/retrieval.py:146`)
+emits `uniqueItems: true` on `relevant_memory_ids`. Posted to vLLM with
+`strict: true`, that schema returns **HTTP 500** with an empty error message;
+the byte-identical schema with only `uniqueItems` removed returns a correct
+answer. Confirmed by A/B on the live server, and reproduced identically with
+`[lifecycle]` on and off, so the lifecycle fields in the judge payload are not
+involved. llama.cpp accepted it, which is why this shipped unnoticed.
+
+The judge fails open by design — the budgeted pre-judge candidates inject
+unjudged, which is the right call and is why nothing user-visible broke. The
+cost is that **every retrieval since the swap has run unjudged**: precision
+only, no correctness alarm, and no test caught it because the fake model never
+sees the schema.
+
+Two things to decide together, so this does not come back as a third engine
+surprise:
+
+1. Whether to drop `uniqueItems` (the array is built from a set-membership
+   check at `retrieval.py:206` — `admitted` is a `set`, so uniqueness is not
+   load-bearing on the reading side) or to keep it and stop sending it under
+   `strict`.
+2. Whether any *other* structured schema in the harness carries a keyword vLLM's
+   backend rejects. `CONTROL_SCHEMA` and `DECISION_SCHEMA` were checked during
+   the trial and are fine; the extraction, ingest, and judge schemas were not.
+
 ### 6. Standing maintenance: the vLLM patch must be reapplied after any upgrade
 
 **Verified present 2026-08-17** on the running install: `qwen3_5.py` carries
