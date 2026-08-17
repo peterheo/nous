@@ -137,6 +137,7 @@ async def run_and_reschedule(
     memory_settings: MemorySettings | None = None,
     embedding_query_prefix: str = "",
     ingest_settings: IngestSettings | None = None,
+    code_settings: CodeSettings | None = None,
     trace_id: str,
 ) -> None:
     await run_iteration(
@@ -149,6 +150,7 @@ async def run_and_reschedule(
         memory_settings=memory_settings,
         embedding_query_prefix=embedding_query_prefix,
         ingest_settings=ingest_settings,
+        code_settings=code_settings,
         trace_id=trace_id,
     )
     task = tasks.get(database, task_id)
