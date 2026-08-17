@@ -129,6 +129,45 @@ ambiguous whether a bullet's remainder stayed in force):
 OpenTelemetry remains stop-lined until its Section 7 trigger fires.
 Every other stop line in both prior specs remains in force.
 
+## 0.2 Read-Only External Amendment (ratified 2026-08-17)
+
+Amends §0.1 item 2 ("Side-effect semantics key off `side_effect_level !=
+"none"`") for **one rule and no other**: the plan-validation gate-placement
+check, `P3_SIDE_EFFECT_GATE_PLACEMENT` in `agent/plan.py`. Ratified in
+`DECISIONS.md`; operator direction.
+
+**Why.** §0.1 item 2 is correct about what it was written for and too broad
+here. That rule exists because an asserted criterion is a self-report
+evaluated at `complete_step`, after the step's tool has already fired, so on a
+mutation it can ratify what happened but never prevent it — the 2026-07-29
+uncommanded `create_event`. A step that only *reads* has no effect to
+prevent, yet `side_effect_level` cannot tell a search from a calendar write:
+both are `"external"`. On 2026-08-17 this rejected two of five weather tasks
+at planning, before any tool ran, for criteria about search results.
+
+**What changes.** A `ToolSpec` MAY declare `external_read_only = True`. A plan
+step is subject to the gate-placement rule only if one of its tools has
+`side_effect_level != "none"` **and** does not carry that declaration.
+
+**What does not change, and MUST NOT.** Every other side-effect semantic keys
+off `side_effect_level` exactly as §0.1 item 2 requires: the §9.1 verifiability
+rule, side-effect checkpointing (`agent/loop.py`, `store/tasks.py`), dispatch
+preconditions, confirmation, disclosure, and egress. A read-only step still
+owes a deterministic or observational criterion.
+
+**How the declaration is obtained.** As an explicitly registered capability, in
+the shape the 2026-07-27 read-fan-out amendment set for `parallel_safe`: never
+inferred from a tool name, a description, a schema that looks read-only, or an
+MCP annotation — `readOnlyHint` grants nothing. §0.1 item 2's prohibition on
+re-classifying side effects **by `tool_id`** stands in full; a name list would
+violate it. The registry refuses the flag on any level but `"external"`, it
+defaults to `False` so an omission stays gated, and an MCP tool receives it
+only from an operator policy bound to the tool's *current* acknowledged
+snapshot, forfeiting it on drift like every other relaxation.
+
+**Ratified read-only tools.** `web_search` and `web_fetch`. No MCP tool carries
+an operator read-only policy at ratification; each is a separate operator act.
+
 ---
 
 ## 1. What Is Being Built

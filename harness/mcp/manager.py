@@ -253,6 +253,16 @@ class MCPManager:
             parallel_safe = bool(
                 policy and policy.parallel_safe and policy.acked_snapshot_sha256 == snapshot
             )
+            # Same construction, same reason (BUILD_SPEC_PHASE4 §0.2, 2026-08-17):
+            # exempting a tool from the mutation-gate rule is a claim about what
+            # the tool *does*, which only the operator can make. `annotations`
+            # — `readOnlyHint` included — reach the snapshot hash and nothing
+            # else, and the acknowledgment must name the current snapshot, so a
+            # server that changes a tool's shape loses the exemption until a
+            # human reads the new one.
+            external_read_only = bool(
+                policy and policy.external_read_only and policy.acked_snapshot_sha256 == snapshot
+            )
             data_categories = (
                 policy.data_categories if policy and policy.data_categories else ["tool arguments"]
             )
@@ -331,6 +341,7 @@ class MCPManager:
                     mcp_verify_key_param=policy.verify_key_param if policy else None,
                     generated_id_params=generated_id_params,
                     parallel_safe=parallel_safe,
+                    external_read_only=external_read_only,
                     max_retries=0 if receipt == "transactional" else 1,
                     memory_distillation=(
                         "calendar_event"

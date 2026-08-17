@@ -248,6 +248,11 @@ def test_a_server_calling_its_own_tool_read_only_earns_no_concurrency(
 
     assert spec.parallel_safe is False, "an annotation is not authority"
     assert spec.confirmation_policy == "always", "and it does not relax confirmation either"
+    assert spec.external_read_only is False, (
+        "nor does it make a mutation a read: `readOnlyHint` is the server's own "
+        "claim, and the 2026-08-17 amendment grants the read-only class only "
+        "through an operator policy bound to an acknowledged snapshot"
+    )
 
 
 def test_parallel_eligibility_requires_the_operator_to_have_acked_this_shape(

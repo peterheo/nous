@@ -1,5 +1,190 @@
 # Decisions
 
+## An external read is not a mutation gate (2026-08-17)
+
+Operator direction, executed as the M17 pattern: the normative text is
+`BUILD_SPEC_PHASE4.md` §0.2, and this entry is the ratification.
+
+**The fault.** `P3_SIDE_EFFECT_GATE_PLACEMENT` refuses any asserted criterion on
+a step that holds a tool with `side_effect_level != "none"`. It was written for
+the 2026-07-29 uncommanded `create_event`: an asserted criterion is a
+self-report evaluated at `complete_step`, after the tool has fired, so on a
+mutation it ratifies rather than prevents. But `side_effect_level` cannot tell a
+search from a calendar write — both are `"external"` — and Phase 4 §0.1 item 2
+*required* that coupling ("Side-effect semantics key off `side_effect_level !=
+"none"`", and "Phase 4 code MUST NOT re-classify side effects by `tool_id`").
+So a `web_search` step carrying "a result names today's weather" was rejected as
+a misplaced mutation gate. On 2026-08-17 that killed 2 of 5 weather tasks, then
+4 of 5, at planning, before any tool ran.
+
+**Decision: split reads from writes as a registered capability, not a name
+list.** `ToolSpec.external_read_only`, in the shape the 2026-07-27 read-fan-out
+amendment set for `parallel_safe` — declared at registration, never inferred
+from a name, description, schema shape, or MCP annotation. §0.1 item 2's
+prohibition on re-classifying by `tool_id` stands in full; a name list would
+violate it, which is precisely why this is a declaration.
+
+**Scope, deliberately one rule.** Only gate placement consults the flag. The
+§9.1 verifiability rule, side-effect checkpointing, dispatch preconditions,
+confirmation, disclosure, and egress all still key off `side_effect_level`, so
+§0.1 item 2's guarantee survives everywhere it was doing work. A read-only step
+still owes a deterministic or observational criterion — pinned by its own test.
+
+**Containment.** The registry refuses the flag off the `"external"` level (two
+overlapping classifications drift, as the artifact-memory allowlist keeps
+teaching); it defaults to `False`, so an omission stays gated; an MCP tool
+receives it only from an operator policy bound to the tool's *current*
+acknowledged snapshot; and drift revokes it with every other relaxation.
+Migration `0024` stores it as 0/1, which the drift revert's NULL-emptiness test
+could not see, so that test was widened in the same change. `tests/security/`
+pins that `readOnlyHint` grants nothing.
+
+**Ratified read-only tools.** `web_search` and `web_fetch` at registration.
+Then, by operator direction and as five separate policy acts:
+`mcp.exa.search`, `mcp.exa.get_contents`, `mcp.cloudflare.search`,
+`mcp.firecrawl.search`, `mcp.firecrawl.scrape` — each written preserving its
+existing policy fields, because the policy surface is PUT and a partial write
+would have blanked `confirmation_policy` back to `always`. Firecrawl's two
+snapshots were acknowledged as part of this act; the schemas were read first
+(`servers/firecrawl_bridge.py`: `scrape(url)` returns markdown,
+`search(query, limit)` returns titles, URLs, and snippets, both closed with
+`additionalProperties: false`, neither mutating anything). Gmail, Google
+Calendar, docling, and nous-status carry no read-only declaration and each
+remains a separate operator act.
+
+**Verified live.** Before: 4 of 5 weather tasks rejected at planning. After: 4
+of 5 completed in 32–42 s with live forecasts, inside the inline wait, and no
+gate rejection has been written since. Offline suite 835 green, ruff clean.
+
+## A criterion's envelope is the harness's to know, and the grammar bounds criteria count (2026-08-17)
+
+Three levers were taken against plan cost after the brevity rule failed. Two
+are code and stand; one is a serving flag and was withdrawn.
+
+**Decision 1: the envelope normalization keys on ambiguity, not on purpose.**
+`task_105d8803` planned a single step holding four interchangeable *search*
+tools spanning two receipt envelopes, and the model hedged the only way
+`PLAN_SCHEMA` allows — the same criterion twice, once under `body` and once
+under `mcp_result`. `web_search` served the call, the MCP path could never
+resolve, the step could never complete, and the task parked holding the answer;
+three tasks died this way in one probe run.
+`_normalize_content_fetch_criteria` has repaired this exact shape for
+multi-backend *fetch* steps since 2026-07-27 and never fired here, because its
+trigger asks what the tools are for. `_normalize_envelope_criteria` now runs
+over every step after augmentation: more than one search tool means no envelope
+is knowable and deep observational paths collapse to the boundary they share;
+exactly one tool means the envelope is knowable exactly, so a path written under
+the wrong one — guaranteed unsatisfiable as written — is re-rooted onto the right
+one. Criteria identical after normalization are merged. The single-tool case and
+the 2026-07-27 protected-search-path case both have tests pinning them, because
+over-collapsing weakens verification and is the failure direction that entry
+warned about. This is the 2026-07-29 lesson again: a repair that teaches one
+reader a distinction has to find every reader.
+
+**Decision 2: `completion_criteria` carries `maxItems: 4`.** An instruction
+could not bound this — the brevity rule was ignored in the direction that
+mattered — and a grammar bound cannot be, at zero prefill cost. `maxItems` was
+already vetted against this engine in the 2026-08-17 schema sweep, so it needed
+no new live sweep. Four binds the outliers without forcing a choice in an
+ordinary plan; `validate_plan` still requires a non-asserted criterion through
+the final side-effect step, so the floor is unchanged. Honest accounting: across
+the four plans measured after deployment the cap never bound (max 3 per step),
+so it is a guard with no demonstrated effect yet, not a measured win.
+
+**Measured after both:** plan tokens fell to a median of **162** against 256
+before the levers — llama.cpp's exact figure — with 3 criteria per plan and no
+hedged duplicates anywhere. Attribution is not clean: those plans also had one
+step where the earlier ones had two, and step count is the larger term.
+
+**Decision 3 (withdrawn): `--enable-prefix-caching`.** vLLM logged
+`Prefix cache hit rate: 0.0%` for every request since the swap, and
+`arg_utils.py:2604` shows this is an opt-in for hybrid models rather than a
+correctness exclusion ("Hybrid models support prefix caching but keep it opt-in
+for now while the feature matures"). It was enabled, and the harness change above
+was deployed in the same window — so the probe that followed moved two variables
+and established nothing. The flag came out first because its failure mode is
+silent wrong output, and the engine is back to its known-good configuration. The
+re-try is worth doing alone, against an unchanged harness, watching output shape
+as well as hit rate. Recorded because the mistake is the point: this is the
+codebase's own "hold the snapshot fixed and toggle one variable" rule, broken by
+the person who quoted it two hours earlier.
+
+**Still unfixed and now dominant:** `P3_SIDE_EFFECT_GATE_PLACEMENT` killed two
+of five probe tasks. `side_effect_indexes` counts any step holding a tool whose
+`side_effect_level` is not `"none"`, and every external *read* is `"external"`,
+so an asserted criterion on a read-only lookup step is rejected as a misplaced
+mutation gate — and nothing tells the planner that a search step counts as one.
+That is the next repair, and it needs its own decision.
+
+## The inline task wait is 60 s, and plan prose is not where a plan's tokens are (2026-08-17)
+
+**Decision 1: `[chat].inline_task_wait_s` 45.0 → 60.0.** Forty-five was chosen
+against a measured llama.cpp distribution (weather lookups 30.4–42.7 s, nine of
+eleven inside the window). The vLLM swap moved that distribution up without
+making the engine slower — vLLM decodes 35% faster per token and writes about
+1.6× the plan prose over a lookup's four model calls — and the two clean runs
+after the contingency-step repair measured 46.6 s and 49.0 s. Sixty covers the
+new distribution; the "still running, ask again" fallback is unchanged and still
+proven. This is not headroom for a slower engine, and it is not a licence to
+stop measuring: if the task distribution moves again, re-derive it.
+
+**Decision 2: a planner brevity rule was added, measured, and removed within the
+hour.** It set a length budget for step descriptions and criterion text. On its
+own terms it worked — descriptions 229 → 132 chars, criterion text 344 → 190,
+both below llama.cpp — and it was still not worth keeping: plan tokens fell only
+256 → 228 (11%), because the model met terseness by writing *more* criteria (6
+against 4), and a criterion's scaffolding (evidence path, verification class,
+validator) costs more than its sentence. Six live weather probes under the rule
+produced zero clean answers against two of three before it, with the visible
+cause an MCP envelope path written for an HTTP receipt — a recurring fault that
+six probes with two moving variables cannot pin on the rule. Removed rather than
+tuned, per the house preference for deleting a mechanism that is not paying for
+itself; the site keeps a comment with the numbers and the requirement that any
+re-add come with a controlled comparison.
+
+What this establishes for future work: **the token cost of a plan is its criteria
+count and their scaffolding, not the prose inside them.** A verbosity lever aimed
+at prose is aimed at the wrong half.
+
+## A plan step is never conditional on an earlier step failing (2026-08-17)
+
+Amends the last paragraph of *Lookup evidence is durable across receipt shapes
+and unordered fallback sets* (2026-07-27), which recorded that lookup
+augmentation "tells execution to complete the current step when the missing
+facts are deliberately assigned to a later fallback step", and the planner
+wording that followed from it: `_INFORMATION_SUFFICIENCY_GUIDANCE` offered
+follow-up tools "in the lookup step or in a fallback step".
+
+That reading holds only for a fallback stage that always runs — search → fetch,
+which is what llama.cpp planned and what the 2026-07-27 acceptance task
+(`task_fb9c6ca9`) executed. It does not hold for a stage guarded by an earlier
+stage's failure. Completing a step requires a receipt from that step, so a
+contingency stage whose condition turns out false cannot be completed at all,
+and `task_1bbdc6b1` (2026-08-17) proved the cost: the forecast was in hand 22
+seconds in, and the task still spent every revision trying to dispose of the
+unneeded stage before parking at `waiting_for_user`. Three tasks the same
+afternoon, all after the vLLM swap, none delivered.
+
+**Decision: the invitation is removed, not qualified.** Every follow-up search
+or content-fetch tool goes on the lookup step itself. The rule now names the
+mechanism that makes one step sufficient — the tools array is an allow-set, so
+execution may satisfy the step through any tool in it and move from one backend
+to the next — which is what `augment_fetch_steps` has arranged since
+2026-07-24. A second rule states the general form: every step planned is a step
+that will run.
+
+Deliberately unchanged: the conditional-side-effect rule and its repair. A
+goal-level condition ("if the weather is nice, add the event") still belongs on
+the evidence-bearing step, and an empty branch still revises into one no-tool
+asserted reporting step. That step reports a condition already evaluated; it is
+not a stage waiting to see whether another stage fails.
+
+Verified live on peter-sys: two of three chat-originated weather tasks completed
+at zero revisions with a dated forecast, and no run planned a contingency step
+or requested guidance. Offline suite 827 passed, 11 deselected; ruff clean.
+Detail, including two faults this did not fix, in
+`build_history/maintenance/CONTINGENCY_STEP_REPAIR_2026-08-17.md`.
+
 ## `uniqueItems` is dropped, and the schema surface is swept against the engine (2026-08-17)
 
 The relevance judge had been dead since the vLLM swap the day before, on one

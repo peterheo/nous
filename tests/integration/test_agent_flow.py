@@ -1101,6 +1101,101 @@ def test_an_augmented_search_step_keeps_a_criterion_every_backend_can_satisfy():
     )
 
 
+def test_a_multi_backend_search_step_cannot_be_gated_on_one_backends_envelope(runtime):
+    """The fetch case was normalized in 2026-07-27; the search case was not.
+
+    `task_105d8803` (2026-08-17) planned one step holding four search tools
+    across two receipt envelopes, and the model hedged the only way the schema
+    lets it — the same criterion twice, once per envelope:
+
+        ev='latest.output.body.results.0'        search returned at least one result
+        ev='latest.output.mcp_result.results.0'  search returned at least one result
+
+    `web_search` served the call, so the MCP path could never resolve, the step
+    could never complete, and the task spent its revision budget and parked
+    holding the answer. Three tasks died this way in one probe run.
+
+    `_normalize_content_fetch_criteria` already fixes exactly this shape, but
+    fires only when a step holds two *content-fetch* tools. Ambiguity comes
+    from the envelopes a step's tools span, not from what the tools are for.
+    """
+    _, registry, _ = runtime
+    steps = [
+        {
+            "description": "Search for the current weather",
+            "tools": ["web_search", "mcp.exa.search"],
+            "completion_criteria": [
+                {
+                    "text": "search returned at least one result",
+                    "verification": "observational",
+                    "evidence": "latest.output.body.results.0",
+                },
+                {
+                    "text": "search returned at least one result",
+                    "verification": "observational",
+                    "evidence": "latest.output.mcp_result.results.0",
+                },
+            ],
+        }
+    ]
+
+    plan.augment_fetch_steps(steps, registry=registry, allowed_tools=set(registry.tool_ids()))
+
+    evidence = [c["evidence"] for c in steps[0]["completion_criteria"]]
+    assert "latest.output.mcp_result.results.0" not in evidence, (
+        "an MCP path cannot gate a step an HTTP tool may serve"
+    )
+    assert "latest.output.body.results.0" not in evidence, (
+        "and neither can the HTTP path, once an MCP tool may serve it too"
+    )
+    assert "latest.output" in evidence, "collapse to the boundary every backend shares"
+    texts = [(c["text"], c["evidence"]) for c in steps[0]["completion_criteria"]]
+    assert len(texts) == len(set(texts)), "the per-envelope hedge is one criterion once merged"
+
+
+def test_a_single_backend_step_keeps_its_own_envelope(runtime):
+    """Collapsing is for ambiguity only; one tool means one knowable envelope.
+
+    Over-collapsing weakens verification, which is the failure direction the
+    2026-07-27 entry warned about. A step naming exactly one tool has exactly
+    one receipt shape, so its deep path stays.
+    """
+    _, registry, _ = runtime
+    steps = [
+        {
+            "description": "Read the file",
+            "tools": ["read_file"],
+            "completion_criteria": [
+                {
+                    "text": "the file was read",
+                    "verification": "observational",
+                    "evidence": "latest.output.content",
+                }
+            ],
+        }
+    ]
+
+    plan.augment_fetch_steps(steps, registry=registry, allowed_tools=set(registry.tool_ids()))
+
+    assert steps[0]["completion_criteria"][0]["evidence"] == "latest.output.content"
+
+
+def test_the_plan_grammar_bounds_criteria_per_step():
+    """Plan tokens are criteria count times scaffolding, not prose length.
+
+    Measured 2026-08-17: a brevity rule cut description text 42% and criterion
+    text 45% and bought an 11% token saving, because the model answered with
+    *more* criteria (6 against 4) and each one's evidence path, verification
+    class, and validator field cost more than its sentence. A grammar bound
+    cannot be ignored the way an instruction can, and costs no prefill.
+    """
+    schema = plan._plan_schema(["read_file"])
+    criteria = schema["properties"]["steps"]["items"]["properties"]["completion_criteria"]
+
+    assert criteria["minItems"] == 1
+    assert criteria["maxItems"] == 4
+
+
 async def test_a_disallowed_tool_is_denied_with_the_tools_the_step_does_allow(runtime):
     """A denial that names only what was refused leaves nothing to act on.
 
@@ -1227,6 +1322,78 @@ def test_a_side_effect_step_may_not_carry_the_condition_that_gates_it(runtime):
     assert rejected.value.rule_id == "P3_SIDE_EFFECT_GATE_PLACEMENT"
     assert rejected.value.detail["offending_step"] == 2
     assert "earlier" in rejected.value.detail["repair"]
+
+
+def _registry_with_a_read_only_external_tool() -> ToolRegistry:
+    """A search tool declared read-only, as `register_external_tools` declares it."""
+    registry = ToolRegistry(allowed_hosts={"search.example.test"})
+    registry.register(
+        ToolSpec(
+            tool_id="web_search",
+            description="Search",
+            input_schema={"type": "object", "properties": {}},
+            handler=lambda *_: {"ok": True},
+            side_effect_level="external",
+            provider="Example",
+            hosts=("search.example.test",),
+            data_categories=("search query",),
+            external_read_only=True,
+        )
+    )
+    return registry
+
+
+def test_an_external_read_is_not_a_mutation_gate(runtime):
+    """A search has no effect an asserted criterion could ratify.
+
+    `side_effect_level = "external"` covered reads and writes alike, so a
+    `web_search` step carrying "the result names today's weather" was refused
+    as a misplaced mutation gate — the rule that exists for `create_event`.
+    It killed two of five weather tasks in the 2026-08-17 probe run, at
+    planning, before any tool ran. Phase 4 §0 item 2 required exactly this
+    coupling, so the split arrives as a spec amendment and an explicitly
+    registered capability, in the shape `parallel_safe` established: declared
+    at registration, never inferred from a name, a schema, or a provider hint.
+    """
+    database, _, _ = runtime
+    registry = _registry_with_a_read_only_external_tool()
+    task = new_task(database, goal="What is the weather today?")
+    steps = [
+        {
+            "description": "Search for today's weather",
+            "tools": ["web_search"],
+            "completion_criteria": [
+                {"text": "Searched", "verification": "observational", "evidence": "latest.ok"},
+                {"text": "a result names today's weather", "verification": "asserted"},
+            ],
+        }
+    ]
+
+    plan.validate_plan(steps, task=task, registry=registry)
+
+
+def test_a_read_only_step_still_owes_real_evidence(runtime):
+    """Only the gate rule relaxes. The verifiability rule is about proof, not
+    about effects, and a step that claims its own success without a receipt is
+    exactly what it was written for.
+    """
+    database, _, _ = runtime
+    registry = _registry_with_a_read_only_external_tool()
+    task = new_task(database, goal="What is the weather today?")
+    steps = [
+        {
+            "description": "Search for today's weather",
+            "tools": ["web_search"],
+            "completion_criteria": [
+                {"text": "a result names today's weather", "verification": "asserted"}
+            ],
+        }
+    ]
+
+    with pytest.raises(plan.PlanRejected) as rejected:
+        plan.validate_plan(steps, task=task, registry=registry)
+
+    assert rejected.value.rule_id == "P3_SIDE_EFFECT_VERIFIABILITY"
 
 
 def test_an_unclaimed_condition_upstream_blocks_the_side_effect(runtime):
@@ -1357,6 +1524,29 @@ def test_a_revision_is_told_what_preserves_the_receipts_it_already_earned():
 
     assert "description" in instruction and "tools" in instruction
     assert "verbatim" in instruction
+
+
+def test_the_planner_is_never_invited_to_write_a_step_that_runs_only_on_failure():
+    """A fallback *step* is a step execution can never complete.
+
+    Completing a step requires a receipt from that step; a step planned as
+    "if the fetch fails, fall back to a web search" is written to be skipped,
+    so when the primary lookup succeeds there is no legal move. task_1bbdc6b1
+    (2026-08-17) scraped today's forecast in step 1, then spent every plan
+    revision trying to dispose of step 2 and parked at
+    `P5_REVISION_CHANGES_NOTHING` with the answer already in hand — three
+    weather tasks the same day, none of which reached the user.
+
+    The invitation was ours: the sufficiency rule offered "in the lookup step
+    or in a fallback step". Alternative backends belong on the step they are
+    alternatives for, where the tools array is an allow-set and
+    `augment_fetch_steps` already puts every ratified one.
+    """
+    instruction = plan.build_plan_instruction(["web_search", "mcp.exa.get_contents"])
+
+    assert "fallback step" not in instruction, "a fallback step cannot be completed"
+    assert "allow-set" in instruction, "say why one step can hold every backend"
+    assert "conditional on an earlier step failing" in instruction
 
 
 async def test_an_empty_candidate_branch_has_one_actionable_recovery(runtime):

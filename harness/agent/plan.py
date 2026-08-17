@@ -95,9 +95,17 @@ _VALIDATOR_GUIDANCE = (
 _INFORMATION_SUFFICIENCY_GUIDANCE = (
     "\nInformation sufficiency rule: A successful lookup or search receipt proves tool execution, "
     "not that its output contains every fact needed for the answer. Search-result snippets may be "
-    "insufficient, stale, or contradictory. For current-information goals, include appropriate "
-    "follow-up search or content-fetch tools in the lookup step or in a fallback step. Do not use "
+    "insufficient, stale, or contradictory. For current-information goals, put every appropriate "
+    "follow-up search or content-fetch tool on the lookup step itself: a step's tools array is an "
+    "allow-set, so execution may satisfy that one step through any tool in it and move from one "
+    "backend to the next without a second step. Do not use "
     "latest.ok as proof that the returned content itself is adequate."
+    "\nNo-contingency-step rule: every step you plan is a step that will run. Never write a step "
+    "conditional on an earlier step failing or returning too little — no step whose description "
+    'begins "if the fetch fails" or "as a fallback". Completing a step requires a receipt from '
+    "that step, so such a step can never be completed once it turns out not to be needed, and it "
+    "strands the task after the work is already done. A later step is for work that must happen "
+    "after an earlier one, never for work that happens only if an earlier one fails."
     "\nSnippet-dating rule: a search result's snippet is cached text from an unknown earlier "
     'crawl, and it carries no timestamp. Relative words inside one — "tonight", "tomorrow", '
     '"Thursday", "this evening" — resolve against that unknown crawl time, never against the '
@@ -119,6 +127,15 @@ _EXECUTION_EFFICIENCY_GUIDANCE = (
     "that trusted clock. Do not call get_current_time or add_duration merely to reconstruct a "
     "date or day boundary already present there; reserve deterministic time tools for a requested "
     "clock observation or actual duration/occurrence arithmetic."
+    # A brevity rule lived here for 40 minutes on 2026-08-17 and was reverted on
+    # measurement. It worked on what it asked for — descriptions 229 -> 132
+    # chars, criterion text 344 -> 190, below llama.cpp on both — and bought
+    # almost nothing, because the model answered terseness with *more* criteria
+    # (6 against 4) and the JSON scaffolding around each one is most of a plan's
+    # tokens: 256 -> 228, an 11% saving. Six live weather probes returned zero
+    # clean answers against two of three before it. Do not re-add it without a
+    # controlled comparison; the token cost of a plan is criteria count and
+    # their scaffolding, not the prose inside them.
     "\nParallel-read rule: Tool schemas mark parallel_safe explicitly. Put independent reads "
     "that can start from the same known arguments in one plan step so execution may issue two "
     "to four of them in one call_tools decision. Never batch calls when one call needs another "
@@ -252,6 +269,10 @@ def augment_fetch_steps(
                 for path in (search_receipt_paths or {}).get(tool_id, ())
             )
             _normalize_content_fetch_criteria(step, protected_paths=protected)
+    # Last, because augmentation is what creates most of the ambiguity: adding
+    # every ratified fetch backend to a search step is exactly what leaves a
+    # criterion addressing an envelope the serving tool may not have.
+    _normalize_envelope_criteria(steps, registry=registry)
 
 
 def _compact_terminal_assertions(
@@ -292,8 +313,104 @@ def _compact_terminal_assertions(
         steps.pop()
 
 
+# The three receipt envelopes `_OBSERVATION_GUIDANCE` teaches, derived from the
+# spec rather than a name list so a newly attached tool lands in the right one
+# without anyone remembering to edit this.
+_ENVELOPE_MARKERS = ("body", "mcp_result")
+
+
+def _envelope_root(spec: Any) -> str:
+    """The envelope segment a tool's payload sits under, inside `latest.output`."""
+    if spec.mcp_server_id is not None:
+        return "mcp_result"
+    if spec.hosts:
+        return "body"
+    return ""
+
+
+def _rewrite_envelope(evidence: str, root: str) -> str:
+    """Re-root one evidence path onto `root`, preserving whatever it addresses."""
+    prefix = "latest.output."
+    if not evidence.startswith(prefix):
+        return evidence
+    rest = evidence[len(prefix) :]
+    head, _, tail = rest.partition(".")
+    if head in _ENVELOPE_MARKERS:
+        rest = tail
+    if not rest:
+        return "latest.output"
+    return f"{prefix}{root}.{rest}" if root else f"{prefix}{rest}"
+
+
+def _dedupe_criteria(step: dict[str, Any]) -> None:
+    """Drop criteria that became identical once their paths were normalized.
+
+    The per-envelope hedge is the shape this exists for: one criterion per
+    receipt shape, same sentence, only one of which can ever resolve. Merged
+    at the boundary they are the same check written twice.
+    """
+    seen: set[tuple[Any, ...]] = set()
+    kept: list[dict[str, Any]] = []
+    for criterion in step["completion_criteria"]:
+        key = (
+            criterion.get("text"),
+            criterion.get("verification"),
+            criterion.get("evidence"),
+            criterion.get("validator"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(criterion)
+    step["completion_criteria"] = kept
+
+
+def _normalize_envelope_criteria(steps: list[dict[str, Any]], *, registry: ToolRegistry) -> None:
+    """Keep a criterion's evidence path addressable by the tool that will serve it.
+
+    Two shapes, and both come from the model being asked for a path it cannot
+    always know. `task_105d8803` (2026-08-17) planned one step holding four
+    interchangeable *search* tools spanning two envelopes and hedged the only
+    way the schema allows — the same criterion twice, once under `body` and
+    once under `mcp_result`. `web_search` served the call, the MCP path could
+    never resolve, and the step could never complete; the task spent its
+    revision budget and parked holding the answer, three times in one probe
+    run. `_normalize_content_fetch_criteria` had repaired exactly this shape
+    for multi-backend *fetch* steps since 2026-07-27 and never fired here,
+    because it keys on what the tools are for rather than on which envelopes
+    they span. This is the 2026-07-29 lesson again: a repair that teaches one
+    reader a distinction has to find every reader.
+
+    So: more than one search tool on a step means no envelope is knowable and
+    every deep path collapses to the boundary they share. Exactly one tool on a
+    step means the envelope is knowable exactly, and a path written under the
+    wrong one — guaranteed unsatisfiable as written — is re-rooted onto the
+    right one. In between, the existing content-fetch normalization already
+    holds, and a protected search path still survives it.
+    """
+    for step in steps:
+        specs = [registry.get(tool_id) for tool_id in step["tools"]]
+        specs = [spec for spec in specs if spec is not None]
+        if len(set(step["tools"]) & set(_SEARCH_TOOLS)) > 1:
+            _normalize_content_fetch_criteria(
+                step,
+                protected_paths=frozenset(),
+                success_text="The search receipt reports success.",
+            )
+        elif len(specs) == 1:
+            root = _envelope_root(specs[0])
+            for criterion in step["completion_criteria"]:
+                evidence = criterion.get("evidence")
+                if criterion.get("verification") == "observational" and isinstance(evidence, str):
+                    criterion["evidence"] = _rewrite_envelope(evidence, root)
+        _dedupe_criteria(step)
+
+
 def _normalize_content_fetch_criteria(
-    step: dict[str, Any], *, protected_paths: frozenset[str] = frozenset()
+    step: dict[str, Any],
+    *,
+    protected_paths: frozenset[str] = frozenset(),
+    success_text: str = "The content-fetch receipt reports success.",
 ) -> None:
     """Make an augmented fetch step verifiable through any allowed backend.
 
@@ -333,7 +450,7 @@ def _normalize_content_fetch_criteria(
     ):
         criteria.append(
             {
-                "text": "The content-fetch receipt reports success.",
+                "text": success_text,
                 "verification": "observational",
                 "evidence": "latest.ok",
             }
@@ -685,7 +802,27 @@ def validate_plan(
         # evidence-bearing step upstream, exactly where the conditional
         # side-effect rule already puts them, and `write_preconditions` refuses
         # the mutation when one is left unclaimed there.
-        for index in side_effect_indexes:
+        # Gate placement asks a narrower question than the verifiability rule
+        # above: not "does this step reach outside" but "could an asserted
+        # criterion here ratify an effect it was supposed to prevent". A step
+        # whose external tools all declare themselves read-only has no such
+        # effect, and refusing those plans cost two of five weather tasks on
+        # 2026-08-17 — rejected at planning, before any tool ran, for a
+        # criterion about search results. The declaration is registered per
+        # tool and never inferred (BUILD_SPEC_PHASE4 §0.2); every other
+        # side-effect semantic above and downstream still keys off
+        # `side_effect_level`, which is what keeps the §0 item 2 guarantee.
+        mutating_indexes = [
+            index
+            for index in side_effect_indexes
+            if any(
+                (spec := registry.get(tool_id)) is not None
+                and spec.side_effect_level != "none"
+                and not spec.external_read_only
+                for tool_id in steps[index]["tools"]
+            )
+        ]
+        for index in mutating_indexes:
             asserted = [
                 criterion["text"]
                 for criterion in steps[index]["completion_criteria"]

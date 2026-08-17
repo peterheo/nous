@@ -98,13 +98,20 @@ current_request_reserved = 4000
 auto_task = true
 auto_task_max_per_session = 3
 # How long the turn waits for the task it just started before answering
-# anyway. Chat-originated tasks measured 18-64 s on this deployment, so 45
-# covers most of them and the rest fall back to "still running, ask again" —
-# which is exactly the pre-wait behaviour, so the fallback is proven. Longer
-# than §7's p95 ≤ 30 s memory-mode budget, deliberately: this turn is doing
-# external work, not recalling, and the operator is waiting on the answer
-# either way.
-inline_task_wait_s = 45.0
+# anyway. The rest fall back to "still running, ask again" — exactly the
+# pre-wait behaviour, so the fallback is proven. Longer than §7's p95 ≤ 30 s
+# memory-mode budget, deliberately: this turn is doing external work, not
+# recalling, and the operator is waiting on the answer either way.
+#
+# 45 → 60 on 2026-08-17. 45 was set against 18-64 s tasks under llama.cpp,
+# where weather lookups measured 30.4-42.7 s and nine of eleven settled inside
+# it. The vLLM swap moved the distribution up — not by decoding slower (it is
+# 35% faster per token) but by writing ~1.6x the plan prose across a lookup's
+# four calls — and the two clean post-repair runs landed at 46.6 s and 49.0 s,
+# just outside. Both levers were taken: the planner now carries a brevity rule,
+# and this covers the residue. Do not read 60 as headroom for a slower engine;
+# re-measure if the task distribution moves again.
+inline_task_wait_s = 60.0
 # Tool calls one turn may chain. Each round is a model call plus a tool call
 # inside the §7 p95 budget, so this is a latency ceiling as much as a spend
 # one; 3 covers read-then-search without making a turn feel hung.

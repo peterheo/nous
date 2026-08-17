@@ -49,6 +49,19 @@ PLAN_SCHEMA: dict[str, Any] = {
                     "completion_criteria": {
                         "type": "array",
                         "minItems": 1,
+                        # Bounded in the grammar 2026-08-17, where an
+                        # instruction could not do it. A planner brevity rule
+                        # cut description text 42% and criterion text 45% and
+                        # saved 11% of plan tokens, because the model answered
+                        # terseness with *more* criteria — 6 against 4 — and a
+                        # criterion's scaffolding (evidence path, verification
+                        # class, validator) outweighs its sentence. Four binds
+                        # the outliers without forcing a choice in an ordinary
+                        # plan: llama.cpp's median was 3 and this engine's was
+                        # 4 before the rule. `validate_plan` still requires a
+                        # non-asserted criterion through the final side-effect
+                        # step, so the floor is unchanged.
+                        "maxItems": 4,
                         # One branch per verification class, so the field that
                         # class needs is required by the grammar rather than
                         # only by `validate_plan`. While `validator` and

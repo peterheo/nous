@@ -317,3 +317,43 @@ def test_the_catalog_describes_capabilities_without_granting_them(registry):
     assert catalog["read_file"]["available_for_current_goal"] is True
     assert catalog["write_file"]["available_for_current_goal"] is False
     assert [s["tool_id"] for s in registry.schemas(["read_file", "run_shell"])] == ["read_file"]
+
+
+# --------------------------------------------------------------------------
+# Read-only external declaration (2026-08-17 amendment)
+# --------------------------------------------------------------------------
+
+
+def test_read_only_is_meaningless_off_the_external_level(registry):
+    """The flag exists to split external *reads* from external *writes*.
+
+    Everything else is already separated: `none` never reaches the gate rule
+    and `local_reversible` is a mutation by definition. Accepting the flag
+    there would put a second, redundant classification beside
+    `side_effect_level` — the drift the artifact-memory allowlist keeps
+    teaching — so registration refuses it rather than ignoring it.
+    """
+    with pytest.raises(ToolRegistrationError, match="read-only"):
+        registry.register(spec(external_read_only=True))
+
+    with pytest.raises(ToolRegistrationError, match="read-only"):
+        registry.register(spec(side_effect_level="local_reversible", external_read_only=True))
+
+
+def test_an_external_read_may_declare_itself_read_only(registry):
+    """The whole point: a search or fetch has no effect an asserted criterion
+    could ratify, so it is not a mutation gate and the planner is not bound by
+    one. The declaration is registration-time and ours, never the provider's.
+    """
+    registry.register(external(tool_id="reader", external_read_only=True))
+
+    assert registry.get("reader").external_read_only is True
+
+
+def test_read_only_defaults_to_false_so_a_forgotten_declaration_stays_gated(registry):
+    """Fail safe. A mutating tool whose author forgets the field keeps the
+    pre-amendment behaviour; only an explicit declaration relaxes anything.
+    """
+    registry.register(external(tool_id="writer"))
+
+    assert registry.get("writer").external_read_only is False

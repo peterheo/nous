@@ -45,6 +45,13 @@ def _parser() -> argparse.ArgumentParser:
         help="assert this tool is safe to run concurrently; requires "
         "--confirmation not_required and an acknowledged snapshot",
     )
+    policy.add_argument(
+        "--read-only",
+        action="store_true",
+        help="assert this tool performs no external mutation, exempting its plan "
+        "steps from the asserted-criterion gate rule; requires an acknowledged "
+        "snapshot and is never taken from the server's own readOnlyHint",
+    )
     ack = commands.add_parser("ack")
     ack.add_argument("name")
     ack.add_argument("tool")
@@ -93,6 +100,7 @@ def execute(argv: list[str], *, client: Any) -> Any:
                 "output_limit_bytes": args.output_limit,
                 "data_categories": args.data_category,
                 "parallel_safe": args.parallel_safe,
+                "external_read_only": args.read_only,
             },
         )
     else:

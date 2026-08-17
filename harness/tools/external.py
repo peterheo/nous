@@ -88,6 +88,7 @@ def register_external_tools(
             data_categories=("search query",),
             credential_required=True,
             parallel_safe=True,
+            external_read_only=True,
         )
     )
     registry.register(
@@ -113,6 +114,7 @@ def register_external_tools(
             hosts=allowed,
             data_categories=("requested URL",),
             parallel_safe=True,
+            external_read_only=True,
         )
     )
     registry.register(

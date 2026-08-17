@@ -202,6 +202,7 @@ class MCPPolicyPut(BaseModel):
     output_limit_bytes: int | None = None
     data_categories: list[str] | None = None
     parallel_safe: bool = False
+    external_read_only: bool = False
 
 
 class TemplateCreate(BaseModel):

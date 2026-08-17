@@ -139,6 +139,18 @@ class ToolSpec:
     # a read-only-looking schema or an MCP annotation. The graph admits only
     # tools carrying this flag and the registry rejects unsafe combinations.
     parallel_safe: bool = False
+    # Whether this external tool only reads. `side_effect_level` cannot answer
+    # that: it separates external from local from none, and a search and a
+    # calendar write are both "external". Plan validation's *gate-placement*
+    # rule — an asserted criterion can ratify a mutation but never prevent one
+    # — has no work to do on a step that cannot mutate anything, and refusing
+    # those plans killed two of five weather tasks at planning on 2026-08-17
+    # (BUILD_SPEC_PHASE4 §0.2, DECISIONS.md). Declared here in the same shape
+    # as `parallel_safe`, never inferred from a name, a schema, or a provider
+    # annotation, and it relaxes that one rule and nothing else: verifiability,
+    # confirmation, disclosure, checkpointing, and dispatch preconditions all
+    # still key off `side_effect_level`.
+    external_read_only: bool = False
 
     def disclosure(self, *, host: str | None = None, opt_in_source: str) -> dict[str, object]:
         selected_host = host or (self.hosts[0] if self.hosts else None)
@@ -226,6 +238,12 @@ class ToolRegistry:
             raise ToolRegistrationError(f"duplicate generated argument for {spec.tool_id}")
         if spec.memory_distillation not in {None, "calendar_event"}:
             raise ToolRegistrationError(f"invalid memory distillation for {spec.tool_id}")
+        if spec.external_read_only and spec.side_effect_level != "external":
+            # Off the external level the flag would be a second classification
+            # beside `side_effect_level` with nothing to add: `none` never
+            # reaches the gate rule, and `local_reversible` is a mutation by
+            # definition. Two overlapping classifications drift.
+            raise ToolRegistrationError(f"read-only is external-only for {spec.tool_id}")
         if spec.parallel_safe:
             # An MCP tool reaches this flag only through an operator policy
             # bound to an acknowledged snapshot (DECISIONS.md 2026-08-08);

@@ -53,6 +53,7 @@ class MCPToolPolicy:
     data_categories: list[str] | None
     acked_snapshot_sha256: str | None
     parallel_safe: bool
+    external_read_only: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +94,7 @@ def _policy(row: sqlite3.Row) -> MCPToolPolicy:
         output_limit_bytes=row["output_limit_bytes"],
         data_categories=(json.loads(row["data_categories"]) if row["data_categories"] else None),
         acked_snapshot_sha256=row["acked_snapshot_sha256"],
+        external_read_only=bool(row["external_read_only"]),
         parallel_safe=bool(row["parallel_safe"]),
     )
 
@@ -295,6 +297,7 @@ def set_policy(
     output_limit_bytes: int | None = None,
     data_categories: list[str] | None = None,
     parallel_safe: bool = False,
+    external_read_only: bool = False,
 ) -> MCPToolPolicy:
     if not _TOOL_NAME.fullmatch(tool_name):
         raise ValueError("invalid tool name")
@@ -313,12 +316,13 @@ def set_policy(
         connection.execute(
             "INSERT INTO mcp_tool_policies(server_id, tool_name, confirmation_policy, receipt_class, "
             "verify_tool, verify_key_param, timeout_s, output_limit_bytes, data_categories, "
-            "parallel_safe) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, tool_name) DO UPDATE SET "
+            "parallel_safe, external_read_only) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, tool_name) DO UPDATE SET "
             "confirmation_policy=excluded.confirmation_policy, receipt_class=excluded.receipt_class, "
             "verify_tool=excluded.verify_tool, verify_key_param=excluded.verify_key_param, "
             "timeout_s=excluded.timeout_s, output_limit_bytes=excluded.output_limit_bytes, "
-            "data_categories=excluded.data_categories, parallel_safe=excluded.parallel_safe",
+            "data_categories=excluded.data_categories, parallel_safe=excluded.parallel_safe, "
+            "external_read_only=excluded.external_read_only",
             (
                 server_id,
                 tool_name,
@@ -330,6 +334,7 @@ def set_policy(
                 output_limit_bytes,
                 _canonical(data_categories) if data_categories is not None else None,
                 int(parallel_safe),
+                int(external_read_only),
             ),
         )
         events.append(
@@ -480,23 +485,31 @@ def apply_discovery(
                     "SELECT * FROM mcp_tool_policies WHERE server_id = ? AND tool_name = ?",
                     (server_id, tool_name),
                 ).fetchone()
-                if policy is not None and any(
-                    policy[field] is not None
-                    for field in (
-                        "confirmation_policy",
-                        "receipt_class",
-                        "verify_tool",
-                        "verify_key_param",
-                        "timeout_s",
-                        "output_limit_bytes",
-                        "data_categories",
+                if policy is not None and (
+                    any(
+                        policy[field] is not None
+                        for field in (
+                            "confirmation_policy",
+                            "receipt_class",
+                            "verify_tool",
+                            "verify_key_param",
+                            "timeout_s",
+                            "output_limit_bytes",
+                            "data_categories",
+                        )
                     )
+                    # A read-only declaration is a relaxation like any other and
+                    # is made against a shape the operator read. It is stored as
+                    # 0/1 rather than NULL, so the emptiness test above cannot
+                    # see it, and without this a drifted tool would keep the one
+                    # grant that exempts it from the mutation gate.
+                    or policy["external_read_only"]
                 ):
                     connection.execute(
                         "UPDATE mcp_tool_policies SET confirmation_policy=NULL, receipt_class=NULL, "
                         "verify_tool=NULL, verify_key_param=NULL, timeout_s=NULL, "
                         "output_limit_bytes=NULL, data_categories=NULL, acked_snapshot_sha256=NULL, "
-                        "parallel_safe=0 "
+                        "parallel_safe=0, external_read_only=0 "
                         "WHERE server_id = ? AND tool_name = ?",
                         (server_id, tool_name),
                     )
