@@ -5,10 +5,15 @@ Recorded 2026-08-18 at `ccc980a`, from the offline adversarial suite. Unlike
 the phase-gate generators were retired, and the measurements below are test
 runs whose exact commands are given so any of them can be regenerated.
 
-**Phase 13 posture: OFFLINE PASS, LIVE CEREMONY OWED.** The capability is
-dormant in production — `[code].enabled = false`, zero `code_projects` rows —
-so every number here comes from the suite. §8.1 is the gate that matters and it
-is not claimed.
+**Phase 13 posture: OFFLINE PASS, LIVE CEREMONY OWED.** Every number here comes
+from the suite, and §8.1 — the gate that matters — is not claimed.
+
+Updated the same day: the master switch was turned on by operator direction
+(`[code].enabled = true`, DECISIONS.md 2026-08-18), so `/health` now reports
+`code: {sandbox: true}` on peter-sys and `/code/projects` answers `[]`. The
+capability is switched on and unused: zero `code_projects` rows, and a task
+without a `project_id` is offered neither project-only tool. The verdict above
+is unchanged by that, which is the point of recording it separately.
 
 ## The four M54 metrics
 
@@ -106,7 +111,8 @@ reviewed **at the gate**, alongside the ceremony, and are not claimed here.
    `nous code revert` restoring the base commit. Then the same against a
    checkout of this repository, with the operator running the suite themselves
    from the deployment tree.
-2. Enabling the capability is a separate operator act: `[code].enabled = true`,
-   then a registration, then an enablement. Each is deliberately its own step.
+2. Two of the three enabling acts remain: a registration, then an enablement.
+   The master switch was taken 2026-08-18; each remaining step is deliberately
+   its own.
 3. This file is updated with the ceremony's measurements when it is performed;
    the verdict line above changes then and not before.

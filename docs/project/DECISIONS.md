@@ -1,5 +1,59 @@
 # Decisions
 
+## The engineering capability is switched on, with zero projects behind it (2026-08-18)
+
+Operator direction, taken immediately after M54's offline half landed. Phase
+13's master switch moves `[code].enabled = false → true` in `config.toml` on
+peter-sys, where the file is bind-mounted, so the change takes effect on
+restart and reverses the same way.
+
+**What the switch actually does, and what it does not.** It registers
+`edit_file` and `run_command` in the builtin registry
+(`harness/tools/builtin.py:592`), makes the `/code/*` operator routes answer
+instead of returning 409, adds a `code` block to `/health` reporting whether a
+sandbox can be created, and lets `POST /task` carry an operator-supplied
+`project_id`. It does not give any task a place to work: the database still has
+zero `code_projects` rows, and `plan.allowed_tool_ids` (`harness/agent/plan.py:207`)
+strips both project-only tools from a task with no `project_id`. Registering a
+root and enabling it are two further operator acts, deliberately separate, and
+the ratification that clears the per-edit confirmation park is the registration
+— not this switch. A chat turn is unaffected either way: `CHAT_TOOLS` never held
+these, and §9 forbids them there.
+
+**Why now rather than after the ceremony.** The order is forced. §8.1 requires
+a scratch project, a task bound to it, and confirmation from `events` and the
+receipts that `edit_file` and `run_command` ran — none of which can happen while
+the routes return 409. The ceremony is the gate; the switch is its precondition.
+`docs/gates/PHASE13_GATES.md` therefore still records **OFFLINE PASS, LIVE
+CEREMONY OWED**, and enabling does not advance that verdict by itself.
+
+**The four questions, answered before the flip.** *What can the system now do
+that it could not?* Nothing yet, beyond an operator reaching `/code/*`; with a
+project registered and enabled, a task bound to it can edit files inside that
+root and run one shell command at a time inside a `bwrap` sandbox with no
+network namespace. *What must never happen?* Nothing resolves outside the
+registered root; `docs/specs/**`, `DECISIONS.md`, `config.toml`, `.git`, and the
+database files stay readable and unwritable; no command reaches the network; no
+model-facing path creates, enables, or reconfigures a project; nothing
+auto-merges, pushes, reverts, or deploys. *Which tests prove those boundaries?*
+`tests/security/test_code_confinement.py`, `test_code_sandbox.py`,
+`test_capability_escalation.py`'s M54 extension, and
+`tests/integration/test_code_snapshot.py` — 121 functions in the security
+directory, 0 escapes, measured in `PHASE13_GATES.md`. *How does it recover
+halfway through?* A project task branches before its first mutation or fails
+outright; a crash mid-command leaves a reconcilable action that settles `failed`
+and is never re-run, with branch and snapshot intact; `nous code revert` is
+operator-invoked and restores the base commit.
+
+**The residual risk is unchanged and stated rather than mitigated.** `RISKS.md`
+row 1 (three container relaxations, live since the 2026-08-17 deploy) and row 2
+(the system can edit the tests that prove its own boundaries) both stand. Row 2
+is why a suite run reported by a Nous task is not evidence and why §8.1 step 5
+makes the operator's own run, from the deployment tree, against the merge, the
+thing that counts. Reversal is one line and a restart: no schema migration, no
+data written, and disabling with a project registered denies its tasks rather
+than relocating their writes (`gateway.path_policy` raises `ProjectDisabledError`).
+
 ## A marker is formatting on both surfaces, and a reply is spoken while it is still being synthesized (2026-08-18)
 
 Operator direction, from two defects reported together against the mobile

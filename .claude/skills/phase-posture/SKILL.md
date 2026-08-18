@@ -17,7 +17,7 @@ unamended.
 | 10 | unbuilt — do not build | `BUILD_SPEC_PHASE10.md` §9 |
 | 11 initiative | live 2026-08-07, one class ratified; gate waived 2026-08-06 | `BUILD_SPEC_PHASE11.md` §9 |
 | 12 | unbuilt — do not build | `BUILD_SPEC_PHASE12.md` §9 |
-| 13 engineering | ratified 2026-08-16, gate open; **M49–M53 built and deployed, dormant**; M54 offline half done 2026-08-18, §8.1 ceremony owed | `BUILD_SPEC_PHASE13.md` §9 |
+| 13 engineering | ratified 2026-08-16, M49–M53 built and deployed; **enabled 2026-08-18, zero project rows**; M54 offline half done, §8.1 ceremony owed | `BUILD_SPEC_PHASE13.md` §9 |
 | Mobile MB1–MB4 | built; MB5 voice + hardening implemented, physical ceremonies pending | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 
 Phases 7, 8, and 12 amend zero stop lines. Phase 13 amends four, the most of
@@ -95,9 +95,14 @@ Ratified 2026-08-16 by operator direction, entry gate open. M49–M53 are built
 and were deployed to peter-sys on 2026-08-17; M54's offline half — the
 capability-escalation extension and `docs/gates/PHASE13_GATES.md` — landed
 2026-08-18, and the §8.1 live ceremony is owed and is what closes the phase.
-Still dormant in production: `[code].enabled = false`, zero `code_projects`
-rows, so nothing behaves differently yet. Enabling is three separate operator
-acts — the master switch, a registration, an enablement.
+
+**The master switch is on as of 2026-08-18** (`[code].enabled = true`, operator
+direction, DECISIONS.md): `edit_file` and `run_command` are registered, `/code/*`
+answers, and `/health` carries `code: {sandbox: true}`. There are still **zero
+`code_projects` rows**, and a task without a `project_id` is offered neither
+tool, so nothing can yet be edited. The two remaining acts — register a root,
+then enable it — are separate on purpose, and registration is the ratification
+that clears the per-edit confirmation park.
 
 What it opens: file tools resolve against an operator-registered project root
 instead of `[workspace].root` — including a checkout of this repository — plus

@@ -294,17 +294,19 @@ default_daily_budget = 5
 global_daily_standing_cap = 20
 
 [code]
-# Phase 13 lands dormant (BUILD_SPEC_PHASE13.md §0, §4). False means no code
-# tools are registered and /code/projects returns 409; the shipped database
-# has zero project rows, so until the operator registers and enables one every
-# prior rule binds verbatim — no tool reaches outside [workspace].root and no
-# command runs at all.
+# Phase 13 landed dormant (BUILD_SPEC_PHASE13.md §0, §4) and was switched on
+# 2026-08-18 by operator direction (DECISIONS.md) so the §8.1 ceremony can be
+# run. True means `edit_file` and `run_command` are registered and /code/*
+# answers the operator instead of 409. It is not the whole of the capability:
+# the database still has zero project rows, and `allowed_tool_ids` offers
+# neither tool to a task without a `project_id`, so registering a root and
+# enabling it remain two further operator acts before anything can be edited.
 #
 # There is deliberately no `sandbox` key. One containment and no selectable
 # alternative: a setting naming a weaker one is the fallback §9 forbids, and
 # a missing or broken bwrap leaves run_command unregistered rather than
 # falling back to a bare subprocess.
-enabled = false
+enabled = true
 max_commands_per_task = 20
 command_timeout_s = 300
 command_output_limit_bytes = 200000

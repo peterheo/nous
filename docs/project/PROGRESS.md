@@ -1,5 +1,25 @@
 # Progress
 
+## The engineering capability is switched on, and has nowhere to work yet (2026-08-18)
+
+`[code].enabled` moved false → true on peter-sys by operator direction, and the
+container was restarted rather than rebuilt — `config.toml` is bind-mounted, so
+the switch is one line and a restart in both directions. Health was `ok` before
+and after; `/health` now carries `code: {sandbox: true}`, which is the useful
+signal, because it says `bwrap` can actually create a namespace inside the
+running container rather than that the feature flag is set. `/code/projects`
+answers `[]` where it returned 409 an hour ago.
+
+Nothing can be edited yet and that is the design: there are zero
+`code_projects` rows, and `plan.allowed_tool_ids` strips `edit_file` and
+`run_command` from any task without a `project_id`. Registration and enablement
+are two further operator acts, and registration — not this switch — is the
+ratification that clears the per-edit confirmation park. The §8.1 ceremony is
+what closes Phase 13; `PHASE13_GATES.md` still reads OFFLINE PASS, LIVE
+CEREMONY OWED, and turning the switch on does not move that verdict. Rationale,
+the four enablement questions, and the unchanged `RISKS.md` rows are in
+`DECISIONS.md`.
+
 ## The escalation suite learns Phase 13's four verbs, and the gate report opens (2026-08-18)
 
 `tests/security/test_capability_escalation.py` grew from 6 functions to 12. The
