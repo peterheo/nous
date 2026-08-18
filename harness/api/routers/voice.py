@@ -11,6 +11,7 @@ from harness.api.dependencies import feature_operator_dependency
 from harness.api.models import VoiceSpeakRequest
 from harness.api.services import Services
 from harness.ids import new_id
+from harness.speech_text import to_speech
 from harness.store import events
 from harness.store.db import transaction
 from harness.voice import VoiceEngineError
@@ -29,6 +30,26 @@ def _duration_ms(audio: bytes) -> int:
             return round(wav.getnframes() * 1000 / wav.getframerate())
     except (wave.Error, EOFError) as error:
         raise ValueError("body must be a valid WAV") from error
+
+
+def _speakable(text: str, max_chars: int) -> str:
+    """What the engine should be given, or the refusal the request earns.
+
+    The cap is read against what the client sent, before normalization, so
+    removing markers can never smuggle an oversize body past §5.4 — oversize
+    input is rejected, never shortened.
+
+    Markers themselves are formatting rather than words: an engine reads `**`
+    aloud as "asterisk". Stripping them here rather than in a client keeps every
+    caller — and every chunk of one reply — hearing the same text, and drops no
+    word from it (`harness/speech_text.py`).
+    """
+    if len(text) > max_chars:
+        raise HTTPException(status_code=413, detail="text exceeds character limit")
+    spoken = to_speech(text)
+    if not spoken:
+        raise HTTPException(status_code=422, detail="text has nothing to speak")
+    return spoken
 
 
 def _engine_error(services: Services, error: VoiceEngineError) -> HTTPException:
@@ -72,13 +93,12 @@ def build_router(services: Services) -> APIRouter:
 
     @router.post("/voice/speak")
     async def speak(body: VoiceSpeakRequest) -> Response:
-        if len(body.text) > settings.max_tts_chars:
-            raise HTTPException(status_code=413, detail="text exceeds character limit")
+        spoken = _speakable(body.text, settings.max_tts_chars)
         try:
-            audio = await services.voice.speak(body.text)
+            audio = await services.voice.speak(spoken)
         except VoiceEngineError as error:
             raise _engine_error(services, error) from error
-        _record(services, "voice_synthesized", {"chars": len(body.text)})
+        _record(services, "voice_synthesized", {"chars": len(spoken)})
         return Response(content=audio, media_type="audio/wav")
 
     return router

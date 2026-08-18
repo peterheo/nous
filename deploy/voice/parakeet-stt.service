@@ -1,0 +1,17 @@
+[Unit]
+Description=Nous local Parakeet speech-to-text bridge
+After=network.target
+
+[Service]
+Type=simple
+Environment=PARAKEET_CLI=/root/.voicemode/services/whisper/build-cpu/bin/parakeet-cli
+Environment=PARAKEET_MODEL=/opt/nous-voice/models/parakeet-tdt-0.6b-v3-q8_0.bin
+Environment=PARAKEET_THREADS=6
+Environment=PARAKEET_TIMEOUT_S=60
+Environment=PARAKEET_MAX_AUDIO_BYTES=8000000
+ExecStart=/usr/bin/python3 /root/nous/deploy/voice/parakeet_bridge.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

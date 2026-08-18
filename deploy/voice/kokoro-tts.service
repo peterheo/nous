@@ -1,0 +1,18 @@
+[Unit]
+Description=Nous local Kokoro text-to-speech bridge
+After=network.target
+
+[Service]
+Type=simple
+Environment=KOKORO_MODEL=/opt/nous-voice/models/kokoro-v1.0.onnx
+Environment=KOKORO_VOICES=/opt/nous-voice/models/kokoro-voices-v1.0.bin
+Environment=KOKORO_VOICE=am_michael
+Environment=KOKORO_LANGUAGE=en-us
+Environment=KOKORO_SPEED=1.0
+Environment=KOKORO_MAX_CHARS=4000
+ExecStart=/opt/nous-voice/kokoro-venv/bin/python /root/nous/deploy/voice/kokoro_bridge.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

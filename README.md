@@ -59,6 +59,10 @@ export HARNESS_TOKEN='choose-a-local-secret'
 
 Never put the token itself in `config.toml`.
 
+For symptom-oriented triage of the API, worker, jobs, tasks, memory, tools,
+MCP, schedules, ingestion, SQLite, and adjacent services, see the
+[debugging guide](docs/operations/DEBUGGING.md).
+
 ### Split client/server deployment
 
 The committed configuration runs this way: the harness container, both llama.cpp

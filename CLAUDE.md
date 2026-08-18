@@ -18,9 +18,9 @@ History, dates, and rationale live in `docs/project/DECISIONS.md`,
    spec's *amendment*, which it must, because amending Phase 4 §9 alone would
    leave Phase 5's restatement standing. `BUILD_SPEC_MOBILE.md` sits at this level too but is
    not a phase: it is normative for mobile-interface scope only and governs two
-   codebases — MB1–MB2 here, MB3–MB9 in `nous-mobile`. Its §0.2 amends six
-   of its *own* §9 lines (four 2026-08-09, one 2026-08-15, one 2026-08-16)
-   and no other spec's, ever.
+   codebases — MB1–MB2 here, MB3–MB9 in `nous-mobile`. Its §0.2 amends seven
+   of its *own* §9 lines (four 2026-08-09, one 2026-08-15, one 2026-08-16, one
+   2026-08-18) and no other spec's, ever.
 2. `docs/design/cognitive_agent_harness_design_v7.md` — rationale only.
 3. This file and the skills beside it — working conventions.
 
@@ -183,6 +183,7 @@ attached.
 | Voice I/O | harness + mobile implementation in working trees; app offline green, harness contract/live gates pending | `BUILD_SPEC_MOBILE.md` §5.4, §9 |
 | Mobile MB8 | built 2026-08-15 — harness + CLI live-verified; app half offline green, device spike owed | `BUILD_SPEC_MOBILE.md` §9, `BUILD_SPEC.md` §6.1 |
 | Mobile MB9 | built 2026-08-15, app-side only — the in-flight conversation moves above the navigator so a tab switch or auto-lock no longer discards it. In memory only; a cold launch is still a new session. No route, no harness change, §0.2 untouched | `BUILD_SPEC_MOBILE.md` §6.2, §9 |
+| Companion scope | widened 2026-08-18 — memory, ingestion, grants, and lifecycle/initiative review are companion-classed, reads and writes. The seventh §0.2 amendment; `POST /grants/corrections` and the initiative *class* routes stay operator-only, as do `/mcp/*`, `/code/*`, `/schedule*`, `/template*`. Harness only — no app screens yet | `BUILD_SPEC_MOBILE.md` §5.1, §0.2 |
 | Fix list | built 2026-08-16 — `/wrong` and the app file feedback; escalation into Phase 9 evidence stays operator-only. `POST /feedback` is the sixth §0.2 amendment | `BUILD_SPEC_MOBILE.md` §5.1, §0.2 |
 | 13 engineering | ratified 2026-08-16, gate open by operator direction; **M49 governance done, no code yet** — build M50→M54 in order. Lands dormant (`[code].enabled = false`, zero project rows) | `BUILD_SPEC_PHASE13.md` §9 |
 

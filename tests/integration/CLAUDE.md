@@ -66,6 +66,12 @@ pass with the gateway stubbed out, it belongs in `unit/`.
     `GET /sessions` returns the listing shape within one partition and caps
     its page; two clients writing one session produce one committed
     transcript and one 409, never a partial turn.
+15. **The TTS boundary speaks what a reader sees.** `/voice/speak` hands the
+    engine text with no formatting markers in it, refuses marker-only text
+    before any engine is called, and still reads its character cap against the
+    body the client sent — normalization shrinks text, so checking the cap
+    afterwards would quietly admit a body over it. The normalizer itself is
+    `unit/`'s invariant 15; what is proven here is that the route uses it.
 
 ## What to test
 
@@ -106,8 +112,12 @@ declared-order receipts, pre-dispatch denial of an unsafe member.
 
 ## Budget
 
-**~82 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
-tool flow 6, reconciliation flow 11, chat tools 15, code flow 12, code snapshot 10. The snapshot set was added on
+**~85 test functions.** Roughly: request flow 8, agent loop 14, memory flow 9,
+tool flow 6, reconciliation flow 11, chat tools 15, code flow 12, code snapshot 10,
+voice boundary 3. The voice-boundary set was added on 2026-08-18 with invariant
+15, because `/voice/speak` had no offline test of any kind: the route could have
+stopped normalizing, or started capping the wrong string, with the whole suite
+green. The snapshot set was added on
 2026-08-16 with Phase 13's M53 and runs against real git, because git is a
 deployment dependency of the phase and faking it would prove only that the
 fake agrees with the test. The code-flow

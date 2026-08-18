@@ -1,5 +1,132 @@
 # Progress
 
+## The voice starts on the first sentence, and a marker is formatting on both surfaces (2026-08-18)
+
+`/voice/speak` normalizes markdown before the engine (`harness/speech_text.py`,
+new): emphasis, headings, bullets, fences, code spans, link syntax, and table
+scaffolding out, every word kept, the §5.4 cap still read against the body the
+client sent, marker-only text refused with 422, and `voice_synthesized {chars}`
+now counting what was spoken. In the app, a reply is cut at sentence boundaries
+and spoken as a pipeline, one chunk of lookahead deep, so time to first audio
+fell from **7.55 s to 2.49 s** on a 429-character reply against the deployed
+engine — the wait is now a function of the first sentence rather than the whole
+answer. Assistant chat text draws inline emphasis instead of printing `**`.
+
+`BUILD_SPEC_MOBILE.md` §5.4 gained the normalization MUST, §6.5 the chunking
+bound, and §6.4's second bullet was amended for emphasis rendering — a rendering
+rule, not a stop line, so §0.2's exhaustive seven does not gain an eighth.
+Rationale, the measurements, and what was deliberately left out are in
+`DECISIONS.md` and
+`build_history/interfaces/voice/SPEECH_LATENCY_AND_MARKERS_2026-08-18.md`.
+`/voice/speak` had no offline test of any kind before this; it now has three, and
+the normalizer five. Both codebases, no dependency added to either. The physical
+ceremony in `LIVE_VOICE_IO.md` gained four items and is still owed: join quality
+between chunks is a judgement no offline test can make.
+
+## The companion scope opens four management surfaces (2026-08-18)
+
+`COMPANION_ROUTES` gains thirty-one rows: all of `/memory*` and `/core-memory*`,
+the ingestion source and review routes, the grant ledger minus corrections, and
+lifecycle and initiative review minus the class routes. Both copies of the
+table moved — the production one in `harness/api/dependencies.py` and the
+independent transcription in `tests/security/test_companion_scope.py`, which is
+what makes a widening something you have to write twice. `BUILD_SPEC_MOBILE.md`
+§5.1's table, §0.2 (a seventh amendment), and the §9 scope line were amended
+together; rationale and the accepted cost are in `DECISIONS.md`. Nothing was
+removed, and no route's own behavior changed: the eight security tests pass
+with the classed set reachable and every remaining operator route still
+answering a companion credential with Starlette's own 404. Harness only — the
+app has no screens for any of it.
+
+## Local voice runs on Parakeet Q8 and Kokoro-ONNX (2026-08-17)
+
+Replaced the active CPU Whisper `small` / Piper pair with CPU Parakeet-TDT
+0.6B-v3 Q8 and Kokoro-ONNX 0.4.7 while preserving the existing Nous HTTP
+contract. The new STT bridge hands request bytes to a fixed Parakeet CLI through
+anonymous `memfd`, so no capture reaches a named file; the TTS bridge creates
+mono PCM16 WAV entirely in memory. Both serialize inference and bind only to
+127.0.0.1. Old services and models remain installed but disabled for immediate
+rollback.
+
+On the identical bundled 11-second JFK clip, Whisper `small` measured 4.31 s
+cold / 3.17–3.19 s warm, Whisper Turbo Q5 measured 18.44 s and was rejected,
+and Parakeet measured 1.28 s cold / 1.06–1.07 s warm through the final HTTP
+bridge with the exact transcript. Kokoro synthesized 7.30 s of test speech in
+1.87–2.06 s; the live short-text probe took 0.93 s and returned valid WAV.
+Authenticated Nous proxy checks passed for both directions, `/health` remained
+`ok`, and targeted bridge tests are green with Ruff clean. Physical-phone
+accuracy/listening and the rest of the existing voice ceremony remain pending.
+
+## A page fetch bounds cache age instead of naming a deprecated knob (2026-08-17)
+
+The fault the previous entry left standing: `mcp.exa.get_contents` still served
+cached pages. 13 of the last 15 fetches in the live database came back
+`source: "cached"`, and `action_6fec5` at 22:27 served a timeanddate page whose
+own clock read *Aug 15, 12:10* — two days old, into a question about today.
+
+The knob was wrong, not the policy. `livecrawl: "preferred"` was adopted on
+2026-07-31 to stop `maxAgeHours: 0` making hard-to-crawl pages unreadable, but
+`livecrawl` is Exa's deprecated spelling and the provider honours it as "cache
+is fine": sent beside `maxAgeHours` the API answers `400 … Use 'maxAgeHours'
+instead (livecrawl is deprecated)`. Probed against the live API on the three
+URLs production had just fetched, `livecrawl: "preferred"` returned Met Éireann's
+05:30 issuance and `maxAgeHours: 1` returned the 16:00 one; AccuWeather went
+`cached` → `crawled` the same way. So the request now sends `maxAgeHours: 1` and
+no `livecrawl`. A nonzero bound is the only setting that satisfies both
+histories at once — over an hour old and Exa crawls, and a crawl it cannot
+perform falls back to the cache rather than failing the fetch, which is what
+`maxAgeHours: 0` did.
+
+Two limits stay, both provider-side and both now stated in the bridge rather
+than assumed. There is no crawl timestamp anywhere in the response, so `source`
+remains the whole staleness signal and it cannot be turned into an age. And
+`source: "cached"` is ambiguous by construction: it means either "cache younger
+than the bound" or "the live crawl failed and this is whatever was stored" —
+timeanddate.com is the second case, 504 `CRAWL_LIVECRAWL_TIMEOUT` on every
+crawl, and its two-day-old page still comes back. Refusing that fetch is the
+2026-07-31 regression, so it is left visible instead.
+
+Verified live through `tool_get_contents` itself, not just the API: the three
+production URLs return crawled-then-cached-within-the-hour bodies, Met Éireann
+at its 16:00 issuance. Contract suite 47 green, unit+contract 249 green, ruff
+clean. Bridge at 1.3.0; it ships in the image, so this needs a rebuild to take
+effect.
+
+## A second origination is refused in words instead of silence (2026-08-17)
+
+The last stretch of the weather path was the chat turn's own reply. With the
+task layer healthy, two of five turns whose task had *completed* still answered
+"I can check that for you", one leaked a `<tool_call>` block into its reply
+text, and one emitted a raw control object as prose.
+
+One cause for all three. The cap of one origination per turn is enforced by
+setting `start_task = None`, and the second `start_task` decision then matched
+no branch and fell through `break` to a bare `llm.chat()`. The model had asked
+for the only action that would produce the answer, was told nothing, and wrote
+prose for the action it wanted rather than the observation already sitting in
+its window — the 2026-08-16 `tool_use` leak again, and the same remedy the
+traps list gives: a refusal must name the legal alternative. `_ALREADY_STARTED`
+is now an ordinary untrusted observation saying the task already ran, its
+result is above, and to answer from it — exactly what `_ALREADY_CALLED` does
+for a repeated tool call — and the loop goes round again instead of falling
+out. A turn where origination was never offered (`auto_task` off) still falls
+through to a plain call, byte for byte as before, and that golden test pins it.
+
+The refactor around it was forced rather than chosen: the extra branch pushed
+`generate_response` past the complexity ceiling, so the origination mechanics
+moved into `_decide_origination`, the `respond` extraction into
+`_respond_text`, and the no-gateway guard into `_run_decision`, where it reads
+better than the caller's second condition anyway.
+
+**Verified live: 4 of 4 weather turns answered with the forecast in the same
+turn**, tasks completing in ~32 s, with no narration, no leaked call block, and
+no raw JSON. Offline suite 836 green, ruff clean.
+
+Two known faults survive and neither is chat's: `mcp.exa.get_contents` still
+serves cached pages, so the Falls Church answers carry a 2:38 PM reading given
+at 6:40 PM while Oslo and Dublin came back current; and a weather question can
+still be answered from stale memory in 4 s without checking anything.
+
 ## A search stops being classed as a mutation (2026-08-17)
 
 The rule that killed most weather tasks was `P3_SIDE_EFFECT_GATE_PLACEMENT`,

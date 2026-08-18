@@ -29,7 +29,7 @@ from http_bridge import (
 from stdio_mcp import run_server
 
 SERVER_NAME = "nous-exa-bridge"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.0"
 OUTPUT_LIMIT_BYTES = 200_000
 # Exa's failure tags are screaming snake case (`CRAWL_LIVECRAWL_TIMEOUT`).
 _TAG_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
@@ -184,13 +184,20 @@ def tool_get_contents(
     # Omitted entirely, /contents serves Exa's stored crawl with nothing in the
     # response saying how old it is: a "weather tomorrow" task got a
     # three-month-old AccuWeather page, read the weekday off it, and reported it
-    # as today's forecast (task_e3d5d58e, 2026-07-27). The first fix demanded a
-    # live crawl (`maxAgeHours: 0`), which made every page Exa cannot re-crawl
-    # unreadable even when it held good text — 404 CRAWL_NOT_FOUND and 504
+    # as today's forecast (task_e3d5d58e, 2026-07-27). Demanding a live crawl
+    # (`maxAgeHours: 0`) then made every page Exa cannot re-crawl unreadable
+    # even when it held good text — 404 CRAWL_NOT_FOUND and 504
     # CRAWL_LIVECRAWL_TIMEOUT, three times in six minutes (task_64b8ac4a,
-    # 2026-07-31). `livecrawl: "preferred"` tries live first and falls back, and
-    # the answer to staleness is `source` below rather than a refusal.
-    response = _post(config, "/contents", {"ids": [url], "text": True, "livecrawl": "preferred"})
+    # 2026-07-31). `livecrawl: "preferred"` was the answer to that and was the
+    # wrong knob: it is Exa's deprecated spelling — the API 400s if it is sent
+    # beside `maxAgeHours`, saying so — and the provider honours it as "cache is
+    # fine", so 13 of the last 15 fetches came back cached and one served a
+    # two-day-old page (action_6fec5, 2026-08-17). A nonzero bound is the only
+    # setting that does both: over an hour old and Exa crawls, and a crawl it
+    # cannot perform falls back to the cache instead of failing the fetch.
+    # There is no crawl timestamp anywhere in the response, so `source` below
+    # stays the whole staleness signal.
+    response = _post(config, "/contents", {"ids": [url], "text": True, "maxAgeHours": 1})
     rows = response.get("results")
     if not isinstance(rows, list):
         raise BridgeError("upstream_invalid_shape")

@@ -250,3 +250,45 @@ async def test_a_task_still_running_at_the_deadline_falls_back_and_never_hangs(d
     assert body["task"]["task_id"] in body["response"]
     # It says what is true — the work is running — and never that it cannot.
     assert "can't" not in body["response"] and "cannot" not in body["response"]
+
+
+async def test_a_second_origination_is_refused_in_words_the_model_can_act_on(database, fake_llm):
+    """The cap is right; enforcing it with silence is not.
+
+    One origination per turn is deliberate — a model asked again after the
+    observation could otherwise queue a second task on the same message. But
+    the second `start_task` fell through `break` to a bare `llm.chat()`, so
+    the model was never told the work had already run, and it wrote prose for
+    the action it wanted rather than the observation it was holding. Live on
+    2026-08-17, two of five turns whose task had *completed* answered "I can
+    check that for you", and a third emitted a `<tool_call>` block into its
+    reply text: the same shape as the 2026-08-16 `tool_use` leak, and the same
+    cause — a model that cannot express what it wants writes it as prose.
+
+    So the refusal is a normal untrusted observation naming the legal move,
+    exactly as `_ALREADY_CALLED` does for a repeated tool call, and the turn
+    goes round again instead of falling out of the loop.
+    """
+    fake_llm.add_structured_sequence(
+        CONTROL_SCHEMA_NAME,
+        [
+            {"action": "start_task"},
+            {"action": "start_task"},
+            {"action": "respond", "response": f"It's {FORECAST} in Barcelona."},
+        ],
+    )
+    transport = httpx.ASGITransport(
+        app=app_for(database, fake_llm, auto_task=True, inline_task_wait_s=10.0)
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://harness") as client:
+        turn = asyncio.create_task(client.post("/chat", json={"message": WEATHER}))
+        await _finish_as_the_worker_would(database, result=FORECAST)
+        response = await turn
+
+    body = response.json()
+    assert body["response"] == f"It's {FORECAST} in Barcelona."
+    assert len(tasks.list_all(database)) == 1, "the cap still holds at one task per turn"
+
+    third_call = fake_llm.structured_calls[2][1]
+    refusal = next(m for m in third_call if "already_started" in m["content"])
+    assert "answer" in refusal["content"].lower(), "a refusal must name the legal alternative"

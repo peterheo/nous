@@ -262,6 +262,20 @@ _ALREADY_CALLED = (
 )
 
 
+# What a second origination is told. The cap is one task per turn and that is
+# right; enforcing it by falling out of the loop was not. The model asked for
+# the one action that would get the answer, got silence and a plain call, and
+# wrote prose for the action instead of the observation it already held —
+# "I can check that for you" on a turn whose task had *completed* (2026-08-17),
+# and a `<tool_call>` block in the reply text on another. Same shape as the
+# 2026-08-16 `tool_use` leak, same cause, same remedy: name the legal move.
+_ALREADY_STARTED = (
+    '{"ok":false,"error":"already_started","detail":"You already started this task this turn '
+    "and its result is above. Answer the user from it now, in your own words. Do not start "
+    'another task for this message, and do not say you are about to check — you already did."}'
+)
+
+
 def _batch_refusal(reason: str, detail: str) -> str:
     return json.dumps(
         {"ok": False, "error": "batch_not_admitted", "reason": reason, "detail": detail},
@@ -522,6 +536,45 @@ def _render_own_task(task: Any) -> str:
     return "\n".join(lines)
 
 
+def _respond_text(control: dict[str, Any]) -> str | None:
+    """The reply a `respond` decision carries, or None if this is not one.
+
+    `generate_response` still checks the field itself rather than trusting the
+    grammar, on the same reasoning as `agent/schema.py:65`: we do not own the
+    grammar and must not depend on it for correctness.
+    """
+    if control.get("action") == "respond" and isinstance(control.get("response"), str):
+        return control["response"]
+    return None
+
+
+async def _decide_origination(
+    start_task: Callable[[], Awaitable[Origination]] | None, *, messages: list[Message]
+) -> tuple[str | None, list[Message]]:
+    """Handle one `start_task` decision the turn is entitled to make.
+
+    With the action available, the turn originates: every other field the model
+    sent is dropped on the floor, including any goal it wrote, because the
+    caller composes the task from the user's message and renders the reply from
+    the row it created (DECISIONS.md 2026-08-09). A settled task's result then
+    enters exactly as a tool observation does — untrusted, and phrased by the
+    model in the round this spends; an unsettled one is answered from the row.
+
+    With the action already spent this turn, the model is told so in words it
+    can act on. The caller's guard keeps the third case out: a turn where
+    origination was never offered at all falls through to a plain call, which
+    is the pre-amendment turn byte for byte.
+    """
+    if start_task is None:
+        return None, append_tool_observation(messages, tool_id="task", observation=_ALREADY_STARTED)
+    origination = await start_task()
+    if origination.observation is None:
+        return origination.reply, messages
+    return None, append_tool_observation(
+        messages, tool_id="task", observation=origination.observation
+    )
+
+
 async def generate_response(
     llm: LLMProvider,
     database: Database,
@@ -552,39 +605,35 @@ async def generate_response(
     """
     if request_control:
         called: set[tuple[str, str]] = set()
+        # Whether this turn ever had the action, as opposed to having spent it.
+        # With `auto_task` off the model may still emit `start_task`, and that
+        # turn must stay byte-identical to the pre-amendment one: it falls
+        # through to a plain call and no task exists to report.
+        origination_offered = start_task is not None
         for _round in range(max(1, max_tool_rounds)):
             control = await _decide(llm, messages)
             if control is None:
                 _record_invalid_control(database, trace_id=trace_id, session_id=session_id)
                 break
             action = control.get("action")
-            if action == "respond" and isinstance(control.get("response"), str):
-                return control["response"]
-            if action == "start_task" and start_task is not None:
-                # Every other field the model sent is dropped on the floor,
-                # including any goal it wrote: the caller composes the task
-                # from the user's message and renders the reply from the row
-                # it created (DECISIONS.md 2026-08-09).
-                origination = await start_task()
+            responded = _respond_text(control)
+            if responded is not None:
+                return responded
+            if action == "start_task" and (start_task is not None or origination_offered):
+                reply, messages = await _decide_origination(start_task, messages=messages)
                 # One origination per turn. The schema still offers the action,
                 # and a model asked again after the observation could otherwise
                 # queue a second task on the same message.
                 start_task = None
-                if origination.observation is None:
-                    return origination.reply
-                # The task's result is the outside world's words, so it enters
-                # exactly as a tool observation does — untrusted, and phrased
-                # by the model in the round this spends.
-                messages = append_tool_observation(
-                    messages, tool_id="task", observation=origination.observation
-                )
+                if reply is not None:
+                    return reply
                 continue
-            if action in {"call_tool", "call_tools"} and gateway is not None:
+            if action in {"call_tool", "call_tools"}:
                 observations = await _run_decision(
                     control,
                     action,
                     gateway=gateway,
-                    candidate_tools=candidate_tools or [],
+                    candidate_tools=candidate_tools,
                     called=called,
                     trace_id=trace_id,
                     session_id=session_id,
@@ -612,7 +661,13 @@ async def _run_decision(
     Both shapes end in the same place — a list of `(tool_id, observation)` in
     declared order — so the loop appends them identically and neither shape
     grows its own copy of the round bookkeeping.
+
+    A turn with no gateway is unusable in the same sense and answers here, so
+    the caller has one condition to read rather than two.
     """
+    if kwargs.get("gateway") is None:
+        return None
+    kwargs["candidate_tools"] = kwargs.get("candidate_tools") or []
     if action == "call_tools":
         return await _run_batch(control, **kwargs)
     tool_id = control.get("tool_id")

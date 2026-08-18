@@ -170,7 +170,16 @@ not in that table — including every route added later — is operator-only. A
 companion request to an unclassed route returns 404 byte-identical to a
 nonexistent route; a missing or invalid token returns 401. Classing is
 deny-by-default and lives in one table (`COMPANION_ROUTES` in
-`harness/api/dependencies.py`); widening it needs a spec amendment. The operator
+`harness/api/dependencies.py`, transcribed a second time in
+`tests/security/test_companion_scope.py`); widening it needs a spec amendment.
+Widened 2026-08-18 (§0.2 item 7, operator direction): memory and core memory,
+ingestion sources and the review queue, grants, and lifecycle and initiative
+review are companion-classed, reads and writes. Three acts inside those
+surfaces stay operator-only because they forfeit or confer standing authority —
+`POST /grants/corrections`, `POST /initiative/classes`, and the class
+mute/unmute/retire routes — as do `/mcp/*`, `/code/*`, `/schedule*`,
+`/template*`, session partition, and the fix list's read and resolve and
+escalate routes. The operator
 token never reaches a device. No public exposure, no push SDK, no client-side
 confirmation queue or replay, and no on-device model, memory, or tool execution.
 

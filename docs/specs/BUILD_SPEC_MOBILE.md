@@ -58,10 +58,10 @@ completes without them and the voice UI remains feature-flagged off.
 
 ### 0.2 Stop-line amendments (exhaustive)
 
-No stop line of any *other* spec is amended. Six of this spec's own
+No stop line of any *other* spec is amended. Seven of this spec's own
 §9 lines are — four at operator direction 2026-08-09, a fifth
-2026-08-15, and a sixth 2026-08-16 (`DECISIONS.md`) — and nothing
-outside this list moves:
+2026-08-15, a sixth 2026-08-16, and a seventh 2026-08-18
+(`DECISIONS.md`) — and nothing outside this list moves:
 
 1. **Auto-send of voice transcripts** — permitted inside, and only
    inside, an explicitly entered conversation session (§6.5a). Every
@@ -115,6 +115,34 @@ outside this list moves:
    device. Feedback is inert data: it reaches no model context, no
    memory, and no tool. No new transport, no new credential class, no
    client-side queuing or replay of a failed submission.
+7. **"No companion reach into management surfaces"** — narrowed to a
+   named set, and this is the recorded amendment the same line
+   requires for any §5.1 scope addition (operator direction
+   2026-08-18, `DECISIONS.md`). Four surfaces open to the device,
+   reads *and* writes: **memory** (including core memory and its
+   pending-revision approval), **ingestion** (source registration,
+   tool scoping, disable, and the review queue), **grants** (the
+   ledger, eligibility, issue, revoke, reinstate), and **lifecycle
+   and initiative review** (reports, digests and their resolution,
+   the inbox, read marks, mutes). §5.1's table gains exactly the rows
+   listed there and no others.
+
+   What the line protects is restated, and now stands on the
+   exclusions rather than on the surface count. Three acts stay
+   operator-only *inside* opened surfaces, each because it forfeits
+   or confers standing authority rather than managing state:
+   `POST /grants/corrections` (suspends a live grant and resets its
+   evidence window — the act `POST /feedback/{id}/escalate` was held
+   back for in item 6), and `POST /initiative/classes` together with
+   the class mute, unmute, and retire routes (a ratified class is a
+   standing licence to speak unprompted). Whole surfaces stay closed:
+   `/mcp/*`, `/code/*` (Phase 13 §6.1 — a device may not decide which
+   directories the system can edit), `/schedule*`, `/template*`,
+   `POST /session/{id}/partition`, and `GET /feedback` with the two
+   fix-list resolution routes. The operator token still never reaches
+   the device, there is still one credential class on it, classing is
+   still deny-by-default so a route added tomorrow is operator-only,
+   and an out-of-scope refusal is still Starlette's own 404.
 
 The **provisioning ceremony** of §6.3 is replaced by build-time
 credential injection (§4, §6.3). This amends no stop line: the
@@ -296,7 +324,13 @@ recorded decision classes it otherwise:
 | `POST /task/{id}/confirm`, `/reply`, `/cancel` | yes |
 | `POST /voice/transcribe`, `POST /voice/speak` (when built) | yes |
 | `POST /feedback` | yes |
-| everything else (`/mcp/*`, `/template*`, `/schedule*`, `/ingest/*`, `/memory*`, `/core-memory*`, `GET /feedback`, `POST /feedback/{id}/resolve`, `POST /feedback/{id}/escalate`, future routes) | no |
+| `/memory*`, `/core-memory*` (all methods, amended 2026-08-18) | yes |
+| `/ingest/source*`, `/ingest/review*` (all methods, amended 2026-08-18) | yes |
+| `GET /grants`, `GET /grants/eligibility`, `POST /grants`, `POST /grants/{id}/revoke`, `POST /grants/{id}/reinstate` (amended 2026-08-18) | yes |
+| `GET /lifecycle/report`, `GET /lifecycle/digests`, `POST /lifecycle/digest/{id}/resolve` (amended 2026-08-18) | yes |
+| `GET /initiative`, `GET /initiative/inbox`, `POST /initiative/inbox/{id}/read`, `POST /initiative/mute`, `POST /initiative/unmute` (amended 2026-08-18) | yes |
+| `POST /grants/corrections`, `POST /initiative/classes`, `POST /initiative/classes/{id}/mute`, `/unmute`, `/retire` | no |
+| everything else (`/mcp/*`, `/code/*`, `/template*`, `/schedule*`, `POST /session/{id}/partition`, `GET /feedback`, `POST /feedback/{id}/resolve`, `POST /feedback/{id}/escalate`, future routes) | no |
 
 Out-of-scope requests with a valid companion token return **404**,
 byte-indistinguishable from a nonexistent route. Invalid or missing
@@ -354,6 +388,21 @@ Caps come from config and are enforced at the boundary. Oversize
 input MUST be **rejected, never truncated** — a silently shortened
 clip is a silently altered instruction. With `[voice].enabled =
 false` both routes MUST return 409.
+
+**`/voice/speak` normalizes formatting markers, and only those
+(MUST).** Markdown emphasis, headings, list bullets, code fences and
+spans, link syntax, and table scaffolding are removed before the text
+reaches the engine, because an engine has no notion of any of it and
+reads the markers aloud — `**Yes.**` was spoken as "asterisk asterisk
+Yes". No word, number, or identifier may be dropped: a listener hears
+what a reader sees with the formatting applied, which is what lets
+this sit on the server side of the boundary rather than in a client.
+It is not truncation and MUST NOT be confused with the rule above —
+the cap is still read against the body the client sent, before
+normalization, and text that is *only* markers is refused (422)
+rather than sent on as an empty synthesis request. The screen half of
+the same defect is §6.4's emphasis rendering; the two MUST agree on
+what a marker means.
 
 **The pipeline is decoupled (MUST).** `/voice/transcribe` is a pure
 function: it returns text and does nothing else. The client displays
@@ -428,10 +477,24 @@ loss).
 - Untrusted content (task observations, fetched text) renders as
   plain text with its provenance markers preserved: no linkification,
   no markdown rendering, no auto-loading of any embedded reference,
-  in v1.
+  in v1. Unamended, and the amendment below does not reach it.
 - Assistant chat text renders as text; any URL is tappable only via
   explicit long-press-and-copy (nothing opens a browser from a tap
-  in v1).
+  in v1). **Inline emphasis in the assistant's own text is drawn
+  rather than printed** (amended 2026-08-18, operator direction,
+  `DECISIONS.md`): `**`, `*`, `__`, `_`, and `~~` render as weight,
+  slant, and strikethrough, and their markers do not appear on
+  screen. The model writes for a reader, and printing its formatting
+  as punctuation was a defect in both directions — the same markers
+  were being read aloud by the speech engine as "asterisk".
+  Deliberately narrow, and the narrowness is what keeps the rest of
+  this section standing: emphasis only — no links, headings, lists,
+  code blocks, or tables, which all keep their markers; nothing
+  rendered becomes interactive, so §9's line on the app never
+  interpreting content, only rendering it, holds unchanged; the
+  human's own turns are still shown back exactly as typed or
+  transcribed; and untrusted content is not touched at all. The
+  speech-engine half of the same defect is §5.4's normalization.
 - Grant/ledger state (Phase 9, when it exists) never renders — the
   Phase 9 opacity rule includes this client preemptively.
 
@@ -448,6 +511,21 @@ available outside a conversation session, and §5.4's decoupling is
 why it exists at all: a misrecognition is caught by reading it.
 
 **TTS outside a session** stays per-message on demand, never autoplay.
+
+**Playback is chunked, and chunking is playback, not streaming.** A
+reply is cut at sentence boundaries and spoken as a pipeline: the
+first chunk is small and synthesized alone, each later chunk is
+synthesized while the previous one plays. Synthesis is linear in
+length, so one request for a whole reply made the wait before the
+first word a function of the whole answer (measured 7.55 s for a
+429-character reply on the deployed engine; 2.49 s chunked). The
+bounds: the reply text arrived once, already committed, before any of
+this runs — §9's single-terminal-frame line is untouched, because this
+plays text the client already holds. It is repeated calls to the same
+`POST /voice/speak`, so there is no second transport and no new route.
+Every chunk together says exactly what the reply said, in order, and
+Stop cancels the rest of a narration rather than only silencing the
+chunk being heard.
 
 ### 6.5a Conversation sessions
 
@@ -614,6 +692,13 @@ file recorded.
   reach into management surfaces; no scope additions outside a
   recorded amendment to §5.1's table. Removing provisioning changed
   where the companion token lives, never which token it is.
+  (Amended 2026-08-16, §0.2 item 6: `POST /feedback`. Amended
+  2026-08-18, §0.2 item 7: memory, ingestion, grants, and lifecycle
+  and initiative review, reads and writes, minus the
+  authority-conferring acts named there. The token clause and the
+  recorded-amendment requirement are untouched — the last sentence of
+  item 7 is what this line's second clause now means, and the third
+  clause is what item 7 satisfies rather than lifts.)
 - A second credential source. The build-time value of §4 is the only
   one: no runtime entry field, no on-device store, no "try the last
   known good" fallback, and no unauthenticated mode when it is

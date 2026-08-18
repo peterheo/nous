@@ -1,5 +1,217 @@
 # Decisions
 
+## A marker is formatting on both surfaces, and a reply is spoken while it is still being synthesized (2026-08-18)
+
+Operator direction, from two defects reported together against the mobile
+interface: the voice started long after the text appeared, and the model's
+markdown was reaching both surfaces as literal punctuation — read aloud as
+"asterisk", printed on screen as `**`. They turn out to be one cause and one
+mismeasurement, so they are recorded together.
+
+**The delay was request size, not the engine.** Kokoro runs at a real-time
+factor near 0.26, and `/voice/speak` was called once with the whole reply, so
+the wait before the first word was linear in the length of the *answer*.
+Measured on the deployed engine: **7.55 s** before any audio for a
+429-character reply, against 28.2 s of speech. The reply is now cut at sentence
+boundaries and spoken as a pipeline — the first chunk small and synthesized
+alone, every later chunk synthesized under cover of the previous one's playback
+— which puts the first word at **2.49 s**, three times sooner, and makes the
+wait a function of the first sentence rather than of the whole answer. Synthesis
+outruns playback about four to one, so one chunk of lookahead keeps the speaker
+fed: 6.13 s of synthesis hid under 29.2 s of playback in the same measurement.
+Chunk targets grow (90 characters, then ×2.5, capped at 400) because only the
+first one is exposed; larger later chunks mean fewer requests and longer runs
+for the engine's prosody. A reply shorter than the first target is still one
+request, byte for byte what it was.
+
+**What chunking is not.** It is not the token streaming §9 forbids and it is
+not a second transport. The reply text arrived once, in a single terminal frame,
+after the turn commit, before any narration begins — this is playback of text
+the client already holds, over repeated calls to the one route that already
+existed. `BUILD_SPEC_MOBILE.md` §6.5 states the bound; no stop line is amended,
+and §0.2 still names seven and only seven.
+
+**A marker is not a word, so the engine never sees one.** Normalization landed
+server-side in `harness/speech_text.py`, called by `/voice/speak` (§5.4, MUST):
+emphasis, headings, bullets, fences, code spans, link syntax, and table
+scaffolding are removed, and nothing else is. Server-side rather than in the
+app for two reasons — every caller and every chunk of one reply then hear the
+same text, and a chunk boundary can split a marker pair, which a per-chunk
+client stripper would hand straight to the speaker. It is not truncation: no
+word, number, or identifier is dropped, `max_tool_rounds` becomes three spoken
+words rather than losing its underscores, and the §5.4 cap is still read
+against the body the client sent, before normalization, so shrinking text can
+never admit an oversize one. Text that is *only* markers is refused with 422
+rather than sent on as an empty synthesis request; the launch probe's own
+`{text: ""}` still earns the 422 it already expected. `voice_synthesized
+{chars}` now counts what was spoken, which is what the engine was given, and
+§9's event vocabulary is unchanged.
+
+**The screen half is an amendment to §6.4, and a narrow one.** Assistant chat
+text now draws inline emphasis — bold, italic, strikethrough — instead of
+printing its markers. Asked whether to render emphasis, strip the markers flat,
+or fix speech only, the operator chose to render. The scope is emphasis and
+nothing else: links, headings, lists, code blocks, and tables keep every marker
+they came with; nothing rendered becomes interactive, so §9's line on the app
+never interpreting content, only rendering it, holds — this changes glyph weight;
+an unmatched marker stays visible, because it was never emphasis and closing it
+would reflow a sentence around a decision the model did not make; the human's
+own turns are shown back exactly as typed or transcribed, which is the same
+reason the conversation overlay shows a transcript verbatim (§6.5a); and
+untrusted content — task observations, fetched text, everything in `Disclosure`
+— is not touched, so §6.4's first bullet stands unamended. This is a §6.4
+rendering rule, not a §9 stop line, so it is an ordinary spec edit: §0.2's
+exhaustive list of seven does not gain an eighth item.
+
+**Both codebases.** Harness: `harness/speech_text.py`, the `/voice/speak`
+normalization, and tests at both layers. App: `src/voice/narration.ts`
+(chunking and the pipeline), `src/text/emphasis.ts` and
+`src/components/Emphasized.tsx` (the rendering), wired into the conversation
+loop, the per-message Listen control, and the overlay. Stop now aborts a
+narration as well as silencing the speaker — `stopPlayback()` resolves the
+playing chunk rather than rejecting it, so without that a stopped reply would
+have calmly continued into its next chunk. Zero dependency additions in either
+repo.
+
+## The companion scope opens four management surfaces (2026-08-18)
+
+Operator direction, and the recorded amendment `BUILD_SPEC_MOBILE.md` §9
+requires for any addition to §5.1's table — the seventh amendment in that
+spec's §0.2, and, like the sixth, one of its own lines rather than another
+spec's. The device gains **memory** (including core memory and pending-revision
+approval), **ingestion** (source registration, tool scoping, disable, and the
+review queue), **grants** (ledger, eligibility, issue, revoke, reinstate), and
+**lifecycle and initiative review** (reports, digests and their resolution, the
+inbox, read marks, mutes). Reads and writes both: asked whether to open reads
+first, the operator chose full management.
+
+**What stays closed, and why the exclusions are the substance of the
+amendment.** Three acts inside opened surfaces remain operator-only because
+they forfeit or confer standing authority rather than manage state:
+`POST /grants/corrections` suspends a live grant and resets its evidence
+window, which is exactly the act `POST /feedback/{id}/escalate` was held back
+for on 2026-08-16; and `POST /initiative/classes` with the class mute, unmute,
+and retire routes decide whether the system holds a standing licence to speak
+unprompted. Whole surfaces stay closed: `/mcp/*`, `/code/*` (Phase 13 §6.1 — a
+device may not decide which directories the system can edit), `/schedule*`,
+`/template*`, `POST /session/{id}/partition`, and the fix list's read, resolve,
+and escalate routes.
+
+**The cost, accepted rather than mitigated.** The companion credential is
+compiled into the app bundle (§4) and lives on a phone, so a stolen device now
+reaches human facts through `PUT /core-memory`, can delete memories, can
+register an ingestion source, and can issue a grant that lets an external
+mutation run unattended. Nothing about the credential changed to earn that —
+this is a widening of what one already-existing secret can do. The structural
+guards that did not move: the operator token still never reaches the device,
+there is still exactly one credential class on it, classing is still
+deny-by-default so a route added tomorrow is operator-only, and an out-of-scope
+request is still Starlette's own 404 byte for byte.
+
+**Harness only.** No `nous-mobile` change; the app has no screens for these
+routes yet and gains none by this entry. What landed here is classing, the two
+route tables that must agree, and the spec text.
+
+## The Kokoro voice is `am_michael` (2026-08-18)
+
+Operator direction. The 2026-08-17 entry recorded `af_heart` as provisional and
+said it "may be replaced rather than defended" once someone listened; this is
+that replacement, made by preference rather than by measurement. `am_michael`
+is one of the 54 voices already in the deployed `kokoro-voices-v1.0.bin`
+bundle, so no new artifact, checksum, or dependency is involved and nothing in
+the mobile contract, the four voice stop lines, or the engine benchmarks
+changes. Set in `deploy/voice/kokoro-tts.service` and as the bridge's default,
+so the two cannot disagree; it takes effect on
+`systemctl daemon-reload && systemctl restart kokoro-tts`.
+
+## Voice engines move to Parakeet Q8 and Kokoro-ONNX, with the old pair retained for rollback (2026-08-17)
+
+Operator direction: "Try the rollout." This supersedes the active-engine choice
+in the 2026-08-08 voice entry without changing the mobile contract. The
+normative spec names generic local STT/TTS base URLs and WAV/JSON shapes, not an
+engine, and all four voice stop lines remain unchanged: no persisted audio, no
+speech confirmation path, no wake word, and no cloud speech API.
+
+**STT: Parakeet-TDT-0.6B-v3 Q8 on CPU.** The existing `whisper.cpp` 1.9.2
+checkout already carries Parakeet support, so only its `parakeet-cli` target was
+built. Against the bundled 11-second JFK WAV, live CPU Whisper `small` took
+4.31 s cold and 3.17–3.19 s warm. `large-v3-turbo-q5_0` was accurate but took
+18.44 s and was rejected. The verified Parakeet Q8 artifact returned the exact
+transcript in 1.38 s at four threads and 1.04 s at six; through the final HTTP
+bridge it took 1.28 s cold and 1.06–1.07 s warm. Its SHA-256 is
+`4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e`.
+
+The compatibility bridge accepts the existing `/inference` multipart request
+and returns the existing `{text}` JSON. It passes audio to the fixed CLI through
+Linux `memfd`, never a named file; argv, model, CPU-only mode, thread count, and
+timeout are operator-set environment values. Calls serialize so concurrent
+clips cannot multiply the roughly 744 MiB inference peak on this 15 GiB host.
+The model exits after each request, leaving the bridge near 11 MiB at idle
+rather than holding another resident model beside the LLM.
+
+**TTS: Kokoro-ONNX 0.4.7 on CPU, `af_heart`, provisionally pending the phone
+listening ceremony.** The 310 MiB model and 27 MiB voice bundle produced
+7.30 s of speech in 1.87–2.06 s and remained below 840 MiB during the isolated
+multi-voice benchmark. The live bridge holds one ONNX session, serializes calls,
+converts float samples to mono PCM16 WAV in memory, and returned a valid WAV in
+0.93 s for the live proxy probe. Model and voice SHA-256 values are
+`7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5`
+and `bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d`.
+Kokoro and its dependencies live in `/opt/nous-voice/kokoro-venv`; this adds no
+harness dependency and no import path into the container.
+
+**Deployment and rollback.** `parakeet-stt.service` and `kokoro-tts.service`
+are enabled and loopback-only on ports 8892/8893. `whisper-stt.service` and
+`piper-tts.service` remain installed with their models, disabled rather than
+removed. A failed initial start would have re-enabled both old units; manual
+rollback is the same disable-new/enable-old operation. Direct engine probes and
+authenticated `/voice/transcribe` and `/voice/speak` proxy probes passed, and
+the harness health check remained `ok`. Subjective voice selection and
+real-speaker STT accuracy are not established by JFK: the physical-phone
+ceremony remains open, and `af_heart` may be replaced rather than defended if
+that listening test prefers another voice.
+
+## The freshness control is `maxAgeHours`, and the bound is an hour (2026-08-17)
+
+Third and final setting of the same dial, so the reasoning is recorded once
+against all three. `mcp.exa.get_contents` must not answer a question about now
+from a page crawled months ago (2026-07-27), and must not refuse a page that
+holds good text merely because Exa cannot re-crawl it (2026-07-31). The first
+fix sent `maxAgeHours: 0`; the second replaced it with `livecrawl: "preferred"`.
+
+**Why the second was wrong.** `livecrawl` is Exa's deprecated spelling, and the
+2026-07-27 entry above already said so before adopting it four days later. It
+is not a synonym: the provider honours `"preferred"` as "cache is fine". In the
+live database, 13 of the last 15 `get_contents` actions returned
+`source: "cached"`, and `action_6fec5` (22:27, 2026-08-17) served a
+timeanddate.com page whose own clock read *Aug 15, 12:10* into a question about
+today. Probing the API directly on the three URLs production had just fetched:
+`livecrawl: "preferred"` returned Met Éireann's 05:30 issuance where
+`maxAgeHours: 1` returned the 16:00 one, and AccuWeather went `cached` →
+`crawled`. Sending both parameters returns `400 … Use 'maxAgeHours' instead
+(livecrawl is deprecated)` — the provider naming its own contract.
+
+**Decision: `maxAgeHours: 1`, fixed in the bridge, not exposed to the model.**
+A nonzero bound is the only setting that satisfies both histories, and the
+reason is a semantic difference rather than a tuning preference: at `0` no
+stored copy is acceptable, so a crawl failure is fatal and a fetchable page
+becomes unfetchable; above `0` a failed crawl degrades to the stored copy.
+An hour is the granularity of the questions that produced both faults —
+current conditions and same-day forecasts. It stays a bridge constant: every
+other knob here is operator-set, and a model-set freshness argument is one more
+thing to get wrong plus a widened tool schema for the registry and the contract
+tests to carry.
+
+**What is knowingly not fixed.** The response carries no crawl timestamp of any
+kind, so `source` remains the entire staleness signal and cannot be rendered as
+an age. `source: "cached"` therefore stays ambiguous — either "younger than the
+bound" or "the live crawl failed and this is whatever was stored". timeanddate.com
+is the second case (504 `CRAWL_LIVECRAWL_TIMEOUT` on every attempt) and its
+two-day-old page still comes back labelled only `cached`. Refusing it is
+precisely the 2026-07-31 regression, so it is left visible to the caller
+instead, which is what the tool description already instructs the model to
+check.
+
 ## An external read is not a mutation gate (2026-08-17)
 
 Operator direction, executed as the M17 pattern: the normative text is

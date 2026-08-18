@@ -394,11 +394,14 @@ def test_a_per_item_upstream_error_is_named_rather_than_called_a_bad_shape(statu
     assert CREDENTIAL not in str(caught.value)
 
 
-def test_a_fetch_prefers_a_live_crawl_but_reports_when_it_got_a_cached_one():
-    """Invariant 1. Requiring a live crawl (``maxAgeHours: 0``) is what made a
-    fetchable page unfetchable; the freshness concern it was added for is met
-    by carrying the provider's own ``source`` into the observation, so a stale
-    page is legible as stale instead of being refused."""
+def test_a_fetch_bounds_cache_age_rather_than_naming_the_deprecated_knob():
+    """Invariant 1. Two bounds are wrong and one is right. ``maxAgeHours: 0``
+    requires a live crawl and made a fetchable page unfetchable (2026-07-31);
+    ``livecrawl: "preferred"`` is Exa's deprecated spelling, which the provider
+    honours as "cache is fine" — it served a two-day-old page on 2026-08-17 and
+    the API rejects it outright beside ``maxAgeHours``. A nonzero bound crawls
+    when the cache is stale and falls back to the cache when the crawl fails,
+    and ``source`` still carries which one answered."""
     payload = {
         "results": [{"text": "Body text.", "title": "A page", "url": "https://example.test/a"}],
         "statuses": [{"status": "success", "source": "cached"}],
@@ -411,8 +414,8 @@ def test_a_fetch_prefers_a_live_crawl_but_reports_when_it_got_a_cached_one():
 
         (request,) = provider.requests
 
-    assert "maxAgeHours" not in request["body"], "a live crawl is preferred, never required"
-    assert request["body"]["livecrawl"] == "preferred"
+    assert "livecrawl" not in request["body"], "deprecated upstream; a 400 beside maxAgeHours"
+    assert request["body"]["maxAgeHours"] == 1, "stale after an hour, never required to be live"
     (result,) = value["results"]
     assert result["source"] == "cached"
 

@@ -43,6 +43,59 @@ COMPANION_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # operator-only: escalation forfeits standing authority, which is a
         # management act and does not belong on a device.
         ("POST", "/feedback"),
+        # Management surfaces opened to the device (§5.1 amended 2026-08-18,
+        # operator direction). Four surfaces, reads and writes both. Everything
+        # below this line was operator-only until that date, so the §9 clause
+        # "no companion reach into management surfaces" now reads exactly as
+        # narrow as this list and no wider: /mcp/*, /code/*, /schedule*,
+        # /template*, session partition, the fix list's read and resolve and
+        # escalate routes, and the two acts named beside their surfaces below
+        # all stay closed.
+        #
+        # Memory, including core memory. The device can read, write, correct,
+        # partition, and delete what the system believes, and approve a pending
+        # core-memory revision.
+        ("GET", "/memory"),
+        ("POST", "/memory"),
+        ("GET", "/memory/{memory_id}/provenance"),
+        ("PATCH", "/memory/{memory_id}"),
+        ("DELETE", "/memory/{memory_id}"),
+        ("POST", "/memory/{memory_id}/confirm"),
+        ("POST", "/memory/{memory_id}/lifecycle"),
+        ("POST", "/memory/{memory_id}/partition"),
+        ("GET", "/core-memory"),
+        ("GET", "/core-memory/pending"),
+        ("PUT", "/core-memory"),
+        ("POST", "/core-memory/approve"),
+        # Ingestion: source registration and scoping, and the review queue.
+        ("GET", "/ingest/source"),
+        ("POST", "/ingest/source"),
+        ("PUT", "/ingest/source/{source_id}/tools"),
+        ("POST", "/ingest/source/{source_id}/disable"),
+        ("GET", "/ingest/review"),
+        ("POST", "/ingest/review/{review_id}/resolve"),
+        # Grants and the trust ledger, minus escalation. `POST
+        # /grants/corrections` is NOT here: recording a correction suspends a
+        # standing grant and resets its evidence window, which is the same act
+        # `POST /feedback/{id}/escalate` was held back for in 2026-08-16.
+        # Filing is free from a device; forfeiting earned authority is not.
+        ("GET", "/grants"),
+        ("GET", "/grants/eligibility"),
+        ("POST", "/grants"),
+        ("POST", "/grants/{grant_id}/revoke"),
+        ("POST", "/grants/{grant_id}/reinstate"),
+        # Lifecycle review and the initiative inbox and mutes. Ratifying or
+        # retiring an initiative *class* stays operator-only for the same
+        # reason as escalation: a class is a standing licence to speak
+        # unprompted, and granting one is a governance act, not an inbox act.
+        ("GET", "/lifecycle/report"),
+        ("GET", "/lifecycle/digests"),
+        ("POST", "/lifecycle/digest/{digest_id}/resolve"),
+        ("GET", "/initiative"),
+        ("GET", "/initiative/inbox"),
+        ("POST", "/initiative/inbox/{message_id}/read"),
+        ("POST", "/initiative/mute"),
+        ("POST", "/initiative/unmute"),
     }
 )
 

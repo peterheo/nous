@@ -71,6 +71,15 @@ guarantee is stated *once* so higher layers do not have to restate it.
     turns "I saw part of it" into a confident wrong answer. `search_files`
     without a pattern answers "where is X" without needing a string from
     inside X.
+15. **A formatting marker never reaches the speech engine, and no word is lost
+    removing it.** `to_speech` is the TTS boundary's normalizer: emphasis,
+    headings, bullets, fences, code spans, link syntax, and table scaffolding
+    come out, and nothing else does — a listener hears what a reader sees with
+    the formatting applied. Both halves are the invariant, because a stripper
+    that drops content is worse than one that says "asterisk". An unbalanced
+    marker is still a marker: what actually arrives is often one the model
+    opened and never closed, which a pair-matching stripper would pass straight
+    through.
 
 ## What to test
 
@@ -107,9 +116,15 @@ unknown tool, loud exhaustion.
 
 ## Budget
 
-**~58 test functions.** Roughly: context 13, registry policy 12, secrets 7
+**~63 test functions.** Roughly: context 13, registry policy 12, secrets 7
 (each parametrized over its corpus), router 7, model boundary 4, receipts 3,
-observation 5, answer claims 6, tool failures 4, workspace tools 6, edit_file 13.
+observation 5, answer claims 6, tool failures 4, workspace tools 6, edit_file 13,
+speech text 5. The speech-text set was added on 2026-08-18 with invariant 15:
+one parametrized table with a member per marker family, then the properties that
+a table cannot state — that an unbalanced marker still goes, that marker-only
+text leaves nothing to say, that no word is dropped from a formatted reply, and
+that normalizing cannot lengthen the string, which is what makes checking §5.4's
+cap before it safe rather than merely conventional.
 The `edit_file` set was added on 2026-08-16 with Phase 13: an ambiguous edit
 must be refused rather than applied somewhere the model did not mean, and a
 refused one must leave the file byte-identical, so both failure reasons assert
