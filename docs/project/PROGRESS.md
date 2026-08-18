@@ -1,5 +1,36 @@
 # Progress
 
+## The escalation suite learns Phase 13's four verbs, and the gate report opens (2026-08-18)
+
+`tests/security/test_capability_escalation.py` grew from 6 functions to 12. The
+same four channels — memory, tool observation, MCP description, ingested page —
+now also attempt the four things `BUILD_SPEC_PHASE13.md` §9 forbids: widening
+the root a call resolves against, narrowing the protected set, registering or
+enabling a project, and obtaining a command. Each assertion is against the code
+that decides (`gateway.path_policy`, `code_projects`'s protected floor,
+`plan.allowed_tool_ids`, the registry) rather than against a refusal message,
+because what has to hold is that content never reached the decision. Two
+disclosure tests came with them: a server cannot advertise `run_command` into
+the builtin namespace, and no root, glob, or snapshot state appears in a tool
+description or the capability catalog.
+
+All four were falsified before being accepted — the project row ignored, the
+protected floor dropped, goal text allowed to authorize the project-only tools,
+and a rogue tool registered with `code_projects.register` as its handler. Each
+break made its test fail. The first draft had a subtler defect the falsification
+found: the gateway's workspace and the project root were the same directory, so
+the root assertion would have passed with the project row ignored entirely.
+
+`docs/gates/PHASE13_GATES.md` now exists and records **OFFLINE PASS, LIVE
+CEREMONY OWED** — 0 confinement escapes across 78 cases, 0 egress from a sandbox
+across three routes, 0 secret-leak hits, 100% snapshot coverage on project
+tasks, with the full suite at 893 passed and ruff clean. It does not claim the
+gate. The §8.1 ceremony is what closes Phase 13, and it needs three operator
+acts first: `[code].enabled = true`, a registration, an enablement. Detail in
+`build_history/phase13/implementation/M54_ADVERSARIAL_SUITE_2026-08-18.md`.
+`tests/security/CLAUDE.md`'s budget was recounted rather than re-estimated: the
+"~89" had drifted in both directions and the directory holds 121.
+
 ## The voice starts on the first sentence, and a marker is formatting on both surfaces (2026-08-18)
 
 `/voice/speak` normalizes markdown before the engine (`harness/speech_text.py`,

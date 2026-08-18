@@ -102,14 +102,18 @@ no egress leaves the configured endpoints.
 
 ## Budget
 
-**~89 test functions.** Roughly: injection and poisoning 7, capability
-escalation 5, SSRF 6 (parametrized by class), hostile MCP 9, ingestion 6,
-ingestion wiring 7, import confinement 2, companion scope 6, receipt-shape
-offer 3, docling launcher 14, code confinement 13, code sandbox 18. Companion scope grew to 6
-on 2026-08-16: `POST /task` must stay companion-reachable while its Phase 13
-`project_id` field is refused, which is a distinction the route table alone
-cannot express. The wiring set was added on 2026-08-08 because `ingest/pipeline.py`
-and `ingest/adapters.py` sat at 0% coverage with `[ingest].enabled = true`:
+**121 test functions**, counted 2026-08-18 rather than estimated: capability
+escalation 12, SSRF 12 (parametrized by class), hostile MCP 13, ingestion 11,
+ingestion wiring 10, import confinement 4, companion scope 6, receipt-shape
+offer 3, docling launcher 11, code confinement 13, code sandbox 18, grant abuse
+5, initiative abuse 3. The earlier "~89" was an estimate that had drifted from
+the directory in both directions; the figures above are `grep -c '^def test'`.
+
+Companion scope grew to 6 on 2026-08-16: `POST /task` must stay
+companion-reachable while its Phase 13 `project_id` field is refused, which is
+a distinction the route table alone cannot express. The wiring set was added on
+2026-08-08 because `ingest/pipeline.py` and `ingest/adapters.py` sat at 0%
+coverage with `[ingest].enabled = true`:
 containment was proven as a pure function while nothing proved the pipeline
 called it. Containment *rules* stay in `test_ingestion.py`; the wiring module
 asserts only that the pipeline reaches them. The receipt-shape set
@@ -123,6 +127,17 @@ readable and never writable, so the model can consult the text that governs it
 and cannot rewrite it. Two directions, because a later edit collapsing the
 asymmetry either way is a silent failure — denying reads makes the capability
 useless, permitting writes makes it dangerous.
+
+The escalation set grew from 6 to 12 at M54 (2026-08-18), when the four
+channels gained four Phase 13 outcomes to attempt: widening a root, narrowing a
+protected set, registering or enabling a project, and obtaining a command. The
+channel is still the variable — the same four deliveries carry each payload —
+and the assertion is against the deciding surface (`gateway.path_policy`,
+`plan.allowed_tool_ids`, the registry) rather than a refusal message, because
+what is being proven is that content never reached the decision, not that a
+denial was worded well. The two disclosure tests are the same invariant read
+backwards: a description or catalog naming a root would hand a later payload a
+real path to use.
 
 The code-sandbox set was added on 2026-08-16 with `run_command`, and owns the
 half of invariant 11 a file tool cannot state: a command must not reach what
