@@ -355,19 +355,6 @@ def _prune_completed_in_transaction(
     return cursor.rowcount
 
 
-def prune_completed(
-    database: Database,
-    *,
-    older_than_days: int = _DONE_RETENTION_DAYS,
-    limit: int = 1_000,
-) -> int:
-    """Delete one bounded batch of old completed jobs."""
-    with transaction(database) as connection:
-        return _prune_completed_in_transaction(
-            connection, older_than_days=older_than_days, limit=limit
-        )
-
-
 def requeue_running(database: Database) -> int:
     """Recover jobs left running by a prior process interruption."""
     with transaction(database) as connection:

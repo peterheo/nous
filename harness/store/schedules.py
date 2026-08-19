@@ -9,7 +9,6 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 from harness.ids import new_id, utc_now
 from harness.schedule.cron import CronExpression
@@ -370,12 +369,6 @@ def due_schedules(database: Database, now: datetime, *, limit: int = 1) -> list[
             (timestamp, limit),
         ).fetchall()
     return [_schedule(row) for row in rows]
-
-
-def merged_budgets(template: TaskTemplate, defaults: dict[str, int]) -> dict[str, int]:
-    result: dict[str, Any] = dict(defaults)
-    result.update(template.budget_overrides or {})
-    return result
 
 
 def _text(value: datetime) -> str:

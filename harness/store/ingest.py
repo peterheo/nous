@@ -341,14 +341,6 @@ def record_item(
     return ItemWriteResult(status="recorded", item=_item(row))
 
 
-def get_item(database: Database, item_id: str) -> IngestItem | None:
-    with closing(database.connect()) as connection:
-        row = connection.execute(
-            "SELECT * FROM ingest_items WHERE item_id = ?", (item_id,)
-        ).fetchone()
-    return _item(row) if row is not None else None
-
-
 def find_item_by_hash(
     database: Database, *, source_id: str, content_hash: str
 ) -> IngestItem | None:
@@ -358,18 +350,6 @@ def find_item_by_hash(
             (source_id, content_hash),
         ).fetchone()
     return _item(row) if row is not None else None
-
-
-def source_for_item(database: Database, item_id: str | None) -> IngestSource | None:
-    if item_id is None:
-        return None
-    with closing(database.connect()) as connection:
-        row = connection.execute(
-            "SELECT s.* FROM ingest_sources s JOIN ingest_items i ON i.source_id = s.source_id "
-            "WHERE i.item_id = ?",
-            (item_id,),
-        ).fetchone()
-    return _source(row) if row is not None else None
 
 
 def list_items(database: Database, *, source_id: str | None = None) -> list[IngestItem]:

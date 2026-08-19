@@ -177,28 +177,6 @@ def list_items(database: Database, digest_id: str) -> list[DigestItem]:
     return [_item(row) for row in rows]
 
 
-def set_suggestion(
-    database: Database,
-    digest_id: str,
-    *,
-    memory_id_a: str,
-    memory_id_b: str,
-    suggestion: str,
-) -> None:
-    """Store an inert suggestion. Nothing in the harness acts on this value."""
-    if suggestion not in RESOLUTIONS:
-        raise ValueError(f"unknown resolution suggestion: {suggestion}")
-    with transaction(database) as connection:
-        updated = connection.execute(
-            "UPDATE contradiction_items SET suggested_resolution = ? "
-            "WHERE digest_id = ? AND memory_id_a = ? AND memory_id_b = ? "
-            "AND resolution IS NULL",
-            (suggestion, digest_id, memory_id_a, memory_id_b),
-        )
-        if updated.rowcount != 1:
-            raise LookupError(digest_id)
-
-
 def resolve(
     database: Database,
     digest_id: str,

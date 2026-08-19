@@ -59,13 +59,6 @@ def _git(root: str | Path, *arguments: str) -> str:
     return completed.stdout
 
 
-def is_work_tree(root: str | Path) -> bool:
-    try:
-        return _git(root, "rev-parse", "--is-inside-work-tree").strip() == "true"
-    except GitUnavailable:
-        return False
-
-
 def head_commit(root: str | Path) -> str:
     """The commit a task's work will be measured against.
 

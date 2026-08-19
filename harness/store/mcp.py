@@ -359,14 +359,6 @@ def get_policy(database: Database, server_id: str, tool_name: str) -> MCPToolPol
     return _policy(row) if row else None
 
 
-def list_policies(database: Database, server_id: str) -> list[MCPToolPolicy]:
-    with closing(database.connect()) as connection:
-        rows = connection.execute(
-            "SELECT * FROM mcp_tool_policies WHERE server_id = ? ORDER BY tool_name", (server_id,)
-        ).fetchall()
-    return [_policy(row) for row in rows]
-
-
 def upsert_snapshot(
     database: Database,
     server_id: str,

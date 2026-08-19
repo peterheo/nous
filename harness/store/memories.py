@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import sqlite_vec
 
 from harness.ids import new_id, utc_now
-from harness.store import core, events, jobs
+from harness.store import artifacts, core, events, jobs
 from harness.store.db import Database, transaction
 
 InjectionHook = Callable[[sqlite3.Connection], None]
@@ -210,20 +210,6 @@ def search_current(
     return [_from_row(row) for row in rows]
 
 
-def scan_text_fields(database: Database) -> list[tuple[str, str, str, str]]:
-    """Every row's (memory_id, value, source_span, subject_key), including
-    superseded and tombstoned rows — for the zero-secrets gate sweep."""
-    with closing(database.connect()) as connection:
-        rows = connection.execute(
-            "SELECT memory_id, value, source_span, subject_key FROM memories "
-            "ORDER BY created_at, memory_id"
-        ).fetchall()
-    return [
-        (row["memory_id"], row["value"], row["source_span"] or "", row["subject_key"])
-        for row in rows
-    ]
-
-
 def search_fts(database: Database, query: str) -> list[str]:
     now = utc_now()
     with closing(database.connect()) as connection:
@@ -249,11 +235,6 @@ def lexical_rank(database: Database, match_query: str, limit: int) -> list[Memor
             (match_query, limit),
         ).fetchall()
     return [_from_row(row) for row in rows]
-
-
-def vector_rank(database: Database, embedding: list[float], limit: int) -> list[Memory]:
-    """Return the raw sqlite-vec KNN ranking; policy filters run after fusion."""
-    return [match.memory for match in vector_matches(database, embedding, limit)]
 
 
 def vector_matches(database: Database, embedding: list[float], limit: int) -> list[VectorMatch]:
@@ -939,11 +920,7 @@ def tombstone_in_transaction(
         "UPDATE memories SET value = '', source_span = NULL, tombstoned = 1 WHERE memory_id = ?",
         (memory_id,),
     )
-    connection.execute(
-        "UPDATE memory_artifacts SET disabled_at = COALESCE(disabled_at, ?), updated_at = ? "
-        "WHERE memory_id = ?",
-        (now, now, memory_id),
-    )
+    artifacts.disable_for_memory_in_transaction(connection, memory_id, disabled_at=now)
     record_tombstone_in_transaction(
         connection, subject_key=subject_key, source_span=source_span, now=now
     )
@@ -1012,10 +989,8 @@ def delete(
             "WHERE memory_id = ?",
             (memory_id,),
         )
-        connection.execute(
-            "UPDATE memory_artifacts SET disabled_at = COALESCE(disabled_at, ?), updated_at = ? "
-            "WHERE memory_id = ?",
-            (now, now, memory_id),
+        artifacts.disable_for_memory_in_transaction(
+            connection, memory_id, disabled_at=now
         )
         if after_record_update is not None:
             after_record_update(connection)

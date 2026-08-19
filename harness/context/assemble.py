@@ -62,10 +62,6 @@ def _render(item: ContextItem) -> Message:
     }
 
 
-def _tokens(messages: list[Message]) -> int:
-    return sum(estimate_tokens(message["content"]) for message in messages)
-
-
 def _within_category_budget(messages: list[Message], budget: int, *, newest: bool) -> list[Message]:
     if budget <= 0:
         return []
@@ -192,33 +188,6 @@ def assemble(
         messages.append({"role": "user", "content": current_instant})
     messages.append(request_message)
     return messages
-
-
-def append_tool_request(
-    messages: list[Message], *, tool_id: str, arguments: object
-) -> list[Message]:
-    """Record the assistant's own tool call before its result arrives.
-
-    Rendered by the harness from the decision it already validated, never model
-    prose: the model chose `tool_id` and `arguments` from a schema, and this
-    only states them back.
-
-    Without it the transcript held a result nobody asked for. Decisions decode
-    greedily, so round N+1 re-derives round N's answer unless the prompt moved;
-    the model read its question last, still unanswered, with untrusted output
-    above it and no record that it had acted — and re-issued the identical call
-    (three `read_file` decisions, byte for byte, measured 2026-08-16). The
-    arguments are included because they are what makes a repeat visibly
-    redundant rather than merely similar.
-    """
-    if not messages:
-        raise ValueError("context must contain a current request")
-    encoded = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    request: Message = {
-        "role": "assistant",
-        "content": f"[TOOL REQUEST tool_id={tool_id}]\n{encoded}",
-    }
-    return [*messages[:-1], request, messages[-1]]
 
 
 def append_tool_observation(

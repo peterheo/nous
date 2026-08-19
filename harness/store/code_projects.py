@@ -170,12 +170,6 @@ def get(database: Database, project_id: str) -> Project | None:
     return _project(row) if row is not None else None
 
 
-def get_by_name(database: Database, name: str) -> Project | None:
-    with transaction(database) as connection:
-        row = connection.execute("SELECT * FROM code_projects WHERE name = ?", (name,)).fetchone()
-    return _project(row) if row is not None else None
-
-
 def list_projects(database: Database) -> list[Project]:
     with transaction(database) as connection:
         rows = connection.execute("SELECT * FROM code_projects ORDER BY created_at").fetchall()
