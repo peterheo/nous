@@ -60,7 +60,6 @@ max-complexity = 10
 # which domain rule the branching encodes.
 [tool.ruff.lint.per-file-ignores]
 "deploy/nous-reminders/adapter/nous_reminders_adapter/app.py" = ["C901"]
-"harness/agent/execution.py" = ["C901"]
 "harness/agent/plan.py" = ["C901"]
 "harness/agent/recover.py" = ["C901"]
 "harness/agent/schema.py" = ["C901"]
