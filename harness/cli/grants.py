@@ -9,13 +9,9 @@ shape, so this CLI cannot widen authority even by mistake.
 from __future__ import annotations
 
 import argparse
-import json
-import sys
 from typing import Any
 
-import httpx
-
-from harness.config import load
+from harness.cli._client import run_http_cli
 from harness.store.grants import CORRECTION_KINDS
 
 
@@ -80,22 +76,7 @@ def execute(argv: list[str], *, client: Any) -> Any:
 
 
 def main() -> None:
-    parser = _parser()
-    args, _remaining = parser.parse_known_args()
-    settings = load(args.config)
-    headers = (
-        {"Authorization": f"Bearer {settings.server.bearer_token}"}
-        if settings.server.bearer_token
-        else {}
-    )
-    with httpx.Client(
-        base_url=f"http://{settings.server.host}:{settings.server.port}",
-        headers=headers,
-        timeout=settings.llm.timeout_s,
-    ) as client:
-        result = execute(sys.argv[1:], client=client)
-    if result is not None:
-        print(json.dumps(result, indent=2, sort_keys=True))
+    run_http_cli(_parser(), execute)
 
 
 if __name__ == "__main__":
