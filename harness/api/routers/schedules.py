@@ -49,12 +49,7 @@ def build_router(services: Services) -> APIRouter:
 
     @router.delete("/template/{template_id}")
     async def remove_task_template(template_id: str) -> dict[str, Any]:
-        try:
-            value = schedule_store.remove_template(database, template_id, trace_id=new_id("trace"))
-        except schedule_store.TemplateNotFound as error:
-            raise HTTPException(status_code=404, detail="template not found") from error
-        except schedule_store.TemplateHasLiveSchedules as error:
-            raise HTTPException(status_code=409, detail="template has live schedules") from error
+        value = schedule_store.remove_template(database, template_id, trace_id=new_id("trace"))
         return asdict(value)
 
     @router.get("/schedule")
@@ -73,18 +68,13 @@ def build_router(services: Services) -> APIRouter:
                 overlap_policy=request.overlap_policy,
                 trace_id=new_id("trace"),
             )
-        except schedule_store.TemplateNotFound as error:
-            raise HTTPException(status_code=404, detail="template not found") from error
         except (ValueError, sqlite3.IntegrityError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         return asdict(value)
 
     @router.delete("/schedule/{schedule_id}")
     async def remove_task_schedule(schedule_id: str) -> dict[str, Any]:
-        try:
-            value = schedule_store.remove_schedule(database, schedule_id, trace_id=new_id("trace"))
-        except schedule_store.ScheduleNotFound as error:
-            raise HTTPException(status_code=404, detail="schedule not found") from error
+        value = schedule_store.remove_schedule(database, schedule_id, trace_id=new_id("trace"))
         return asdict(value)
 
     @router.post("/schedule/{schedule_id}/enable")
@@ -93,18 +83,13 @@ def build_router(services: Services) -> APIRouter:
             return asdict(
                 schedule_store.set_enabled(database, schedule_id, True, trace_id=new_id("trace"))
             )
-        except schedule_store.ScheduleNotFound as error:
-            raise HTTPException(status_code=404, detail="schedule not found") from error
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
 
     @router.post("/schedule/{schedule_id}/disable")
     async def disable_task_schedule(schedule_id: str) -> dict[str, Any]:
-        try:
-            return asdict(
-                schedule_store.set_enabled(database, schedule_id, False, trace_id=new_id("trace"))
-            )
-        except schedule_store.ScheduleNotFound as error:
-            raise HTTPException(status_code=404, detail="schedule not found") from error
+        return asdict(
+            schedule_store.set_enabled(database, schedule_id, False, trace_id=new_id("trace"))
+        )
 
     return router

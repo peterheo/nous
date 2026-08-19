@@ -86,10 +86,7 @@ def build_router(services: Services) -> APIRouter:
     @router.get("/code/tasks/{task_id}/diff")
     async def code_task_diff(task_id: str) -> dict[str, Any]:
         snapshot, project = _snapshot_and_project(task_id)
-        try:
-            diff = vcs.working_diff(project.root)
-        except vcs.GitUnavailable as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        diff = vcs.working_diff(project.root)
         return {
             "task_id": task_id,
             "project": project.name,
@@ -109,11 +106,8 @@ def build_router(services: Services) -> APIRouter:
         explicit confirmation before reaching here.
         """
         snapshot, project = _snapshot_and_project(task_id)
-        try:
-            before = vcs.working_diff(project.root).changed_files
-            vcs.reset_hard(project.root, snapshot.base_commit)
-        except vcs.GitUnavailable as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        before = vcs.working_diff(project.root).changed_files
+        vcs.reset_hard(project.root, snapshot.base_commit)
         with transaction(database) as connection:
             events.append(
                 connection,

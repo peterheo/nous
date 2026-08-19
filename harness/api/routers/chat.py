@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from harness.api.dependencies import require_operator_context
@@ -937,12 +937,7 @@ def _load_session(
     if request.session_id is None:
         created = sessions.create(database, partition=request.partition or "personal")
         return sessions.load_with_turns(database, created.session_id)
-    try:
-        session, turns = sessions.load_with_turns(database, request.session_id)
-    except sessions.SessionNotFound as error:
-        raise HTTPException(
-            status_code=404, detail=f"unknown session: {request.session_id}"
-        ) from error
+    session, turns = sessions.load_with_turns(database, request.session_id)
     if request.partition is not None and request.partition != session.partition:
         session = sessions.set_partition(
             database, session.session_id, request.partition, trace_id=trace_id

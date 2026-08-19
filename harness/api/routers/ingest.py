@@ -122,10 +122,7 @@ def build_router(services: Services) -> APIRouter:
 
     @router.post("/ingest/source/{source_id}/disable")
     async def disable_ingest_source(source_id: str) -> dict[str, Any]:
-        try:
-            value = ingest_store.disable_source(database, source_id, trace_id=new_id("trace"))
-        except ingest_store.IngestSourceNotFound as error:
-            raise HTTPException(status_code=404, detail="ingest source not found") from error
+        value = ingest_store.disable_source(database, source_id, trace_id=new_id("trace"))
         return asdict(value)
 
     @router.get("/ingest/review")

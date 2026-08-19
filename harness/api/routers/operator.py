@@ -93,12 +93,9 @@ def build_router(services: Services) -> APIRouter:
         "/session/{session_id}/partition", dependencies=[Depends(require_operator_context)]
     )
     async def set_session_partition(session_id: str, request: PartitionRequest) -> dict[str, Any]:
-        try:
-            session = sessions.set_partition(
-                database, session_id, request.partition, trace_id=new_id("trace")
-            )
-        except sessions.SessionNotFound as error:
-            raise HTTPException(status_code=404, detail="unknown session") from error
+        session = sessions.set_partition(
+            database, session_id, request.partition, trace_id=new_id("trace")
+        )
         return {"session_id": session.session_id, "partition": session.partition}
 
     @router.get("/lifecycle/report")

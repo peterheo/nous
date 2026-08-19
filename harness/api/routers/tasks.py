@@ -70,10 +70,7 @@ def build_router(services: Services) -> APIRouter:
 
     @router.get("/task/{task_id}")
     async def get_task(task_id: str) -> dict[str, Any]:
-        try:
-            detail = tasks.task_detail(database, task_id)
-        except tasks.TaskNotFound as error:
-            raise HTTPException(status_code=404, detail="task not found") from error
+        detail = tasks.task_detail(database, task_id)
         return {key: _serialize_detail(value) for key, value in detail.items()}
 
     @router.get("/tasks")
@@ -100,19 +97,12 @@ def build_router(services: Services) -> APIRouter:
     async def reply_task(task_id: str, request: TaskReply) -> dict[str, Any]:
         try:
             return asdict(tasks.reply(database, task_id, request.answer, trace_id=new_id("trace")))
-        except tasks.TaskNotFound as error:
-            raise HTTPException(status_code=404, detail="task not found") from error
         except (ValueError, tasks.IllegalTransition) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
 
     @router.post("/task/{task_id}/cancel")
     async def cancel_task(task_id: str) -> dict[str, Any]:
-        try:
-            value = tasks.cancel(database, task_id, trace_id=new_id("trace"))
-        except tasks.TaskNotFound as error:
-            raise HTTPException(status_code=404, detail="task not found") from error
-        except tasks.IllegalTransition as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        value = tasks.cancel(database, task_id, trace_id=new_id("trace"))
         return asdict(value)
 
     return router

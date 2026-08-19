@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import Depends, FastAPI, Request
 
 from harness.api.dependencies import bearer_dependency
+from harness.api.errors import install_error_handlers
 from harness.api.routers import chat as chat_router
 from harness.api.routers import code as code_router
 from harness.api.routers import feedback as feedback_router
@@ -225,6 +226,7 @@ def create_app(
         response.body_iterator = spanning()
         return response
 
+    install_error_handlers(app)
     for module in _ROUTER_MODULES:
         app.include_router(module.build_router(services))
 

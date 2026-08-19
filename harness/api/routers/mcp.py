@@ -74,19 +74,13 @@ def build_router(services: Services) -> APIRouter:
 
     @router.delete("/mcp/servers/{name}")
     async def remove_mcp_server(name: str) -> dict[str, Any]:
-        try:
-            server = mcp_store.remove_server(database, name, trace_id=new_id("trace"))
-        except mcp_store.MCPServerNotFound as error:
-            raise HTTPException(status_code=404, detail="MCP server not found") from error
+        server = mcp_store.remove_server(database, name, trace_id=new_id("trace"))
         await manager.disconnect(server.name)
         return asdict(server)
 
     @router.post("/mcp/servers/{name}/enable")
     async def enable_mcp_server(name: str) -> dict[str, Any]:
-        try:
-            server = mcp_store.set_enabled(database, name, True, trace_id=new_id("trace"))
-        except mcp_store.MCPServerNotFound as error:
-            raise HTTPException(status_code=404, detail="MCP server not found") from error
+        server = mcp_store.set_enabled(database, name, True, trace_id=new_id("trace"))
         try:
             await manager.connect(services.mcp_server_config(server))
         except Exception as error:
@@ -103,10 +97,7 @@ def build_router(services: Services) -> APIRouter:
 
     @router.post("/mcp/servers/{name}/disable")
     async def disable_mcp_server(name: str) -> dict[str, Any]:
-        try:
-            server = mcp_store.set_enabled(database, name, False, trace_id=new_id("trace"))
-        except mcp_store.MCPServerNotFound as error:
-            raise HTTPException(status_code=404, detail="MCP server not found") from error
+        server = mcp_store.set_enabled(database, name, False, trace_id=new_id("trace"))
         await manager.disconnect(server.name)
         return asdict(server)
 
