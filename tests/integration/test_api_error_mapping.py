@@ -20,6 +20,8 @@ from harness.api.app import create_app
 from harness.config import EmbeddingSettings, ScheduleSettings, Settings
 from harness.llm.fake import FakeLLM
 
+OPERATOR = {"X-Operator-Context": "1"}
+
 
 @pytest.fixture
 def client(database) -> TestClient:
@@ -39,6 +41,9 @@ def client(database) -> TestClient:
         ("post", "/schedule/sched_missing/enable", 404, "schedule not found"),
         ("post", "/schedule/sched_missing/disable", 404, "schedule not found"),
         ("delete", "/template/tmpl_missing", 404, "template not found"),
+        ("get", "/memory/mem_missing/provenance", 404, "memory not found"),
+        ("delete", "/memory/mem_missing", 404, "memory not found"),
+        ("post", "/memory/mem_missing/confirm", 404, "memory not found"),
     ],
 )
 def test_an_unambiguous_store_exception_maps_without_the_route_catching_it(
@@ -59,3 +64,29 @@ def test_an_unknown_task_is_a_404_and_not_a_500(client):
     response = client.get("/task/task_missing")
     assert response.status_code != 500
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/memory/mem_missing/lifecycle", {"status": "stale"}),
+        ("/memory/mem_missing/partition", {"partition": "personal"}),
+    ],
+)
+def test_the_operator_only_memory_routes_answer_404_for_a_missing_memory(client, path, payload):
+    response = client.post(path, json=payload, headers=OPERATOR)
+    assert response.status_code == 404
+    assert response.json()["detail"] == "memory not found"
+
+
+def test_a_lookup_error_that_is_not_a_memory_keeps_its_own_words(client):
+    """The case that rules out a global LookupError handler.
+
+    `core.approve` raises a bare LookupError meaning something specific, and
+    the route still catches it itself. Registering MemoryNotFound rather than
+    LookupError is what lets both answers coexist — a single handler for the
+    base class would have flattened this one to "memory not found".
+    """
+    response = client.post("/core-memory/approve", headers=OPERATOR)
+    assert response.status_code == 404
+    assert response.json()["detail"] == "no pending core memory"

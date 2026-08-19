@@ -72,12 +72,9 @@ def build_router(services: Services) -> APIRouter:
     async def set_memory_lifecycle(
         memory_id: str, request: LifecycleStatusRequest
     ) -> MemoryResponse:
-        try:
-            memory = memory_lifecycle.set_status(
-                database, memory_id, request.status, trace_id=new_id("trace")
-            )
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail="memory not found") from error
+        memory = memory_lifecycle.set_status(
+            database, memory_id, request.status, trace_id=new_id("trace")
+        )
         return memory_response(memory)
 
     # §6.4/§9: partition assignment is corrected by the operator only. A tool
@@ -88,12 +85,9 @@ def build_router(services: Services) -> APIRouter:
         dependencies=[Depends(require_operator_context)],
     )
     async def set_memory_partition(memory_id: str, request: PartitionRequest) -> MemoryResponse:
-        try:
-            memory = memory_lifecycle.set_partition(
-                database, memory_id, request.partition, trace_id=new_id("trace")
-            )
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail="memory not found") from error
+        memory = memory_lifecycle.set_partition(
+            database, memory_id, request.partition, trace_id=new_id("trace")
+        )
         return memory_response(memory)
 
     @router.post(
@@ -131,8 +125,6 @@ def build_router(services: Services) -> APIRouter:
     async def confirm_memory_claim(memory_id: str) -> MemoryResponse:
         try:
             promoted = answers.confirm_claim(database, memory_id, trace_id=new_id("trace"))
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail="memory not found") from error
         except answers.NotConfirmableError as error:
             raise HTTPException(
                 status_code=409, detail="only a live assistant claim can be confirmed"
@@ -141,10 +133,7 @@ def build_router(services: Services) -> APIRouter:
 
     @router.get("/memory/{memory_id}/provenance")
     async def memory_provenance(memory_id: str) -> dict[str, Any]:
-        try:
-            memory = memories.get(database, memory_id)
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail="memory not found") from error
+        memory = memories.get(database, memory_id)
         artifact = artifact_store.get_for_memory(database, memory_id)
         if artifact is None:
             raise HTTPException(status_code=404, detail="artifact provenance not found")
@@ -162,46 +151,43 @@ def build_router(services: Services) -> APIRouter:
         dependencies=[Depends(require_operator_context)],
     )
     async def patch_memory(memory_id: str, request: MemoryPatch) -> MemoryResponse:
-        try:
-            old = memories.get(database, memory_id)
-            if request.value is not None and request.value != old.value:
-                reject_secret_value(request.value, detail="memory rejected by secret policy")
-                result = memories.write_candidate(
-                    database,
-                    subject_key=old.subject_key,
-                    value=request.value,
-                    memory_type=old.type,
-                    source_type="user_statement",
-                    confidence="explicit",
-                    source_span=request.value,
-                    source_event_id=None,
-                    trace_id=new_id("trace"),
-                    session_id=None,
-                    pinned_by_user=(
-                        request.pinned_by_user
-                        if request.pinned_by_user is not None
-                        else old.pinned_by_user
-                    ),
-                    allow_pinned_supersession=True,
-                    expected_current_id=memory_id,
-                    # An edit rewrites content, never partition membership.
-                    partition=old.partition,
-                )
-                if result.memory is None:
-                    raise HTTPException(status_code=409, detail=result.status)
-                return memory_response(result.memory)
-            if request.pinned_by_user is None:
-                return memory_response(old)
-            return memory_response(
-                memories.update_pin(
-                    database,
-                    memory_id,
-                    request.pinned_by_user,
-                    trace_id=new_id("trace"),
-                )
+        old = memories.get(database, memory_id)
+        if request.value is not None and request.value != old.value:
+            reject_secret_value(request.value, detail="memory rejected by secret policy")
+            result = memories.write_candidate(
+                database,
+                subject_key=old.subject_key,
+                value=request.value,
+                memory_type=old.type,
+                source_type="user_statement",
+                confidence="explicit",
+                source_span=request.value,
+                source_event_id=None,
+                trace_id=new_id("trace"),
+                session_id=None,
+                pinned_by_user=(
+                    request.pinned_by_user
+                    if request.pinned_by_user is not None
+                    else old.pinned_by_user
+                ),
+                allow_pinned_supersession=True,
+                expected_current_id=memory_id,
+                # An edit rewrites content, never partition membership.
+                partition=old.partition,
             )
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail="memory not found") from error
+            if result.memory is None:
+                raise HTTPException(status_code=409, detail=result.status)
+            return memory_response(result.memory)
+        if request.pinned_by_user is None:
+            return memory_response(old)
+        return memory_response(
+            memories.update_pin(
+                database,
+                memory_id,
+                request.pinned_by_user,
+                trace_id=new_id("trace"),
+            )
+        )
 
     @router.delete(
         "/memory/{memory_id}",
@@ -209,10 +195,7 @@ def build_router(services: Services) -> APIRouter:
         dependencies=[Depends(require_operator_context)],
     )
     async def delete_memory(memory_id: str) -> None:
-        try:
-            memories.delete(database, memory_id, trace_id=new_id("trace"))
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail="memory not found") from error
+        memories.delete(database, memory_id, trace_id=new_id("trace"))
 
     @router.get("/core-memory", response_model=CoreResponse | None)
     async def get_core_memory(partition: str = "personal") -> CoreResponse | None:

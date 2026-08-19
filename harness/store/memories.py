@@ -30,6 +30,24 @@ EXTERNAL_SOURCE_TYPES = frozenset({"external_document", "external_feed", "extern
 PARTITIONS = ("personal", "work")
 
 
+class MemoryNotFound(LookupError):  # noqa: N818
+    """No usable memory row for this id.
+
+    A subclass of LookupError rather than a replacement for it: every existing
+    `except LookupError` at a call site keeps catching this, so introducing the
+    type changed no behavior anywhere. What it buys is that the API layer can
+    map it without catching LookupError globally — which it must not do, since
+    a stray KeyError would then answer 404.
+
+    "No usable row" covers more than an absent one. A tombstoned memory, and a
+    lifecycle or pin update whose row failed its expected-state precondition,
+    all raise this too, because that is the answer those routes have always
+    given. A precondition failure is arguably a 409 rather than a 404; it is
+    kept at 404 here because changing it would be a behavior change wearing a
+    refactor's clothes.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class Memory:
     memory_id: str
@@ -108,7 +126,7 @@ def get(database: Database, memory_id: str) -> Memory:
             "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)
         ).fetchone()
     if row is None:
-        raise LookupError(memory_id)
+        raise MemoryNotFound(memory_id)
     return _from_row(row)
 
 
@@ -337,9 +355,9 @@ def set_lifecycle_status(
             "SELECT * FROM memories WHERE memory_id = ? AND tombstoned = 0", (memory_id,)
         ).fetchone()
         if row is None:
-            raise LookupError(memory_id)
+            raise MemoryNotFound(memory_id)
         if expected_status is not None and row["lifecycle_status"] != expected_status:
-            raise LookupError(memory_id)
+            raise MemoryNotFound(memory_id)
         connection.execute(
             "UPDATE memories SET lifecycle_status = ? WHERE memory_id = ?",
             (status, memory_id),
@@ -375,7 +393,7 @@ def set_partition(database: Database, memory_id: str, partition: str, *, trace_i
             "SELECT * FROM memories WHERE memory_id = ? AND tombstoned = 0", (memory_id,)
         ).fetchone()
         if row is None:
-            raise LookupError(memory_id)
+            raise MemoryNotFound(memory_id)
         connection.execute(
             "UPDATE memories SET partition = ? WHERE memory_id = ?", (partition, memory_id)
         )
@@ -572,7 +590,7 @@ def write_candidate(
         if expected_current_id is not None and (
             old is None or old.memory_id != expected_current_id
         ):
-            raise LookupError(expected_current_id)
+            raise MemoryNotFound(expected_current_id)
         if (
             old is not None
             and old.value == value
@@ -817,7 +835,7 @@ def update_pin(
             (int(pinned), memory_id),
         )
         if updated.rowcount != 1:
-            raise LookupError(memory_id)
+            raise MemoryNotFound(memory_id)
         events.append(
             connection,
             trace_id=trace_id,
@@ -843,7 +861,7 @@ def promote_external_as_user_in_transaction(
         (memory_id,),
     ).fetchone()
     if row is None:
-        raise LookupError(memory_id)
+        raise MemoryNotFound(memory_id)
     external = _from_row(row)
     old_row = connection.execute(
         "SELECT * FROM memories WHERE subject_key = ? AND memory_id != ? "
@@ -912,7 +930,7 @@ def tombstone_in_transaction(
         (memory_id,),
     ).fetchone()
     if row is None:
-        raise LookupError(memory_id)
+        raise MemoryNotFound(memory_id)
     subject_key = row["subject_key"]
     source_span = row["source_span"] or ""
     now = utc_now()
@@ -977,7 +995,7 @@ def delete(
             (memory_id,),
         ).fetchone()
         if row is None:
-            raise LookupError(memory_id)
+            raise MemoryNotFound(memory_id)
         subject_key = row["subject_key"]
         source_span = row["source_span"] or ""
         # One timestamp for the whole deletion: it is a single atomic contract

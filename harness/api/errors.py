@@ -25,8 +25,8 @@ from fastapi.responses import JSONResponse
 
 from harness.store import ingest as ingest_store
 from harness.store import mcp as mcp_store
+from harness.store import memories, sessions, tasks
 from harness.store import schedules as schedule_store
-from harness.store import sessions, tasks
 from harness.tools import vcs
 
 __all__ = ["STATUS_BY_EXCEPTION", "install_error_handlers"]
@@ -34,6 +34,7 @@ __all__ = ["STATUS_BY_EXCEPTION", "install_error_handlers"]
 # `None` as the detail means "use str(exception)", for the errors whose message
 # is written to be read by the operator.
 STATUS_BY_EXCEPTION: dict[type[Exception], tuple[int, str | None]] = {
+    memories.MemoryNotFound: (404, "memory not found"),
     tasks.TaskNotFound: (404, "task not found"),
     tasks.IllegalTransition: (409, None),
     sessions.SessionNotFound: (404, "unknown session"),
