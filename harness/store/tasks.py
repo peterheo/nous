@@ -62,13 +62,27 @@ TransitionEventHook = Callable[[sqlite3.Connection, events.Event], None]
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 WAITING_STATUSES = frozenset({"waiting_for_user", "waiting_for_external_condition", "paused"})
+# Phase 4 §0.3 widens this table in three places against the Phase 3 §6.1
+# listing: `queued`/`planning` gain `expired`, because §6.1's own prose expires
+# *any* non-terminal task at a boundary and startup reconciliation reaches a
+# task that never left the queue; and `waiting_for_tool` gains
+# `waiting_for_user`, because that is where a pending fire-and-forget action
+# leaves a task when §6.6 ambiguity routing hands the send to the operator.
+# `running` gains `waiting_for_external_condition` for the same §6.6 park: a
+# confirmed action leaves the task running with the action still pending, and
+# that is the path every verifiable external tool takes, since only
+# `confirmation_policy == "always"` tools are verified at all.
+# Those three exits were previously performed by hand-rolled SQL that never
+# consulted this table, which is why it could disagree with the running system
+# for as long as it did.
 LEGAL_TRANSITIONS: dict[str, frozenset[str]] = {
-    "queued": frozenset({"planning", "cancelled"}),
-    "planning": frozenset({"running", "failed", "cancelled", "waiting_for_user"}),
+    "queued": frozenset({"planning", "cancelled", "expired"}),
+    "planning": frozenset({"running", "failed", "cancelled", "waiting_for_user", "expired"}),
     "running": frozenset(
         {
             "waiting_for_tool",
             "waiting_for_user",
+            "waiting_for_external_condition",
             "paused",
             "completed",
             "failed",
@@ -77,7 +91,14 @@ LEGAL_TRANSITIONS: dict[str, frozenset[str]] = {
         }
     ),
     "waiting_for_tool": frozenset(
-        {"running", "waiting_for_external_condition", "failed", "cancelled", "expired"}
+        {
+            "running",
+            "waiting_for_external_condition",
+            "waiting_for_user",
+            "failed",
+            "cancelled",
+            "expired",
+        }
     ),
     "waiting_for_user": frozenset({"running", "cancelled", "expired"}),
     "paused": frozenset({"running", "cancelled", "expired"}),
@@ -480,19 +501,16 @@ def prior_session_context(database: Database, task_id: str, *, limit: int = 3) -
     return values
 
 
-def _require_legal(current: str, to_status: str, exemption: str | None) -> None:
+def _require_legal(current: str, to_status: str) -> None:
     """Refuse a status change LEGAL_TRANSITIONS does not list.
 
-    `exemption` names the rule that permits a change the table does not, and is
-    the only way past it. It exists because two spec rules are broader than the
-    table: §6.1 expires *any* non-terminal task at a boundary (the table omits
-    `queued`/`planning` → `expired`), and §6.6 routes a reconciliation park and
-    an ambiguity hand-off that the table also omits. Those exits used to be
-    hand-rolled SQL that never consulted the table at all, which made a bypass
-    indistinguishable from an oversight; naming each one keeps the table the
-    single answer to "is this legal" and makes the exceptions countable.
+    There is no bypass. Three exits used to need one, because they were
+    hand-rolled SQL performing transitions the table did not list -- §6.1
+    expiry from `queued`/`planning`, and §6.6 ambiguity routing out of
+    `waiting_for_tool`. Phase 4 §0.3 put those three in the table, so the table
+    is now the whole answer to "is this legal" rather than one of two.
     """
-    if exemption is None and to_status not in LEGAL_TRANSITIONS.get(current, frozenset()):
+    if to_status not in LEGAL_TRANSITIONS.get(current, frozenset()):
         raise IllegalTransition(f"illegal task transition: {current} -> {to_status}")
 
 
@@ -503,7 +521,6 @@ def _apply_transition(
     *,
     trace_id: str,
     result: str | None = None,
-    exemption: str | None = None,
     after_update: InjectionHook | None = None,
 ) -> None:
     """Move one task to `to_status`: legality, row update, and the audit event.
@@ -511,12 +528,14 @@ def _apply_transition(
     The mechanics of a status change live here so every exit performs them
     identically — the version bump and `updated_at` are not optional, and a
     `task_transition` event is what every surface reads to reconstruct a task's
-    history. A change to the same status still bumps the row but emits no
-    event: re-parking a task that is already waiting is not a transition, and
-    an event saying `waiting → waiting` is noise in the audit trail.
+    history. Every caller reaching here is performing a real change of status;
+    the one exit that can be handed the status a task already holds — the
+    reconciliation re-park — bumps the row itself rather than coming through
+    here, because `waiting → waiting` is not a transition and should not appear
+    in the audit trail as one.
     """
     current = row["status"]
-    _require_legal(current, to_status, exemption)
+    _require_legal(current, to_status)
     task_id = row["task_id"]
     assignments = ["status = ?", "updated_at = ?", "version = version + 1"]
     values: list[Any] = [to_status, utc_now()]
@@ -530,15 +549,14 @@ def _apply_transition(
     )
     if after_update is not None:
         after_update(connection)
-    if current != to_status:
-        events.append(
-            connection,
-            trace_id=trace_id,
-            session_id=row["session_id"],
-            task_id=task_id,
-            event_type="task_transition",
-            payload={"from": current, "to": to_status},
-        )
+    events.append(
+        connection,
+        trace_id=trace_id,
+        session_id=row["session_id"],
+        task_id=task_id,
+        event_type="task_transition",
+        payload={"from": current, "to": to_status},
+    )
 
 
 def _transition_once(
@@ -559,7 +577,7 @@ def _transition_once(
         if row is None:
             raise TaskNotFound(task_id)
         current = row["status"]
-        _require_legal(current, to_status, None)
+        _require_legal(current, to_status)
         values: list[Any] = [to_status, now]
         assignments = ["status = ?", "updated_at = ?", "version = version + 1"]
         if spent is not None:
@@ -683,10 +701,6 @@ def force_expire(database: Database, task_id: str, *, trace_id: str, result: str
             "expired",
             trace_id=trace_id,
             result=result,
-            # §6.1: deadline passage expires any non-terminal task, which
-            # includes `queued` and `planning` — statuses the table does not
-            # list an `expired` exit for.
-            exemption="§6.1 deadline expiry reaches any non-terminal task",
             after_update=lambda connection: _settle_pending_action_on_exit(
                 connection,
                 task_id,
@@ -2112,17 +2126,19 @@ def park_for_reconciliation(database: Database, action_id: str, *, trace_id: str
             "waiting_for_external_condition",
         }:
             raise IllegalTransition("task cannot await reconciliation")
-        _apply_transition(
-            connection,
-            task_row,
-            "waiting_for_external_condition",
-            trace_id=trace_id,
-            # §6.6. Two of the three admitted sources are outside the table:
-            # `running`, which the guard above still accepts defensively, and
-            # the re-park of a task already waiting while the verify handler is
-            # polled with backoff.
-            exemption="§6.6 reconciliation parking, including a re-park while polling",
-        )
+        if task_row["status"] == "waiting_for_external_condition":
+            # A re-park while the verify handler is polled with backoff. The
+            # task is already waiting, so this bumps the row without claiming a
+            # transition happened -- `waiting -> waiting` is not one, and an
+            # audit line saying it is would be noise.
+            connection.execute(
+                "UPDATE tasks SET version = version + 1, updated_at = ? WHERE task_id = ?",
+                (utc_now(), action_row["task_id"]),
+            )
+        else:
+            _apply_transition(
+                connection, task_row, "waiting_for_external_condition", trace_id=trace_id
+            )
         events.append(
             connection,
             trace_id=trace_id,
@@ -2202,10 +2218,6 @@ def route_external_ambiguity(database: Database, action_id: str, *, trace_id: st
                 "The external send may have happened. Resolve it explicitly; "
                 "it will not retry automatically."
             ),
-            # §6.6 names this hand-off, but the table lists no `waiting_for_user`
-            # exit from `waiting_for_tool`, which is where a pending
-            # fire-and-forget action leaves the task.
-            exemption="§6.6 ambiguity routing hands the send to the user",
         )
         updated = connection.execute(
             "SELECT * FROM tasks WHERE task_id = ?", (action_row["task_id"],)
@@ -2299,11 +2311,6 @@ def confirm_action(database: Database, task_id: str, action_id: str, *, trace_id
             "UPDATE actions SET confirmed_at = ?, updated_at = ? WHERE action_id = ?",
             (now, now, action_id),
         )
-        connection.execute(
-            "UPDATE tasks SET status = 'running', version = version + 1, updated_at = ? "
-            "WHERE task_id = ?",
-            (now, task_id),
-        )
         events.append(
             connection,
             trace_id=trace_id,
@@ -2317,14 +2324,7 @@ def confirm_action(database: Database, task_id: str, action_id: str, *, trace_id
                 "tool_id": row["tool_id"],
             },
         )
-        events.append(
-            connection,
-            trace_id=trace_id,
-            session_id=task_row["session_id"],
-            task_id=task_id,
-            event_type="task_transition",
-            payload={"from": "waiting_for_user", "to": "running"},
-        )
+        _apply_transition(connection, task_row, "running", trace_id=trace_id)
         jobs.enqueue_in_transaction(
             connection,
             kind="agent_step",

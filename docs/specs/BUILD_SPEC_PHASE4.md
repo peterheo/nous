@@ -170,6 +170,60 @@ an operator read-only policy at ratification; each is a separate operator act.
 
 ---
 
+## 0.3 Transition Table Completion (ratified 2026-08-19)
+
+Amends the Phase 3 §6.1 legal-transition listing for **three edges and no
+others**. Ratified in `DECISIONS.md`; operator direction.
+
+**Why.** §6.1 states the rule twice and the two statements disagree. Its prose
+says deadline passage "moves any non-terminal task to `expired` at the next
+boundary", while its table gives `queued` and `planning` no `expired` exit. The
+table also predates this phase: it was written before
+`waiting_for_external_condition` existed, so it never grew the edges §6.6 needs
+for the reconciliation park and for ambiguity routing.
+
+The code resolved the disagreement by not consulting the table.
+`force_expire`, `park_for_reconciliation`, and `route_external_ambiguity` each
+performed their status change in hand-written SQL, so three real transitions
+ran for the life of the phase without ever being declared. Two of the three are
+ordinary traffic, not edge cases: startup reconciliation walks every
+non-terminal task with no status filter, so a task that never left `queued`
+before its deadline is expired from there; and it routes an ambiguous send to
+the operator on every restart that finds a pending fire-and-forget action,
+which leaves the task in `waiting_for_tool`.
+
+**What changes.** Three edges join the §6.1 table:
+
+```text
+queued → expired
+planning → expired
+waiting_for_tool → waiting_for_user
+```
+
+and §6.6's own listing gains the source the park actually has:
+
+```text
+running → waiting_for_external_condition
+```
+
+`running` is the source because a confirmed action leaves the task `running`
+with its action still `pending`, and that is the path every verifiable external
+tool takes — only `confirmation_policy = "always"` tools are verified at all.
+
+**What does not change, and MUST NOT.** The terminal set is untouched:
+`completed`, `failed`, `cancelled`, and `expired` keep no outgoing edge.
+No status gains an exit that some code path did not already perform — this
+amendment declares what was running, and grants nothing new. A task still
+reaches `expired` only from a non-terminal status, and `waiting_for_user` still
+means the human is the next mover. `LEGAL_TRANSITIONS` in `store/tasks.py` is
+the single enforcement point again: the bypass parameter that let a caller
+transition without consulting it is removed, and no caller may reintroduce one.
+A transition to the status a task already holds is not a transition; the
+reconciliation re-park bumps its row without emitting a `task_transition`
+event.
+
+---
+
 ## 1. What Is Being Built
 
 Part I: external, confirmation-gated side effects behind the existing tool

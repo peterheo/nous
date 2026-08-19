@@ -1065,3 +1065,49 @@ def test_a_task_that_cannot_replan_parks_instead_of_dying(database, trace_id):
     # Resumable: the reply path already owns waiting_for_user -> running.
     resumed = tasks.reply(database, task.task_id, "try a different source", trace_id=trace_id)
     assert resumed.status == "running"
+
+
+def test_every_non_terminal_status_declares_an_expired_exit():
+    """§6.1 expires any non-terminal task, so the table must say so.
+
+    It did not until Phase 4 §0.3: `queued` and `planning` had no `expired`
+    edge, and `force_expire` reached it anyway through SQL that never consulted
+    the table. A queued task past its deadline is not hypothetical — startup
+    reconciliation walks every non-terminal task with no status filter.
+    """
+    for status, exits in tasks.LEGAL_TRANSITIONS.items():
+        if status in tasks.TERMINAL_STATUSES:
+            continue
+        assert "expired" in exits, f"{status} has no expired exit"
+
+
+def test_force_expire_from_queued_is_a_declared_edge(database, task, trace_id):
+    assert task.status == "queued"
+
+    expired = tasks.force_expire(
+        database, task.task_id, trace_id=trace_id, result="deadline exceeded"
+    )
+
+    assert expired.status == "expired"
+    transitions = [
+        event.payload
+        for event in events.list_events(database)
+        if event.type == "task_transition"
+    ]
+    assert {"from": "queued", "to": "expired"} in transitions
+    assert "expired" in tasks.LEGAL_TRANSITIONS["queued"]
+
+
+def test_the_states_a_pending_action_can_be_parked_or_routed_from_are_declared():
+    """The two §6.6 exits, as edges rather than as exemptions.
+
+    `waiting_for_tool -> waiting_for_user` is ambiguity routing, which startup
+    reconciliation performs whenever it finds a pending fire-and-forget action.
+    `running -> waiting_for_external_condition` is the reconciliation park, and
+    `running` is the source because a confirmed action leaves the task running
+    with its action still pending — the path every verifiable external tool
+    takes, since only always-confirmed tools are verified at all.
+    """
+    assert "waiting_for_user" in tasks.LEGAL_TRANSITIONS["waiting_for_tool"]
+    for source in ("running", "waiting_for_tool"):
+        assert "waiting_for_external_condition" in tasks.LEGAL_TRANSITIONS[source]

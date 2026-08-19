@@ -125,18 +125,16 @@ def _assert_invariants(database, task_id: str, previous: tasks.Task) -> tasks.Ta
         if action.confirmed_at is not None:
             assert action.requires_confirmation
 
-    # Every recorded transition is a declared edge. `force_expire` is the
-    # one bounded exception (§6.1): it may reach `expired` from any
-    # non-terminal source, and nothing else.
+    # Every recorded transition is a declared edge, with no exceptions. There
+    # used to be one: `force_expire` reached `expired` from sources the table
+    # did not list, so this loop had to wave `expired` past. Phase 4 §0.3 gave
+    # every non-terminal status an `expired` exit, so the carve-out is gone and
+    # the table is checked for every edge.
     for event in events.list_events(database):
         if event.type != "task_transition" or event.task_id != task_id:
             continue
         source, target = event.payload["from"], event.payload["to"]
-        if source == target:
-            continue
-        if target == "expired":
-            assert source not in tasks.TERMINAL_STATUSES
-            continue
+        assert source != target, f"same-status change recorded as a transition: {source}"
         assert target in tasks.LEGAL_TRANSITIONS[source], f"undeclared edge {source} -> {target}"
 
     return task

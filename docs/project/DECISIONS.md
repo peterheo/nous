@@ -1,5 +1,48 @@
 # Decisions
 
+## The transition table is completed rather than bypassed (2026-08-19)
+
+A refactoring pass over the store found that `LEGAL_TRANSITIONS` in
+`store/tasks.py` — named in `CLAUDE.md` as the owner of the legal-transition
+invariant — was not the only answer to whether a transition was legal, and was
+not the answer that won. `force_expire`, `park_for_reconciliation`, and
+`route_external_ambiguity` each performed their status change in hand-written
+SQL that never consulted it, so three transitions ran for the life of Phase 4
+without being declared anywhere.
+
+The conflict is inside §6.1 rather than between the spec and the code. Its
+prose expires "any non-terminal task"; its table gives `queued` and `planning`
+no `expired` exit. The table also predates `waiting_for_external_condition`
+entirely, so it never grew the §6.6 edges.
+
+Two readings were put to the operator. **Reading A**: the prose is the
+maintained half, so widen the table to describe what the system does.
+**Reading B**: the table is authoritative, so narrow the callers — routing
+ambiguity through `waiting_for_external_condition` in two hops, which is legal
+at both, and finding some other exit for a stale queued task.
+
+Reading B fails on expiry. `queued` permits only `planning` and `cancelled`,
+so expiring a task that never started would have to record it as cancelled —
+which says the operator stopped it rather than the deadline catching it, and
+discards the §6.1 requirement that expiry carry a partial result. Reading A
+was taken; Phase 4 §0.3 records the amendment.
+
+Two claims made while analyzing this were wrong and are corrected here, since
+both were used as arguments. Expiry from `queued` was described as latent: it
+is reachable by design, because startup reconciliation walks every non-terminal
+task with no status filter. And `running` was described as an unreachable
+source for the reconciliation park: it is the *primary* source, because
+`confirm_action` leaves the task `running` with its action still `pending`, and
+only always-confirmed tools are verified at all. The integration suite caught
+the second one when the guard was narrowed on the strength of it.
+
+The bypass parameter added to carry the three exemptions is gone with them, so
+the table is the whole answer again. `confirm_action` was a fifth site
+hand-rolling a transition the table already permitted, and now shares the same
+path. The property test in `tests/store/test_task_properties.py` that had to
+wave `expired` past its own edge check no longer does, which is the practical
+evidence that the table now covers every edge the system performs.
+
 ## Retrieval stops letting ingested pages outrank what the operator said (2026-08-18)
 
 Peter reported that Nous was not storing what he told it to remember. It was:
