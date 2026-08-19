@@ -11,15 +11,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
-import os
 import re
 import sys
-import time
 from typing import Any
 from urllib.parse import quote, urlencode
 from urllib.request import Request
 
+from google_oauth import GoogleOAuth
 from http_bridge import (
     BridgeError,
     UpstreamHTTPError,
@@ -27,7 +25,6 @@ from http_bridge import (
     encoded,
     read_json,
     read_no_content,
-    redact,
 )
 from stdio_mcp import run_server
 
@@ -48,8 +45,6 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 _EVENT_ID_RE = re.compile(r"^[0-9a-v]{5,1024}$")
 
-_access_token = ""
-_access_token_expiry = 0.0
 
 
 def _base_origin(value: str) -> str:
@@ -70,106 +65,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _credential() -> dict[str, str]:
-    raw = os.environ.get("MCP_CREDENTIAL", "")
-    if not raw:
-        raise BridgeError("credential_required")
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        raise BridgeError("invalid_credential") from None
-    if not isinstance(value, dict) or set(value) != {
-        "client_id",
-        "client_secret",
-        "refresh_token",
-    }:
-        raise BridgeError("invalid_credential")
-    result: dict[str, str] = {}
-    for name in ("client_id", "client_secret", "refresh_token"):
-        item = value.get(name)
-        if not isinstance(item, str) or not item or len(item) > 16_384:
-            raise BridgeError("invalid_credential")
-        result[name] = item
-    return result
-
-
-def _secret_values() -> tuple[str, ...]:
-    values: list[str] = []
-    raw = os.environ.get("MCP_CREDENTIAL", "")
-    try:
-        credential = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        credential = None
-    if isinstance(credential, dict):
-        values.extend(
-            item
-            for name in ("client_id", "client_secret", "refresh_token")
-            if isinstance((item := credential.get(name)), str) and item
-        )
-    if _access_token:
-        values.append(_access_token)
-    return tuple(sorted(set(values), key=len, reverse=True))
-
-
-def _redact(value: object) -> object:
-    """Scrub every credential this bridge holds, including the live token.
-
-    Unlike the single-key bridges the secret set is dynamic — it grows an
-    access token once one has been fetched — so it is recomputed per call
-    rather than bound at startup.
-    """
-    return redact(value, _secret_values())
-
-
-def _redact_text(text: str) -> str:
-    clean = _redact(text)
-    assert isinstance(clean, str)
-    return clean
-
-
-def _refresh_access_token(config: argparse.Namespace) -> str:
-    global _access_token, _access_token_expiry
-    credential = _credential()
-    body = urlencode(
-        {
-            "client_id": credential["client_id"],
-            "client_secret": credential["client_secret"],
-            "grant_type": "refresh_token",
-            "refresh_token": credential["refresh_token"],
-        }
-    ).encode("ascii")
-    request = Request(
-        f"{config.token_base}/token",
-        data=body,
-        headers={
-            "accept": "application/json",
-            "content-type": "application/x-www-form-urlencoded",
-        },
-        method="POST",
-    )
-    try:
-        response = read_json(request)
-    except UpstreamHTTPError as error:
-        raise BridgeError(f"token_http_error:{error.status}") from None
-    token = response.get("access_token")
-    expires_in = response.get("expires_in", 3600)
-    if (
-        not isinstance(token, str)
-        or not token
-        or isinstance(expires_in, bool)
-        or not isinstance(expires_in, int | float)
-        or expires_in <= 0
-    ):
-        raise BridgeError("token_invalid_response")
-    _access_token = token
-    _access_token_expiry = time.monotonic() + float(expires_in)
-    return token
-
-
-def _token(config: argparse.Namespace, *, force: bool = False) -> str:
-    if not force and _access_token and time.monotonic() < _access_token_expiry - 60:
-        return _access_token
-    return _refresh_access_token(config)
+# The Google OAuth lifecycle — credential parsing, the redaction set, the
+# token cache and its refresh — is shared with the other Google bridge.
+# This bridge owns its own instance: the two hold different refresh tokens
+# under different scopes, so their token caches must not be the same object.
+_oauth = GoogleOAuth()
+_credential = _oauth.credential
+_secret_values = _oauth.secret_values
+_redact = _oauth.redact
+_redact_text = _oauth.redact_text
+_token = _oauth.token
 
 
 def _api_request_once(

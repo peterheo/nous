@@ -207,8 +207,8 @@ def credential(monkeypatch):
 def calendar_credential(monkeypatch):
     """The three-field OAuth JSON, plus a cleared module-level token cache.
 
-    The bridge holds its access token in a process global; leaving one behind
-    would let a later test skip the refresh it means to observe.
+    The bridge holds its access token on its own `GoogleOAuth`; leaving one
+    behind would let a later test skip the refresh it means to observe.
     """
     monkeypatch.setenv(
         "MCP_CREDENTIAL",
@@ -220,8 +220,8 @@ def calendar_credential(monkeypatch):
             }
         ),
     )
-    monkeypatch.setattr(gcal_bridge, "_access_token", "")
-    monkeypatch.setattr(gcal_bridge, "_access_token_expiry", 0.0)
+    monkeypatch.setattr(gcal_bridge._oauth, "access_token", "")
+    monkeypatch.setattr(gcal_bridge._oauth, "access_token_expiry", 0.0)
 
 
 def calendar_config(origin):
@@ -234,8 +234,8 @@ def calendar_config(origin):
 def gmail_credential(monkeypatch):
     """The same OAuth JSON and cleared token cache, for the mail bridge.
 
-    The two Google bridges hold their access tokens in separate process
-    globals precisely because they hold separate refresh tokens under
+    The two Google bridges hold their access tokens on separate `GoogleOAuth`
+    instances precisely because they hold separate refresh tokens under
     separate scopes; the fixtures stay separate for the same reason.
     """
     monkeypatch.setenv(
@@ -248,8 +248,8 @@ def gmail_credential(monkeypatch):
             }
         ),
     )
-    monkeypatch.setattr(gmail_bridge, "_access_token", "")
-    monkeypatch.setattr(gmail_bridge, "_access_token_expiry", 0.0)
+    monkeypatch.setattr(gmail_bridge._oauth, "access_token", "")
+    monkeypatch.setattr(gmail_bridge._oauth, "access_token_expiry", 0.0)
 
 
 def gmail_config(origin):

@@ -434,13 +434,23 @@ def lifecycle_counts(database: Database, *, now: str, due_horizon: str) -> dict[
     return {"counts": counts, "due_soon": int(due_soon)}
 
 
-def record_tombstone(database: Database, subject_key: str, source_span: str) -> None:
-    with transaction(database) as connection:
-        connection.execute(
-            "INSERT OR IGNORE INTO tombstones(subject_key, source_span_hash, deleted_at) "
-            "VALUES (?, ?, ?)",
-            (subject_key, source_span_hash(source_span), utc_now()),
-        )
+def record_tombstone_in_transaction(
+    connection: sqlite3.Connection, *, subject_key: str, source_span: str, now: str
+) -> None:
+    """Record that this subject/span pair was deleted, so re-extraction skips it.
+
+    Connection-taking because a tombstone is only ever written as part of the
+    deletion contract, which is one transaction by §7.3. The standalone wrapper
+    this replaced was never called, and both real deletion paths had inlined
+    the statement instead — with `OR REPLACE`, which is the semantics kept here
+    so deleting the same span twice refreshes `deleted_at` rather than keeping
+    the first deletion's.
+    """
+    connection.execute(
+        "INSERT OR REPLACE INTO tombstones(subject_key, source_span_hash, deleted_at) "
+        "VALUES (?, ?, ?)",
+        (subject_key, source_span_hash(source_span), now),
+    )
 
 
 def tombstone_exists(database: Database, subject_key: str, source_span: str) -> bool:
@@ -934,10 +944,8 @@ def tombstone_in_transaction(
         "WHERE memory_id = ?",
         (now, now, memory_id),
     )
-    connection.execute(
-        "INSERT OR REPLACE INTO tombstones(subject_key, source_span_hash, deleted_at) "
-        "VALUES (?, ?, ?)",
-        (subject_key, source_span_hash(source_span), now),
+    record_tombstone_in_transaction(
+        connection, subject_key=subject_key, source_span=source_span, now=now
     )
     if row["ingest_item_id"] is not None:
         connection.execute(
@@ -995,6 +1003,10 @@ def delete(
             raise LookupError(memory_id)
         subject_key = row["subject_key"]
         source_span = row["source_span"] or ""
+        # One timestamp for the whole deletion: it is a single atomic contract
+        # (§7.3), so the tombstone, the artifact disable, and the ingest-item
+        # mark must not be able to disagree about when it happened.
+        now = utc_now()
         connection.execute(
             "UPDATE memories SET value = '', source_span = NULL, tombstoned = 1 "
             "WHERE memory_id = ?",
@@ -1003,20 +1015,18 @@ def delete(
         connection.execute(
             "UPDATE memory_artifacts SET disabled_at = COALESCE(disabled_at, ?), updated_at = ? "
             "WHERE memory_id = ?",
-            (utc_now(), utc_now(), memory_id),
+            (now, now, memory_id),
         )
         if after_record_update is not None:
             after_record_update(connection)
-        connection.execute(
-            "INSERT OR REPLACE INTO tombstones(subject_key, source_span_hash, deleted_at) "
-            "VALUES (?, ?, ?)",
-            (subject_key, source_span_hash(source_span), utc_now()),
+        record_tombstone_in_transaction(
+            connection, subject_key=subject_key, source_span=source_span, now=now
         )
         if row["ingest_item_id"] is not None:
             connection.execute(
                 "UPDATE ingest_items SET tombstoned_at = COALESCE(tombstoned_at, ?) "
                 "WHERE item_id = ?",
-                (utc_now(), row["ingest_item_id"]),
+                (now, row["ingest_item_id"]),
             )
         # The update trigger inserted the blank new content row; remove that
         # row explicitly so no FTS entry remains for a tombstoned memory.

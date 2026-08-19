@@ -9,12 +9,10 @@ at 200,000 bytes before it reaches the harness gateway.
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 import os
 import sys
 from typing import Any
-from urllib.parse import urlsplit
 from urllib.request import Request
 
 from http_bridge import (
@@ -22,6 +20,7 @@ from http_bridge import (
     base_origin,
     clean_string,
     encoded,
+    public_url,
     read_json,
     redact,
     required_string,
@@ -82,28 +81,6 @@ def _post(config: argparse.Namespace, path: str, payload: dict[str, Any]) -> dic
         method="POST",
     )
     return read_json(request)
-
-
-def _public_url(arguments: dict[str, Any]) -> str:
-    value = required_string(arguments, "url", 4096)
-    parsed = urlsplit(value)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        raise BridgeError("invalid_argument:url")
-    hostname = str(parsed.hostname).casefold()
-    if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise BridgeError("private_target_denied")
-    try:
-        address = ipaddress.ip_address(hostname)
-    except ValueError:
-        address = None
-    if address is not None and not address.is_global:
-        raise BridgeError("private_target_denied")
-    return value
 
 
 def _result_count(arguments: dict[str, Any]) -> int:
@@ -180,7 +157,7 @@ def _failure_reason(response: dict[str, Any]) -> str:
 def tool_get_contents(
     config: argparse.Namespace, arguments: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    url = _public_url(arguments)
+    url = public_url(arguments)
     # Omitted entirely, /contents serves Exa's stored crawl with nothing in the
     # response saying how old it is: a "weather tomorrow" task got a
     # three-month-old AccuWeather page, read the weekday off it, and reported it

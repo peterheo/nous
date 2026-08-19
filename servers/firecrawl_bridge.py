@@ -9,12 +9,10 @@ redirects, and emits at most 200,000 bytes for any successful tool result.
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 import os
 import sys
 from typing import Any
-from urllib.parse import urlsplit
 from urllib.request import Request
 
 from http_bridge import (
@@ -22,6 +20,7 @@ from http_bridge import (
     base_origin,
     clean_string,
     encoded,
+    public_url,
     read_json,
     redact,
     required_string,
@@ -83,28 +82,6 @@ def _post(config: argparse.Namespace, path: str, payload: dict[str, Any]) -> dic
     return value
 
 
-def _public_url(arguments: dict[str, Any]) -> str:
-    value = required_string(arguments, "url", 4096)
-    parsed = urlsplit(value)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        raise BridgeError("invalid_argument:url")
-    hostname = str(parsed.hostname).casefold()
-    if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise BridgeError("private_target_denied")
-    try:
-        address = ipaddress.ip_address(hostname)
-    except ValueError:
-        address = None
-    if address is not None and not address.is_global:
-        raise BridgeError("private_target_denied")
-    return value
-
-
 def _limit(arguments: dict[str, Any]) -> int:
     value = arguments.get("limit", 5)
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 10:
@@ -115,7 +92,7 @@ def _limit(arguments: dict[str, Any]) -> int:
 def tool_scrape(
     config: argparse.Namespace, arguments: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    url = _public_url(arguments)
+    url = public_url(arguments)
     response = _post(config, "/v1/scrape", {"url": url, "formats": ["markdown"]})
     data = response.get("data")
     if not isinstance(data, dict):

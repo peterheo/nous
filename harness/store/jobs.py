@@ -202,21 +202,8 @@ def schedule_maintenance(
     """Enqueue due summarize/consolidate/lifecycle work without creating duplicates."""
     scheduled = 0
     with transaction(database) as connection:
-        cutoff = (
-            (datetime.now(UTC) - timedelta(days=_DONE_RETENTION_DAYS))
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
-        # The latest consolidation payload is durable scheduling state; all
-        # other completed jobs become disposable after the retention window.
-        connection.execute(
-            "DELETE FROM jobs WHERE job_id IN ("
-            "SELECT job_id FROM jobs WHERE status = 'done' AND updated_at < ? "
-            "AND job_id != COALESCE(("
-            "  SELECT job_id FROM jobs WHERE kind = 'consolidate' "
-            "  ORDER BY created_at DESC, job_id DESC LIMIT 1"
-            "), '') ORDER BY updated_at, job_id LIMIT 1000)",
-            (cutoff,),
+        _prune_completed_in_transaction(
+            connection, older_than_days=_DONE_RETENTION_DAYS, limit=1_000
         )
         if lifecycle_enabled:
             cutoff = (
@@ -337,33 +324,48 @@ def complete(database: Database, job_id: str) -> None:
         )
 
 
-def prune_completed(
-    database: Database,
-    *,
-    older_than_days: int = _DONE_RETENTION_DAYS,
-    limit: int = 1_000,
+def _prune_completed_in_transaction(
+    connection: sqlite3.Connection, *, older_than_days: int, limit: int
 ) -> int:
-    """Delete one bounded batch of old completed jobs.
+    """Delete one bounded batch of old completed jobs on an open transaction.
 
     The latest consolidation payload is retained because maintenance uses its
     session count as scheduling state.
+
+    Connection-taking rather than `Database`-taking because `schedule_maintenance`
+    prunes as part of its own transaction, and `transaction()` opens a fresh
+    connection under `BEGIN IMMEDIATE` — calling the wrapper from inside one
+    would block on the write lock it already holds. Both callers shared this
+    statement by copy until 2026-08-19.
     """
     if older_than_days < 0 or limit <= 0:
         raise ValueError("invalid completed-job retention")
     cutoff = (
         (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat().replace("+00:00", "Z")
     )
-    with transaction(database) as connection:
-        cursor = connection.execute(
-            "DELETE FROM jobs WHERE job_id IN ("
-            "SELECT job_id FROM jobs WHERE status = 'done' AND updated_at < ? "
-            "AND job_id != COALESCE(("
-            "  SELECT job_id FROM jobs WHERE kind = 'consolidate' "
-            "  ORDER BY created_at DESC, job_id DESC LIMIT 1"
-            "), '') ORDER BY updated_at, job_id LIMIT ?)",
-            (cutoff, limit),
-        )
+    cursor = connection.execute(
+        "DELETE FROM jobs WHERE job_id IN ("
+        "SELECT job_id FROM jobs WHERE status = 'done' AND updated_at < ? "
+        "AND job_id != COALESCE(("
+        "  SELECT job_id FROM jobs WHERE kind = 'consolidate' "
+        "  ORDER BY created_at DESC, job_id DESC LIMIT 1"
+        "), '') ORDER BY updated_at, job_id LIMIT ?)",
+        (cutoff, limit),
+    )
     return cursor.rowcount
+
+
+def prune_completed(
+    database: Database,
+    *,
+    older_than_days: int = _DONE_RETENTION_DAYS,
+    limit: int = 1_000,
+) -> int:
+    """Delete one bounded batch of old completed jobs."""
+    with transaction(database) as connection:
+        return _prune_completed_in_transaction(
+            connection, older_than_days=older_than_days, limit=limit
+        )
 
 
 def requeue_running(database: Database) -> int:

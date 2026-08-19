@@ -14,6 +14,7 @@ code on their path.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -27,6 +28,7 @@ __all__ = [
     "base_origin",
     "clean_string",
     "encoded",
+    "public_url",
     "read_json",
     "read_no_content",
     "redact",
@@ -106,6 +108,39 @@ def required_string(arguments: dict[str, Any], name: str, maximum: int) -> str:
     value = arguments.get(name)
     if not isinstance(value, str) or not value.strip() or len(value) > maximum:
         raise BridgeError(f"invalid_argument:{name}")
+    return value
+
+
+def public_url(arguments: dict[str, Any], name: str = "url") -> str:
+    """Accept one caller-supplied URL that names a public internet host.
+
+    This is the bridges' half of the deny-by-default egress rule: a fetch tool
+    takes its target from model output, so without this a crafted URL turns a
+    bridge into a proxy for the loopback interface and the private ranges
+    around it. Literal addresses are checked with `is_global`, which rejects
+    loopback, link-local, private, and reserved ranges together; a name that is
+    not a literal is left to resolve, since the harness pins DNS on its own
+    side. `localhost` is refused by name because it is the one hostname
+    guaranteed to resolve inward.
+    """
+    value = required_string(arguments, name, 4096)
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise BridgeError(f"invalid_argument:{name}")
+    hostname = str(parsed.hostname).casefold()
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        raise BridgeError("private_target_denied")
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        raise BridgeError("private_target_denied")
     return value
 
 
