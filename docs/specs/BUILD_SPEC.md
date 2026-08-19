@@ -161,6 +161,7 @@ retrieval_k_lexical = 20
 retrieval_k_vector = 20
 rrf_k = 60
 max_injected = 8
+max_injected_external = 3   # null disables the cap (amendment 2026-08-18)
 # max_vector_distance omitted by default; set only after L2 calibration
 relevance_judge_enabled = false  # deployed true only after labeled calibration
 
@@ -585,6 +586,41 @@ against a context that includes core memory and retrieval.)
 absolute distance could not separate relevance. The optional distance floor
 remains available for future calibrated stacks; the deployed configuration
 uses binary admission. See `DECISIONS.md` and `PHASE2_GATES.md`.)
+
+(Amendment 2026-08-18 — corpus skew: steps 5 and 6. This is the Phase 7 §7
+"quiet corpus skew" risk row coming due, and it amends the two steps that row
+predicted would need revisiting.
+
+Step 5's source-trust rank MUST multiply the fused score rather than break
+ties within it: `score(m) = trust_weight(source_type) · Σ 1/(rrf_k + rank_i(m))`.
+The weights preserve the Phase 7 §6 hierarchy exactly — user_statement above
+tool_observation above external ingested content above system_inference above
+assistant_claim — and MUST be equal within a tier, so a corpus of one source
+type ranks precisely as it did before this amendment. Recency remains the
+tie-break below the weighted score. Rationale: with `rrf_k = 60` the entire
+k=20 ranking spans a score ratio of 61/80, so the tie-break could not fire on
+real data; 249 ingested rows against 57 human ones then answered "what is your
+name" with four article bylines.
+
+Step 6 gains `[memory].max_injected_external`, a bound on how many of the
+`max_injected` slots ingested external rows (`external_document`,
+`external_feed`, `external_calendar`) may take. Selection becomes two passes
+and MUST NOT reduce how many rows are injected: the first pass defers external
+rows over the cap, and the second offers exactly those deferred rows back, in
+fused order, for whatever slots the first left empty. A query whose only
+answers are ingested documents therefore fills every slot with them. The
+setting is a crowd-out bound, never a recall bound, and `null` restores the
+single-pass behavior above byte-for-byte. Both passes share one subject-dedup
+set and one token total; step 4's per-subject rule and step 3's hard filters
+are unchanged, and a deferred row claims no subject key.
+
+The judge of step 7 is unchanged in contract. Its prompt now states that a
+question about the assistant itself — its name, how the user addresses it, its
+persona, a standing instruction — is a personal recall question; the prompt
+had enumerated only facts about the user, and so could never admit the
+assistant's own stored name. Prompt text remains non-normative here: §6.2's
+verbatim rule governs the system prompt, not this one. Evidence, including the
+10-probe live-corpus recall measurement: `DECISIONS.md` 2026-08-18.)
 
 ### 6.4 Extraction Job (P2)
 

@@ -87,6 +87,12 @@ class MemorySettings(_Config):
     retrieval_k_vector: int = Field(default=20, gt=0)
     rrf_k: int = Field(default=60, gt=0)
     max_injected: int = Field(default=8, ge=0)
+    # How many of those slots ingested external content may hold before the
+    # rest of it is deferred to the backfill pass. None disables the cap and
+    # restores the single-pass selection exactly. It is a crowd-out limit, not
+    # a recall limit: unfilled slots are still handed back to the deferred
+    # external rows in fused order (§6.3 amendment 2026-08-18).
+    max_injected_external: int | None = Field(default=3, ge=0)
     max_vector_distance: float | None = Field(default=None, gt=0)
     relevance_judge_enabled: bool = False
 

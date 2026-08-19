@@ -8,13 +8,17 @@ all.
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from harness.agent.memory import retrieve_for_task
 from harness.config import AgentSettings, ContextSettings, MemorySettings
+from harness.ids import utc_now
 from harness.memory import retrieval
 from harness.memory.retrieval import provenance_label
 from harness.store import events, memories, tasks
+from harness.store import ingest as ingest_store
 
 TRACE = "trace_memory"
 
@@ -165,6 +169,81 @@ async def test_provenance_and_trust_tier_survive_retrieval(
 
     (scored,) = await search(database, fake_llm, "Project Alpha Postgres")
     assert retrieval.trust_tier(scored.memory) == tier
+
+
+# --------------------------------------------------------------------------
+# Corpus skew: what ingested content may displace (invariant 6)
+# --------------------------------------------------------------------------
+
+
+def ingested(database, value, subject):
+    """One external memory with the full provenance chain Phase 7 §5 requires."""
+    source = ingest_store.create_source(
+        database,
+        name=f"notes-{subject.replace('.', '-')}",
+        transport="web_fetch",
+        transport_ref=f"https://example.com/{subject}",
+        purpose="A page the operator ratified as a source",
+        schedule_id=None,
+        sensitivity_default="personal",
+        trace_id=TRACE,
+    )
+    item = ingest_store.record_item(
+        database,
+        source_id=source.source_id,
+        content_hash=hashlib.sha256(f"{subject}{value}".encode()).hexdigest(),
+        external_ref=f"https://example.com/{subject}",
+        seen_at=utc_now(),
+    ).item
+    return write(
+        database,
+        value,
+        subject=subject,
+        source_type="external_document",
+        confidence="inferred",
+        ingest_item_id=item.item_id,
+    ).memory
+
+
+def test_an_ingested_document_cannot_displace_a_user_statement_it_merely_outranked(database):
+    """Trust multiplies the fused score; it is not a tie-break that never
+    fires. A page the operator once asked Nous to read must not take the slot
+    of something the operator said, on the strength of a lexical accident —
+    the live corpus reached 249 ingested rows against 57 human ones and
+    'what is your name' returned four article bylines (DECISIONS.md
+    2026-08-18). Corroboration remains the way out: an external row matched by
+    BOTH arms still outranks a human row matched by one.
+    """
+    stated = write(database, "Falls Church, Virginia", subject="profile.home_city").memory
+    article = ingested(database, "Falls Church is a city in Virginia", "wikipedia.falls_church")
+
+    one_arm = retrieval.fuse_rankings([[article, stated]], rrf_k=60)
+    both_arms = retrieval.fuse_rankings([[article, stated], [article]], rrf_k=60)
+
+    assert [item.memory.memory_id for item in one_arm] == [stated.memory_id, article.memory_id]
+    assert [item.memory.memory_id for item in both_arms] == [article.memory_id, stated.memory_id]
+
+
+def test_the_external_injection_cap_defers_rows_and_never_leaves_a_slot_empty(database):
+    """The cap bounds crowd-out, not recall. Whatever it defers is offered
+    back once the rows it was protecting have been taken, so a question whose
+    only answers are ingested documents still fills every slot with them."""
+    stated = write(database, "I live in Falls Church", subject="profile.home_city").memory
+    documents = [
+        ingested(database, f"Document fact {index}", f"document.{index}") for index in range(4)
+    ]
+    scored = [retrieval.ScoredMemory(memory, 1.0) for memory in [stated, *documents]]
+
+    mixed = retrieval.select_injected(
+        scored, token_budget=4000, max_injected=3, max_injected_external=1
+    )
+    external_only = retrieval.select_injected(
+        scored[1:], token_budget=4000, max_injected=3, max_injected_external=1
+    )
+
+    assert [item.memory.memory_id for item in mixed][0] == stated.memory_id
+    assert len(mixed) == 3, "a deferred row must backfill the slot it was held out of"
+    assert len(external_only) == 3, "the cap must not bound a corpus with nothing else in it"
 
 
 # --------------------------------------------------------------------------

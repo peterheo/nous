@@ -26,7 +26,7 @@ _TRUST = {
     "external_calendar": 3,
     "user_statement": 4,
 }
-_EXTERNAL_SOURCE_TYPES = frozenset({"external_document", "external_feed", "external_calendar"})
+EXTERNAL_SOURCE_TYPES = frozenset({"external_document", "external_feed", "external_calendar"})
 PARTITIONS = ("personal", "work")
 
 
@@ -550,7 +550,7 @@ def write_candidate(
     now = utc_now()
     span_hash = source_span_hash(source_span)
     with transaction(database) as connection:
-        is_external = source_type in _EXTERNAL_SOURCE_TYPES
+        is_external = source_type in EXTERNAL_SOURCE_TYPES
         if is_external:
             if confidence != "inferred":
                 raise ValueError("external memory confidence cannot exceed inferred")
@@ -698,7 +698,7 @@ def write_external_candidate_in_transaction(
     non-injectable memory so a human can inspect its provenance. It never
     supersedes the human row.
     """
-    if source_type not in _EXTERNAL_SOURCE_TYPES:
+    if source_type not in EXTERNAL_SOURCE_TYPES:
         raise ValueError("external memory source type is required")
     item = connection.execute(
         "SELECT 1 FROM ingest_items WHERE item_id = ? AND tombstoned_at IS NULL",

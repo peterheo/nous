@@ -25,6 +25,24 @@ _SOURCE_TRUST = {
     "tool_observation": 4,
     "user_statement": 5,
 }
+# §6.3 amendment 2026-08-18: the trust hierarchy multiplies the fused score
+# instead of only breaking ties inside it. RRF scores are 1/(rrf_k + rank), so
+# with rrf_k=60 the whole k=20 ranking spans a ratio of 61/80 ≈ 0.76 — the
+# tie-break below could never fire on real data, and 249 ingested document
+# rows outranked the operator's own statements by lexical accident. At 0.55,
+# an external row must appear in BOTH arms to outrank a single-arm human fact,
+# which is the intended reading of Phase 7 §6's "observed, not confirmed".
+# Ordering WITHIN a tier is untouched, so a corpus of one source type ranks
+# exactly as it did before. Evidence: DECISIONS.md 2026-08-18.
+_SOURCE_WEIGHT = {
+    "assistant_claim": 0.35,
+    "system_inference": 0.45,
+    "external_document": 0.55,
+    "external_feed": 0.55,
+    "external_calendar": 0.55,
+    "tool_observation": 0.85,
+    "user_statement": 1.0,
+}
 _ALLOWED_SENSITIVITY = {"public", "personal"}
 _QUERY_TOKEN = re.compile(r"\w+", re.UNICODE)
 _MAX_PARALLEL_RETRIEVAL_READS = 4
@@ -126,7 +144,11 @@ RELEVANCE_PROMPT = (
     "nothing. Examples: 'Where do I work?' selects 'Capital One'; 'Why did I build "
     "you?' selects 'to help manage my life'; 'Where should I travel from Falls "
     "Church?' selects 'Lives in Falls Church' but not 'Wife is named Sarah'; 'I work "
-    "at Capital One' selects nothing. An empty list is correct when no memory is "
+    "at Capital One' selects nothing. A question about YOU — the assistant's "
+    "name, how the user addresses you, your persona, or a standing instruction "
+    "the user gave you — is also a personal recall question, because the user "
+    "chose those facts and stored them: 'What is your name?' selects the stored "
+    "assistant name. An empty list is correct when no memory is "
     "needed. Return only the required JSON object."
 )
 
@@ -327,7 +349,10 @@ def fuse_rankings(rankings: list[list[memories.Memory]], *, rrf_k: int) -> list[
             by_id[memory.memory_id] = memory
             scores[memory.memory_id] = scores.get(memory.memory_id, 0.0) + 1 / (rrf_k + rank)
 
-    fused = [ScoredMemory(by_id[memory_id], score) for memory_id, score in scores.items()]
+    fused = [
+        ScoredMemory(by_id[memory_id], score * _SOURCE_WEIGHT[by_id[memory_id].source_type])
+        for memory_id, score in scores.items()
+    ]
     return _sort_rankings(fused)
 
 
@@ -342,6 +367,73 @@ def _sort_rankings(fused: list[ScoredMemory]) -> list[ScoredMemory]:
     return fused
 
 
+def _passes_hard_filters(
+    memory: memories.Memory,
+    *,
+    subjects: set[str],
+    sensitivity: set[str],
+    partition: str,
+) -> bool:
+    """The §6.3 admission filters: eligibility only, never rank or budget."""
+    return not (
+        memory.tombstoned
+        or memory.valid_until is not None
+        or _is_expired(memory.expires_at)
+        # Only the enabled-gated sweep or an explicit operator action moves a
+        # row off 'active', so this filter is inert while [lifecycle].enabled
+        # is false (Phase 8 §6.1 exclusion).
+        or memory.lifecycle_status != "active"
+        # §6.4: retrieval and context assembly see one partition. Rows leave
+        # the default partition only by an explicit operator action or the
+        # enabled-gated control call, so this is inert while every shipped row
+        # is 'personal'.
+        or memory.partition != partition
+        or not memory.injection_allowed
+        or memory.sensitivity not in sensitivity
+        or memory.subject_key in subjects
+    )
+
+
+class _Selection:
+    """The rows taken so far, and every budget that decides whether one more
+    may be. It exists so both selection passes share one subject-dedup set and
+    one token total — two passes over separate state would inject a duplicate
+    subject or overspend the budget."""
+
+    def __init__(
+        self, *, token_budget: int, max_injected: int, sensitivity: set[str], partition: str
+    ) -> None:
+        self.taken: list[ScoredMemory] = []
+        self.subjects: set[str] = set()
+        self.used = 0
+        self._token_budget = token_budget
+        self._max_injected = max_injected
+        self._sensitivity = sensitivity
+        self._partition = partition
+
+    @property
+    def full(self) -> bool:
+        return len(self.taken) >= self._max_injected
+
+    def take(self, item: ScoredMemory) -> bool:
+        """Take the row if every hard filter and both budgets still allow it."""
+        memory = item.memory
+        if not _passes_hard_filters(
+            memory,
+            subjects=self.subjects,
+            sensitivity=self._sensitivity,
+            partition=self._partition,
+        ):
+            return False
+        cost = estimate_tokens(memory.value)
+        if self.used + cost > self._token_budget:
+            return False
+        self.taken.append(item)
+        self.subjects.add(memory.subject_key)
+        self.used += cost
+        return True
+
+
 def select_injected(
     scored: list[ScoredMemory],
     *,
@@ -349,43 +441,50 @@ def select_injected(
     max_injected: int,
     allowed_sensitivity: set[str] | None = None,
     partition: str = "personal",
+    max_injected_external: int | None = None,
 ) -> list[ScoredMemory]:
-    """Apply hard filters, per-subject deduplication, and output budgets."""
+    """Apply hard filters, per-subject deduplication, and output budgets.
+
+    Two passes, not one. The first honors ``max_injected_external`` and defers
+    the external rows over that cap; the second backfills whatever slots the
+    first left empty, in fused order, from exactly those deferred rows. The
+    cap is therefore a *crowd-out* limit and never a recall limit: a query
+    whose only answers are ingested documents still fills every slot with
+    them, while a query with human-sourced answers can no longer have them
+    displaced by a page the operator once asked Nous to read. §6.3 amendment
+    2026-08-18; the Phase 7 §7 "quiet corpus skew" risk, come due.
+    """
     if token_budget <= 0 or max_injected <= 0:
         return []
-    sensitivity = _ALLOWED_SENSITIVITY if allowed_sensitivity is None else allowed_sensitivity
-    selected: list[ScoredMemory] = []
-    subjects: set[str] = set()
-    used = 0
+    selection = _Selection(
+        token_budget=token_budget,
+        max_injected=max_injected,
+        sensitivity=(_ALLOWED_SENSITIVITY if allowed_sensitivity is None else allowed_sensitivity),
+        partition=partition,
+    )
+    deferred: list[ScoredMemory] = []
+    external = 0
     for item in scored:
-        memory = item.memory
-        if (
-            memory.tombstoned
-            or memory.valid_until is not None
-            or _is_expired(memory.expires_at)
-            # Only the enabled-gated sweep or an explicit operator action
-            # moves a row off 'active', so this filter is inert while
-            # [lifecycle].enabled is false (Phase 8 §6.1 exclusion).
-            or memory.lifecycle_status != "active"
-            # §6.4: retrieval and context assembly see one partition. Rows
-            # leave the default partition only by an explicit operator action
-            # or the enabled-gated control call, so this is inert while every
-            # shipped row is 'personal'.
-            or memory.partition != partition
-            or not memory.injection_allowed
-            or memory.sensitivity not in sensitivity
-            or memory.subject_key in subjects
-        ):
-            continue
-        cost = estimate_tokens(memory.value)
-        if used + cost > token_budget:
-            continue
-        selected.append(item)
-        subjects.add(memory.subject_key)
-        used += cost
-        if len(selected) >= max_injected:
+        if selection.full:
             break
-    return selected
+        is_external = item.memory.source_type in memories.EXTERNAL_SOURCE_TYPES
+        if is_external and max_injected_external is not None and external >= max_injected_external:
+            # Deferred, not dropped: pass two may still take it. It claims no
+            # subject key here, so it cannot dedup a later row out of pass one.
+            deferred.append(item)
+            continue
+        if selection.take(item) and is_external:
+            external += 1
+    if not deferred:
+        return selection.taken
+    for item in deferred:
+        if selection.full:
+            break
+        selection.take(item)
+    # A backfilled row was appended out of turn; the canonical fused order is
+    # what the judge preserves and what the context block renders, so restore
+    # it rather than leaving pass two's rows pinned to the end.
+    return _sort_rankings(selection.taken)
 
 
 def _fts_query(query: str) -> str:
@@ -517,6 +616,7 @@ async def search(
         partition=partition,
         token_budget=token_budget,
         max_injected=settings.max_injected,
+        max_injected_external=settings.max_injected_external,
         allowed_sensitivity=allowed_sensitivity,
     )
     if settings.relevance_judge_enabled:

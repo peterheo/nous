@@ -122,6 +122,12 @@ retrieval_k_lexical = 20
 retrieval_k_vector = 20
 rrf_k = 60
 max_injected = 8
+# How many of those 8 slots ingested external content may hold before the rest
+# is deferred to the backfill pass. Set on 2026-08-18, when the corpus reached
+# 249 ingested rows against 57 the operator had stated and a recall probe put
+# four article bylines in front of a fact he had asked Nous to remember. It
+# bounds crowd-out only: deferred rows still fill slots nothing else claims.
+max_injected_external = 3
 # Absolute vector distance did not separate the labeled relevant and
 # irrelevant pairs. The resident generation model therefore performs a
 # schema-constrained binary admission pass over the fused candidates.

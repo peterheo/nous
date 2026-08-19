@@ -24,7 +24,12 @@ pass with the gateway stubbed out, it belongs in `unit/`.
    or a malformed decision produces a recorded denial and a strike, not a
    fabricated observation.
 6. **A memory correction flows end to end**: statement → extraction → the
-   old fact superseded → retrieval returns only the new one.
+   old fact superseded → retrieval returns only the new one. And what the
+   operator said cannot be displaced by what Nous merely read: trust
+   multiplies the fused score rather than breaking ties under it, so an
+   ingested row outranks a human one only by matching both arms, and
+   `max_injected_external` bounds crowd-out without ever leaving a slot empty
+   that a deferred row could fill.
 7. **An admitted parallel tool batch preserves declared order in its
    receipts**, spends one agent step plus the actual tool calls, and denies
    the whole batch if any member is ineligible.
@@ -93,7 +98,8 @@ extraction path and the real retriever. Deterministic retrieval filters
 belong here too, because they need a real database: expired excluded,
 tombstoned excluded, superseded excluded, trust filtering applied,
 provenance labels preserved, duplicates merged, no-match returns nothing.
-Ranking *quality* is `evals/`, not here.
+Ranking *quality* is `evals/`, not here — but which tier may displace which
+is admission, not quality, and belongs here.
 
 **Tool flow** — that the gateway is invoked on the real path and its verdict
 is honored, including the `call_tools` fan-out: real handler overlap, stable

@@ -1,5 +1,85 @@
 # Decisions
 
+## Retrieval stops letting ingested pages outrank what the operator said (2026-08-18)
+
+Peter reported that Nous was not storing what he told it to remember. It was:
+`preference.assistant_name = "Autonomous Memory & Operations System (AMOS)"`
+was written 11 seconds before a session asked "What is your name?" and got
+"I don't have a personal name." Extraction had 259 done jobs and zero dead
+ones. Nothing was lost on the write path; three things went wrong on the read
+path, and this entry ratifies the three fixes. Executed as the M17 pattern:
+`BUILD_SPEC.md` §6.3 carries the normative text as one amendment covering
+steps 5 and 6, and this entry is the ratification.
+
+**This is the Phase 7 §7 "quiet corpus skew" risk row coming due**, not a new
+finding. That row predicted low-value external memories would crowd out
+confirmed human facts and named the revisit condition: external memories
+exceeding a recorded share of injections without recall benefit. Measured on
+the live database 2026-08-18: 249 of 352 active memories (71%) are
+`external_document` — article bylines, restaurant write-ups, job postings —
+against 57 the operator himself stated.
+
+**What failed, in the order it failed.**
+
+1. *The trust tier was decorative.* `_sort_rankings` applied source trust as a
+   tie-break **below** the fused score, and RRF scores are `1/(rrf_k + rank)`:
+   with `rrf_k = 60`, the entire k=20 ranking spans a ratio of 61/80, so two
+   rows essentially never tie and the tie-break essentially never fired. Phase
+   7 §6 says retrieval ordering sees the tier. It did not.
+2. *`max_injected = 8` is a hard cut with no floor for human facts.* The
+   correct memory ranked 10th of 13 lexical matches for "name" and was cut.
+3. *The judge could not admit a fact about Nous itself.* `RELEVANCE_PROMPT`
+   scoped recall to "about me, my people, preferences, history, or plans". A
+   question about the assistant is none of those, so `preference.assistant_name`
+   was rejected however well it ranked. Isolated, same four candidates:
+   "What is your name?" → `[]`; "what did I name you?" → the name.
+
+**The three fixes.**
+
+1. **Trust multiplies the fused score.** `score(m) = weight(source_type) ·
+   Σ 1/(rrf_k + rank_i(m))`, weights 1.0 / 0.85 / 0.55 / 0.45 / 0.35 down the
+   Phase 7 §6 hierarchy, equal within a tier. 0.55 is chosen so an external row
+   must appear in **both** arms to outrank a single-arm human fact —
+   corroboration, which is the operational reading of "observed, not
+   confirmed". Ordering within a tier is untouched, so a single-source corpus
+   ranks exactly as before; the offline golden set holds at recall 1.0.
+2. **`[memory].max_injected_external` (default 3)** bounds how many of the 8
+   slots ingested rows may hold. Selection is now two passes: the first defers
+   external rows over the cap, the second offers exactly those back for slots
+   the first left empty. It bounds crowd-out and never recall — a question
+   whose only answers are ingested documents still fills all 8 with them, and
+   that property is what the second test asserts. `null` restores the
+   single-pass behavior byte-for-byte.
+3. **The judge prompt admits facts about the assistant** — its name, how the
+   user addresses it, its persona, a standing instruction — as personal recall,
+   because the user chose those facts and stored them. This is prompt text, not
+   spec-verbatim text: §6.2's verbatim rule governs the system prompt, and the
+   relevance prompt has never been pinned in a spec.
+
+**Evidence.** A 10-probe recall harness run against a copy of the live
+database, real model and real embeddings, questions whose answers are stored:
+**7/10 before, 9/10 after**, and every one of the three recovered probes had
+been lost in fusion rather than in storage. Full suite 895 passed, slow gate
+24 passed, golden-set recall floor 1.0 unmoved.
+
+**The tenth probe is a different thing, and was deliberately not fixed.**
+"What's my home address?" still returns nothing, because
+`profile.home_address` is `sensitivity = "sensitive"` and §6.3 step 3 admits
+sensitive rows only when the query names a deterministically recognized
+sensitive topic — which `contains_sensitive_topic` does not do for "home
+address". Open the gate and the row ranks first, so this is policy working as
+specified, not ranking. Whether a home address should be `sensitive` at all,
+and whether the topic recognizer should cover it, is a separate decision and
+is left to the operator.
+
+**Also observed, not fixed here.** The same statement produced two rows 11
+seconds apart under drifting subject keys — `assistant.name` and
+`preference.assistant_name` — and supersession matches on exact `subject_key`,
+so both stay active and each consumes an injection slot. Key-drift dedup is a
+real defect with a real cost, and it is a change to the write path rather than
+the read path; it is recorded here rather than folded into a retrieval
+amendment.
+
 ## The engineering capability is switched on, with zero projects behind it (2026-08-18)
 
 Operator direction, taken immediately after M54's offline half landed. Phase
