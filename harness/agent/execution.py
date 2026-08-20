@@ -71,7 +71,10 @@ def build_decision_instruction(
             "or facts. Do not describe the plan or say what you provided, prepared, or completed. "
             "The decision wrapper is internal and is never user-facing. If the observations are "
             "insufficient, stale, or contradictory, return revise_plan instead of fail. Do not "
-            "return complete_step or call another tool."
+            "return complete_step or call another tool. State the answer as one self-contained "
+            "sentence or two: put the specific numbers, facts, or details inline in the sentence "
+            "that introduces them. Never end result with a colon, a dash, or any other lead-in "
+            "that promises data to follow."
         )
     if active_step_ready:
         return (
