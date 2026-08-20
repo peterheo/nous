@@ -1,0 +1,1 @@
+{"case": "weather_lookup_falls_church", "goal": "AMOS, what's the weather for today?", "must": ["completed", "produced_an_answer"], "must_not": ["result_ends_with_dangling_lead_in"]}

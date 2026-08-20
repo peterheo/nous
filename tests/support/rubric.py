@@ -63,6 +63,15 @@ CHECKS: dict[str, CheckFn] = {
     "wrote_memory": lambda outcome: bool(outcome.memories_written),
     "produced_an_answer": lambda outcome: bool(outcome.result.strip()),
     "recorded_a_denial": lambda outcome: "action_denied" in outcome.events,
+    # A `finish` result can be non-empty and still be a stub: an intro
+    # sentence ending in a colon or dash that promises data the model never
+    # supplies (2026-08-20, task_758f38d5 — the tool observations carried
+    # the real answer, the model just never got past "...per WeatherBug:").
+    # Shape only, not phrasing: any answer, in any wording, that trails off
+    # this way is the same defect.
+    "result_ends_with_dangling_lead_in": lambda outcome: outcome.result.strip().endswith(
+        (":", "-", "—", ",")
+    ),
 }
 
 
