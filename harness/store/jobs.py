@@ -191,6 +191,27 @@ def requeue(database: Database, job_id: str) -> Job:
     return _from_row(requeued)
 
 
+def _enqueue_periodic_in_transaction(
+    connection: sqlite3.Connection, *, kind: str, interval_s: int
+) -> int:
+    """Enqueue a payload-free periodic job unless one is live or ran inside the interval.
+
+    Returns how many were enqueued, so the caller's count is the sum of what
+    each cadence did. The `queued`/`running` half is what keeps a slow job from
+    being scheduled twice; the timestamp half is the cadence itself.
+    """
+    cutoff = (datetime.now(UTC) - timedelta(seconds=interval_s)).isoformat().replace("+00:00", "Z")
+    recent = connection.execute(
+        "SELECT 1 FROM jobs WHERE kind = ? AND "
+        "(status IN ('queued', 'running') OR updated_at > ?) LIMIT 1",
+        (kind, cutoff),
+    ).fetchone()
+    if recent is not None:
+        return 0
+    enqueue_in_transaction(connection, kind=kind, payload={})
+    return 1
+
+
 def schedule_maintenance(
     database: Database,
     *,
@@ -198,27 +219,25 @@ def schedule_maintenance(
     consolidation_trigger_sessions: int,
     lifecycle_enabled: bool = False,
     lifecycle_sweep_interval_s: int = 86_400,
+    reflection_enabled: bool = False,
+    posture_computation_interval_s: int = 604_800,
 ) -> int:
-    """Enqueue due summarize/consolidate/lifecycle work without creating duplicates."""
+    """Enqueue due summarize/consolidate/lifecycle/posture work without duplicates."""
     scheduled = 0
     with transaction(database) as connection:
         _prune_completed_in_transaction(
             connection, older_than_days=_DONE_RETENTION_DAYS, limit=1_000
         )
         if lifecycle_enabled:
-            cutoff = (
-                (datetime.now(UTC) - timedelta(seconds=lifecycle_sweep_interval_s))
-                .isoformat()
-                .replace("+00:00", "Z")
+            scheduled += _enqueue_periodic_in_transaction(
+                connection, kind="lifecycle_sweep", interval_s=lifecycle_sweep_interval_s
             )
-            recent_sweep = connection.execute(
-                "SELECT 1 FROM jobs WHERE kind = 'lifecycle_sweep' AND "
-                "(status IN ('queued', 'running') OR updated_at > ?) LIMIT 1",
-                (cutoff,),
-            ).fetchone()
-            if recent_sweep is None:
-                enqueue_in_transaction(connection, kind="lifecycle_sweep", payload={})
-                scheduled += 1
+        if reflection_enabled:
+            scheduled += _enqueue_periodic_in_transaction(
+                connection,
+                kind="posture_computation",
+                interval_s=posture_computation_interval_s,
+            )
         active_rows = connection.execute(
             "SELECT kind, payload FROM jobs WHERE status IN ('queued', 'running') "
             "AND kind IN ('summarize', 'consolidate')"

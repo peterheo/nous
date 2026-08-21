@@ -298,6 +298,9 @@ class ReflectionSettings(_Config):
 
     enabled: bool = False
     posture_cadence_days: int = Field(default=7, gt=0)
+    # How often the worker enqueues the posture computation, in seconds. Kept
+    # separate from the cadence above, which is what the report measures against.
+    posture_computation_interval_s: int = Field(default=604_800, gt=0)
     draft_max_bytes: int = Field(default=65536, gt=0)
     # Composition is refused past this, so an unread inventory stops the machine
     # producing more of what nobody has read yet.

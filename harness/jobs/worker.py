@@ -15,6 +15,7 @@ from harness.config import (
     InitiativeSettings,
     LifecycleSettings,
     MemorySettings,
+    ReflectionSettings,
     ScheduleSettings,
 )
 from harness.diagnostics import describe_error, get_logger
@@ -101,6 +102,7 @@ class Worker:
         scheduled_budget_defaults: dict[str, int] | None = None,
         schedule_clock=None,
         lifecycle_settings: LifecycleSettings | None = None,
+        reflection_settings: ReflectionSettings | None = None,
         initiative_settings: InitiativeSettings | None = None,
         maintenance_interval_s: float = 0.0,
         retry_backoff_s: float = 0.0,
@@ -129,6 +131,7 @@ class Worker:
         self.scheduled_budget_defaults = scheduled_budget_defaults
         self.schedule_clock = schedule_clock
         self.lifecycle_settings = lifecycle_settings
+        self.reflection_settings = reflection_settings
         self.initiative_settings = initiative_settings
         self.maintenance_interval_s = maintenance_interval_s
         self.retry_backoff_s = retry_backoff_s
@@ -151,6 +154,7 @@ class Worker:
             registry=self.agent_registry,
             artifact_memory_settings=self.artifact_memory_settings,
             lifecycle_settings=self.lifecycle_settings,
+            reflection_settings=self.reflection_settings,
             embedding_dimension=self.embedding_dimension,
             embedding_document_prefix=self.embedding_document_prefix,
             recent_turn_budget=self.recent_turn_budget,
@@ -330,6 +334,9 @@ class Worker:
             and self.consolidation_trigger_sessions is not None
             and self._maintenance_is_due()
         ):
+            # Unconfigured reflection is the disabled default, so the interval
+            # is always readable and the enabled flag still gates the enqueue.
+            reflection_settings = self.reflection_settings or ReflectionSettings()
             jobs.schedule_maintenance(
                 self.database,
                 recent_turn_budget=self.recent_turn_budget,
@@ -337,6 +344,8 @@ class Worker:
                 lifecycle_enabled=(
                     self.lifecycle_settings is not None and self.lifecycle_settings.enabled
                 ),
+                reflection_enabled=reflection_settings.enabled,
+                posture_computation_interval_s=(reflection_settings.posture_computation_interval_s),
             )
         job = jobs.claim_next(self.database, kinds=set(handlers.HANDLED_KINDS))
         if job is None:

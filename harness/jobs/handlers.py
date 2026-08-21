@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from harness.config import ArtifactMemorySettings, LifecycleSettings
+from harness.config import ArtifactMemorySettings, LifecycleSettings, ReflectionSettings
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
 from harness.memory.extraction import extract_job
@@ -40,6 +40,7 @@ class JobDeps:
     registry: ToolRegistry | None
     artifact_memory_settings: ArtifactMemorySettings | None
     lifecycle_settings: LifecycleSettings | None
+    reflection_settings: ReflectionSettings | None
     embedding_dimension: int
     embedding_document_prefix: str
     recent_turn_budget: int | None
@@ -49,6 +50,10 @@ class JobDeps:
     @property
     def lifecycle_enabled(self) -> bool:
         return self.lifecycle_settings is not None and self.lifecycle_settings.enabled
+
+    @property
+    def reflection_enabled(self) -> bool:
+        return self.reflection_settings is not None and self.reflection_settings.enabled
 
 
 JobHandler = Callable[[JobDeps, jobs.Job, str], Awaitable[None]]
@@ -104,6 +109,20 @@ async def handle_lifecycle_sweep(deps: JobDeps, job: jobs.Job, trace_id: str) ->
     sweep(deps.database, trace_id=trace_id)
 
 
+async def handle_posture_computation(deps: JobDeps, job: jobs.Job, trace_id: str) -> None:
+    # A leftover queued computation after the operator disables reflection
+    # completes as a no-op, like the lifecycle sweep above.
+    if not deps.reflection_enabled:
+        return
+    assert deps.reflection_settings is not None  # reflection_enabled implies it
+    from harness.reflection.posture import compute_posture
+
+    # The `posture_computed` event is the whole notification path for now: a
+    # governance_digest needs a task and action context (Phase 11), so the
+    # operator reads crossings through `python -m harness.cli.reflection list`.
+    compute_posture(deps.database, settings=deps.reflection_settings, trace_id=trace_id)
+
+
 async def handle_embed(deps: JobDeps, job: jobs.Job, trace_id: str) -> None:
     memory_id = str(job.payload["memory_id"])
     memory = memories.get(deps.database, memory_id)
@@ -151,6 +170,7 @@ HANDLERS: MappingProxyType[str, JobHandler] = MappingProxyType(
         "distill_answer": handle_distill_answer,
         "extract": handle_extract,
         "lifecycle_sweep": handle_lifecycle_sweep,
+        "posture_computation": handle_posture_computation,
         "embed": handle_embed,
         "summarize": handle_summarize,
         "consolidate": handle_consolidate,

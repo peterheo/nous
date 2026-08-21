@@ -155,6 +155,7 @@ def build_services(
         schedule_settings=settings.schedules,
         scheduled_budget_defaults=settings.scheduled_budget_snapshot(),
         lifecycle_settings=settings.lifecycle,
+        reflection_settings=settings.reflection,
         initiative_settings=settings.initiative,
         maintenance_interval_s=settings.jobs.maintenance_interval_s,
     )
