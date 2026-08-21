@@ -328,3 +328,11 @@ quiet_hours = ["22:30", "07:30"]
 global_daily_budget = 6
 default_class_daily_budget = 2
 inbox_retention_days = 90
+
+[reflection]
+# Phase 12 enabled 2026-08-21 by operator direction. All numeric thresholds
+# are provisional placeholders pending confirm-or-replace with real data.
+enabled = true
+posture_cadence_days = 7
+draft_max_bytes = 65536
+max_open_drafts = 5

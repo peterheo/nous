@@ -1,5 +1,35 @@
 # Decisions
 
+## Phase 12 reflection switched on, thresholds still provisional (2026-08-21)
+
+`[reflection].enabled` moves false → true by operator direction, the same day
+the phase landed dormant under the entry-gate waiver recorded below.
+
+**The thresholds are unconfirmed.** `posture_cadence_days = 7`,
+`draft_max_bytes = 65536`, and `max_open_drafts = 5` are the spec's provisional
+placeholders, carried into `config.toml` unchanged. The waiver below declares
+the confirm-or-replace re-ratification owed *before* the switch is set true;
+the operator has instead set it true first and deferred that duty to before the
+first watch row is registered. This entry is the record of that ordering, not a
+claim the duty is discharged. Until it is, no watch exists for a threshold to
+govern, so nothing runs against an unconfirmed number.
+
+**What true means.** The machinery is registered and answers; it does not act.
+The database holds zero watch rows and zero drafts, so the phase evaluates
+nothing and drafts nothing today. Registering the first watch is the next
+operator act, and it is gated on the confirm-or-replace above.
+
+**What is unchanged.** Phase 12 amends zero stop lines, so nothing forbidden
+yesterday is permitted now. A drafted memo remains inert prose in the agent
+workspace that only the operator moves out, by hand. The clerical-burden log
+started 2026-08-21 keeps running and its ≥ 30-day window still closes
+2026-09-20; if it closes on a trivial burden that is evidence against the phase
+and is to be recorded as such.
+
+**This is not a Phase 4 §7 activation.** The Part II sophistication ledger is
+untouched in authority. Every crossing still requires the full §7.1 protocol,
+human-executed, before any code.
+
 ## Phase 12 entry gate waived; reflective governance is built dormant (2026-08-21)
 
 The operator directed Phase 12 to be implemented and the §0 entry gate bypassed.
