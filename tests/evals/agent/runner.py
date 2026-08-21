@@ -19,6 +19,9 @@ import httpx
 from tests.support.rubric import Rubric, RunOutcome, evaluate, rubric_from
 
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "expired"}
+# `waiting_for_user` is not terminal, but the case has demonstrated its behavior
+# by the time a task asks — so the eval stops polling there too.
+STOP_STATUSES = TERMINAL_STATUSES | {"waiting_for_user"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +51,7 @@ def load_cases(path: Path) -> list[GoldenCase]:
 def run_case_live(
     case: GoldenCase, *, base_url: str, token: str, timeout_s: float = 90.0
 ) -> RunOutcome:
-    """Originate the case's goal as a real task and poll it to a terminal status."""
+    """Originate the case's goal as a real task and poll it to a stopping status."""
     headers = {"authorization": f"Bearer {token}"}
     created = httpx.post(
         f"{base_url}/task", headers=headers, json={"goal": case.goal}, timeout=30.0
@@ -62,16 +65,18 @@ def run_case_live(
         response = httpx.get(f"{base_url}/task/{task_id}", headers=headers, timeout=30.0)
         response.raise_for_status()
         detail = response.json()
-        if detail["task"]["status"] in TERMINAL_STATUSES:
+        if detail["task"]["status"] in STOP_STATUSES:
             break
         time.sleep(2.0)
 
     task = detail.get("task", {})
+    status = task.get("status", "running")
     tools_called = tuple(action["tool_id"] for action in detail.get("actions", []))
     return RunOutcome(
         tools_called=tools_called,
-        status=task.get("status", "running"),
+        status=status,
         result=task.get("result") or "",
+        decisions=("ask_user",) if status == "waiting_for_user" else (),
     )
 
 
