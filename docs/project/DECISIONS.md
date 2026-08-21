@@ -1,5 +1,68 @@
 # Decisions
 
+## Phase 12 entry gate waived; reflective governance is built dormant (2026-08-21)
+
+The operator directed Phase 12 to be implemented and the §0 entry gate bypassed.
+`BUILD_SPEC_PHASE12.md` §0 reserves exactly this move to "a future recorded
+operator decision"; this entry is that record, and it is M46's re-ratification.
+The spec's STATUS block is left as written — the waiver lives here, not in the
+spec. The direction is a governance decision, not a claim that the gate passed.
+
+**Item by item.**
+
+1. *Prior suite and posture reports green; `RISKS.md` reviewed.* **Met.** The
+   suite is green and the three rows this entry adds are the review.
+2. *Clerical burden measured over the prior ≥ 30 days, with at least one real
+   instance of a trigger or review noticed late.* **Not met.**
+   `build_history/phase12/planning/CLERICAL_BURDEN_LOG.md` started its clock on
+   2026-08-21 — the same day as this waiver — so the window cannot close before
+   2026-09-20 and holds zero rows today. There is no priced burden and no
+   recorded late notice.
+3. *At least one Phase 4 §7 trigger has genuinely fired.* **Not met.** No §7
+   trigger has fired in the project's history, ever. The weaker claim the gate
+   permits in its place is the honest one: the pipeline is being built against a
+   predicted burden rather than an observed crossing.
+4. *M46 governance record complete; operator re-ratification.* This entry, the
+   three `RISKS.md` rows, the `CLAUDE.md` posture amendment, and
+   `build_history/phase12/planning/PHASE12_ENTRY_EVIDENCE.md`.
+
+Items 2 and 3 are waived. Neither is marked satisfied anywhere.
+
+**What bounds the risk, since the gate does not.** Phase 12 amends **zero** stop
+lines — §0.2 is empty by design, and the spec says outright that a milestone
+appearing to need one is misdesigned. So no existing behavior changes: nothing
+that was forbidden yesterday is permitted today, and the phase must be buildable
+entirely inside authority the system already has or it is the wrong phase. Model
+text still becomes nothing. A drafted memo is inert prose in the agent
+workspace; only the operator moves content out of it, by hand, outside the
+harness. Metric computation stays infrastructure — the model narrates numbers
+the generators hand it (§0.3) and never computes or adjusts one. The landing is
+dormant: `[reflection].enabled = false` and zero shipped watch rows, so
+enabling the feature and creating the first watch remain two further operator
+acts.
+
+**The clerical-burden log keeps running.** The measurement does not stop because
+the gate was waived; the log is the thing that will later say whether the phase
+was worth building, and it can only say so if it is still being filled in. If
+the ≥ 30-day window closes on a trivial burden, that is evidence against the
+phase and must be recorded as such rather than explained away.
+
+**This is not a Phase 4 §7 activation.** The Part II sophistication ledger is
+untouched in authority. Phase 12 makes it *watched* — machine evaluation and
+late-notice protection on recorded triggers — and every crossing still requires
+the full §7.1 protocol, human-executed, before any code. The §7 ledger itself is
+not edited by this entry.
+
+**Still owed.** Every numeric threshold in `BUILD_SPEC_PHASE12.md` remains a
+provisional placeholder. The confirm-or-replace re-ratification against real
+clerical-burden evidence is owed before `[reflection].enabled` is ever set true,
+in the same shape as the 2026-07-24 Phase 8 waiver's re-validation duty.
+
+**The declined alternative** remains the current state: the operator doing all
+clerical governance by hand, forever. It is fully workable and the available
+evidence favors it, since the burden it costs has not yet been priced. The
+operator knowingly chose to build the closed, dormant machinery now.
+
 ## The transition table is completed rather than bypassed (2026-08-19)
 
 A refactoring pass over the store found that `LEGAL_TRANSITIONS` in

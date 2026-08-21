@@ -39,6 +39,14 @@ CONTRACTS = {
         ("task", "deadline", "status"),
         False,
     ),
+    "governance_digest": ClassContract(
+        "governance_digest",
+        "Periodic governance summary: posture results, crossed triggers, due reviews, open drafts",
+        ("posture", "watches", "drafts"),
+        # Phase 12 §0.3: the digest is the inventory, rendered deterministically.
+        # A narrative field here would be model prose about governance state.
+        False,
+    ),
 }
 PRIORITIES = frozenset({"digest", "timely"})
 

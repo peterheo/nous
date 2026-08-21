@@ -289,6 +289,21 @@ class InitiativeSettings(_Config):
         return self
 
 
+class ReflectionSettings(_Config):
+    """Phase 12 §4. Dormant landing: zero shipped watch rows.
+
+    Every number here is a provisional placeholder until the M46 re-ratification
+    confirms or replaces it (spec header).
+    """
+
+    enabled: bool = False
+    posture_cadence_days: int = Field(default=7, gt=0)
+    draft_max_bytes: int = Field(default=65536, gt=0)
+    # Composition is refused past this, so an unread inventory stops the machine
+    # producing more of what nobody has read yet.
+    max_open_drafts: int = Field(default=5, gt=0)
+
+
 class ChatSettings(_Config):
     """Whether a chat turn may start a task (DECISIONS.md 2026-08-09).
 
@@ -353,6 +368,7 @@ class Settings(_Config):
     lifecycle: LifecycleSettings = LifecycleSettings()
     grants: GrantsSettings = GrantsSettings()
     initiative: InitiativeSettings = InitiativeSettings()
+    reflection: ReflectionSettings = ReflectionSettings()
     artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
     code: CodeSettings = CodeSettings()
 

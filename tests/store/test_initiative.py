@@ -222,7 +222,10 @@ def test_every_candidate_class_renders_from_fixture_records(database, class_id):
 
     assert message.class_id == class_id
     assert message.source_refs == [task.task_id, action.action_id]
-    assert task.goal in message.content
+    if class_id != "governance_digest":
+        # The Phase 12 digest carries the governance inventory rather than the
+        # task skeleton, so it names its sources without quoting the goal.
+        assert task.goal in message.content
 
 
 @pytest.mark.asyncio

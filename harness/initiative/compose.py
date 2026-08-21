@@ -25,11 +25,24 @@ _TITLES = {
     "contradiction_review": "Contradiction review",
     "parked_action_reminder": "Scheduled action reminder",
     "deadline_warning": "Task deadline warning",
+    "governance_digest": "Governance digest",
 }
 
 
 def _render(source: initiative.CompositionSource, narrative: str | None = None) -> str:
     classes.contract(source.class_id)
+    if source.class_id == "governance_digest":
+        # Phase 12 §6.3: the digest carries the inventory and nothing else, so
+        # it renders on its own and never picks up the task skeleton or a
+        # narrative field.
+        lines = [
+            _TITLES[source.class_id],
+            f"Posture: {source.task_status}",
+        ]
+        if source.external:
+            lines.insert(1, "[UNTRUSTED EXTERNAL CONTENT]")
+        lines.append(f"Sources: {source.task_id}, {source.action_id}")
+        return "\n".join(lines)
     lines = [
         _TITLES[source.class_id],
         f"Task: {source.goal}",

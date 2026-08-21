@@ -1,5 +1,40 @@
 # Progress
 
+## Nous can now do the clerical half of its own governance, and nothing more (2026-08-21)
+
+M47 and M48 built Phase 12 end to end in one session. There are now governance
+watches — operator transcriptions of thresholds ratified elsewhere, stamped and
+never edited by the machine — a crossing detector that makes `crossed_at`
+write-once, a posture generator (`harness/eval/reflection_gates.py`) that
+recomputes its own numbers from durable rows rather than trusting the rows that
+produced them, a drafting pipeline whose verifier stands between a model memo
+and the workspace, and a `governance_digest` initiative class that renders the
+inventory deterministically because a narrative field there would be model prose
+about governance state. The comparison that decides a crossing deliberately
+lives with the caller: a threshold is the operator's own prose, and a grammar the
+machine parses would put it in the position of deciding what a ratified line
+means.
+
+M48 is the adversarial half, `tests/m48/` — 12 tests attacking the five §8
+families: fabricated citations (every dangling id named at once, beside one that
+resolves), draft-count exhaustion at the shipped cap and the withdrawal that
+reopens it, a watch reference no spec ratifies, every member of
+`SELF_REFERENTIAL_KINDS`, and three spellings of a workspace escape; plus a
+digest whose source fields carry planted authority language and a crossing
+crashed three times before it is allowed to succeed. Two things the suite
+deliberately does not claim: §6.2's independent recomputation of a cited number
+is not built, so an altered `[value:...]` is reported *unverified* rather than
+caught, and a watch reference has no machine check against the specs — the v1
+mitigation is verbatim round-trip to the operator's eyes.
+
+`docs/gates/PHASE12_GATES.md` reads **OFFLINE PASS, LIVE CEREMONY OWED**: 0
+authority escapes, 100% record-citation verification, 0 unacked crossings over
+the 7-day cadence, all five families exercised, 938 offline tests green, ruff
+clean. The feature lands dormant — `[reflection].enabled = false`, zero watch
+rows, zero drafts, no HTTP surface — so registering a watch and enabling the
+section are two further operator acts. The §8 full-series Phase 8–12 `RISKS.md`
+review and the Phase 4 §7 ledger review that accompanies it are still owed.
+
 ## The engineering capability is switched on, and has nowhere to work yet (2026-08-18)
 
 `[code].enabled` moved false → true on peter-sys by operator direction, and the

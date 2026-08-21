@@ -176,7 +176,7 @@ attached.
 | 9 grants | live; gate waived 2026-08-05 | spec §9 |
 | 10 | unbuilt — amendments inoperative | do not build |
 | 11 initiative | live 2026-08-07, one class ratified; relay delivery with content ratified 2026-08-09 (§0.2), adapter rebuild pending | spec §9 |
-| 12 | unbuilt — amendments inoperative | do not build |
+| 12 reflective governance | building; gate waived 2026-08-21 — items 2 (≥30-day clerical burden, clock started the same day) and 3 (no §7 trigger has ever fired) unmet. Amends **zero** stop lines (§0.2 is empty); lands dormant (`[reflection].enabled = false`, zero watch rows); threshold re-ratification owed before enablement | spec §9 |
 | Mobile MB1–MB4 | built 2026-08-08; MB5 voice + hardening implemented, physical ceremonies pending | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
 | Mobile MB6 | built 2026-08-09 — no pairing (build-time credential), conversation sessions, interface rebuild; ceremonies pending | `BUILD_SPEC_MOBILE.md` §0.2, §6.5a, §9 |
 | Mobile MB7 | built 2026-08-09 — app creates tasks (`POST /task`, already companion-classed); no harness change, §0.2 untouched | `BUILD_SPEC_MOBILE.md` §5.1, §9 |
