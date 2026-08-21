@@ -19,6 +19,7 @@ _MIGRATIONS = Path(__file__).with_name("migrations")
 @dataclass(frozen=True, slots=True)
 class Database:
     path: Path
+    extension_path: str
 
     def __init__(self, path: str | Path) -> None:
         resolved = Path(path)
@@ -26,12 +27,15 @@ class Database:
         # fresh connection, so this was a filesystem syscall on every read.
         resolved.parent.mkdir(parents=True, exist_ok=True)
         object.__setattr__(self, "path", resolved)
+        # Same reason: sqlite_vec.load() re-resolves the extension path on every
+        # call. Resolve it once and hand connect() the literal path.
+        object.__setattr__(self, "extension_path", sqlite_vec.loadable_path())
 
     def connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.enable_load_extension(True)
-        sqlite_vec.load(connection)
+        connection.load_extension(self.extension_path)
         connection.enable_load_extension(False)
         connection.execute("PRAGMA foreign_keys=ON")
         return connection

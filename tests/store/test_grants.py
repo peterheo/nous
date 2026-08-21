@@ -31,7 +31,10 @@ def _record_action(
     requires_confirmation=True,
     complete=True,
 ):
-    monkeypatch.setattr(tasks, "utc_now", lambda: created_at)
+    # The clock is faked in every module that stamps a row on this path:
+    # task creation, the plan revision, and the action itself.
+    for module in ("tasks", "plans", "actions"):
+        monkeypatch.setattr(f"harness.store.{module}.utc_now", lambda: created_at)
     task = tasks.create(database, goal="Exercise a tool", budgets=BUDGETS, trace_id=TRACE)
     tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
     tasks.commit_plan(

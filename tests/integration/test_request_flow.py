@@ -323,7 +323,8 @@ def test_grant_evidence_surface_is_operator_only_inert_and_value_opaque(
     action_ids = []
     for day in (10, 11):
         now = f"2026-07-{day}T00:00:00Z"
-        monkeypatch.setattr(tasks, "utc_now", lambda value=now: value)
+        for module in ("tasks", "plans", "actions"):
+            monkeypatch.setattr(f"harness.store.{module}.utc_now", lambda value=now: value)
         task = tasks.create(
             database,
             goal="List the calendar",
