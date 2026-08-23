@@ -67,14 +67,35 @@ Return only data matching the extraction schema."""
 
 # Appended after the verbatim §18.2 contract; deterministic-filter guidance
 # added in the post-M7 extraction-precision iteration (see DECISIONS.md).
+# Rewritten 2026-08-21 (DECISIONS.md) to stop the closing hedge from
+# swallowing ordinary user statements and to make interrogative-sentence
+# facts extractable instead of reflexively withheld.
 EXTRACTION_GUIDANCE = """Additional strict rules:
-- Greetings, thanks, acknowledgements, chit-chat, and requests to continue
-  are not durable memories; for such turns return {"memories": []}.
-- A request or question may reveal a durable fact through the user's own
-  wording. Extract such a fact only when it is directly presupposed by that
-  wording, label it evidence_kind="presupposition" and confidence="inferred".
-  Example: "schedule my therapy session with Dr. Lee" may support an inferred
-  therapy-provider relationship. It does not prove recurring appointments.
+- Extract durable first-person facts the user states about themselves:
+  preferences and constraints (diet, allergies, tools, working hours), stable
+  attributes and relationships, plans and budgets they have decided on,
+  projects and skills they are working on, and corrections to any of these.
+- A sentence that ends in a question mark can still assert a fact about the
+  user in the user's own words; extract it, with
+  evidence_kind="presupposition" and confidence="inferred". The question mark
+  decides the label, never whether to extract. This does not prove recurring
+  appointments. Example: "schedule my therapy session with Dr. Lee" may
+  support an inferred therapy-provider relationship, but not a recurring one.
+- source_span must be copied out of the user's text character for character,
+  including punctuation, dashes, and apostrophes. If it cannot be copied
+  exactly, omit that candidate.
+- Worked examples:
+  - "I'm vegetarian — will that be hard in Japan?" -> subject_key
+    "preference.diet", value "vegetarian", source_span "I'm vegetarian",
+    evidence_kind="presupposition", confidence="inferred",
+    sensitivity="personal".
+  - "My budget is about $3000 for 10 days, not including flights." ->
+    subject_key like "trip.japan.budget", value restating the span (about
+    $3000 for 10 days, not including flights), evidence_kind="statement",
+    confidence="explicit", sensitivity="personal".
+  - "I've been trying to learn to make fresh pasta." -> subject_key like
+    "interest.cooking.pasta", value restating the span, evidence_kind=
+    "statement", confidence="explicit".
 - Use evidence_kind="statement" for a declarative assertion and
   evidence_kind="request" only for a durable decision or commitment directly
   made by the request. Do not store the transient mechanics of an ordinary
@@ -92,8 +113,14 @@ EXTRACTION_GUIDANCE = """Additional strict rules:
   subject, like profile.home_city, preference.tea, or project.codename.
   Never use a generic key like "user" or "info"; restating the same
   subject later must produce the same key.
-- When in doubt, return {"memories": []}. An empty result is correct for
-  most turns."""
+- Greetings, thanks, acknowledgements, chit-chat, and requests to continue
+  are not durable memories; for such turns return {"memories": []}. A
+  greeting, thanks, or acknowledgement is chit-chat; a question is not.
+- An empty result is correct for a turn that only greets, thanks,
+  acknowledges, or asks Nous to do something with no fact about the user in
+  it. A turn in which the user states something about themselves, their
+  preferences, their constraints, their plans, or their projects is not such
+  a turn. Residual doubt drops that candidate, not the whole turn."""
 
 # Phase 8 §6.1: with the lifecycle enabled, the extraction call gains exactly
 # one enum field for the ambiguous residue that the deterministic date and
@@ -227,6 +254,8 @@ class ExtractionResult:
     rejected_interrogative: int = 0
     rejected_no_overlap: int = 0
     skipped_transient_turn: int = 0
+    candidates: int = 0
+    duplicates: int = 0
 
 
 def _candidate(data: object) -> dict[str, str] | None:
@@ -276,6 +305,43 @@ def _secret_event(
             session_id=session_id,
             event_type="secret_rejected",
             payload={"pattern": pattern},
+        )
+
+
+def _extraction_event(
+    database: Database,
+    *,
+    trace_id: str,
+    session_id: str | None,
+    source_kind: str,
+    user_chars: int,
+    result: ExtractionResult,
+) -> None:
+    """Record extraction's per-turn accounting so it is observable without
+    reading model output. Integers and one enum string only, never user
+    text — no span, value, or subject_key."""
+    with transaction(database) as connection:
+        events.append(
+            connection,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type="extraction_completed",
+            payload={
+                "source_kind": source_kind,
+                "user_chars": user_chars,
+                "candidates": result.candidates,
+                "written": result.written,
+                "superseded": result.superseded,
+                "conflicts": result.conflicts,
+                "duplicates": result.duplicates,
+                "rejected_non_verbatim": result.rejected_non_verbatim,
+                "rejected_secret": result.rejected_secret,
+                "rejected_tombstone": result.rejected_tombstone,
+                "rejected_invalid": result.rejected_invalid,
+                "rejected_interrogative": result.rejected_interrogative,
+                "rejected_no_overlap": result.rejected_no_overlap,
+                "skipped_transient_turn": result.skipped_transient_turn,
+            },
         )
 
 
@@ -329,7 +395,16 @@ async def extract_user_interaction(
     # token) marks turns that cannot contain a durable fact; skip the model
     # call entirely rather than trust it to return an empty list.
     if is_transient_smalltalk(user_content):
-        return ExtractionResult(skipped_transient_turn=1)
+        result = ExtractionResult(skipped_transient_turn=1)
+        _extraction_event(
+            database,
+            trace_id=trace_id,
+            session_id=session_id,
+            source_kind=source_kind,
+            user_chars=len(user_content),
+            result=result,
+        )
+        return result
     lifecycle_enabled = lifecycle is not None and lifecycle.enabled
     messages = build_extraction_messages(
         user_content,
@@ -357,7 +432,9 @@ async def extract_user_interaction(
         "rejected_invalid": 0,
         "rejected_interrogative": 0,
         "rejected_no_overlap": 0,
+        "duplicates": 0,
     }
+    counts["candidates"] = len(raw_candidates)
     for raw in raw_candidates:
         candidate = _candidate(raw)
         if candidate is None:
@@ -441,7 +518,18 @@ async def extract_user_interaction(
             counts["conflicts"] += 1
         elif result.status == "tombstoned":
             counts["rejected_tombstone"] += 1
-    return ExtractionResult(**counts)
+        elif result.status == "duplicate":
+            counts["duplicates"] += 1
+    final_result = ExtractionResult(**counts)
+    _extraction_event(
+        database,
+        trace_id=trace_id,
+        session_id=session_id,
+        source_kind=source_kind,
+        user_chars=len(user_content),
+        result=final_result,
+    )
+    return final_result
 
 
 async def extract_turn(

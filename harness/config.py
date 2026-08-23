@@ -47,6 +47,12 @@ class LLMSettings(_Config):
     # inflating it to fit reasoning would silently license longer plans.
     # Default 0: a non-thinking model must see byte-identical requests.
     reasoning_headroom_tokens: int = Field(default=0, ge=0)
+    # Per-request reasoning for project (Phase 13) tasks only. "none" means no
+    # reasoning_effort is sent and the request is byte-identical to today's.
+    project_reasoning_effort: Literal["none", "low", "medium", "xhigh"] = "none"
+    # Headroom added on top of the content budget for project tasks when
+    # project_reasoning_effort != "none".
+    project_reasoning_headroom_tokens: int = Field(default=4096, ge=0)
 
 
 class EmbeddingSettings(_Config):
@@ -80,6 +86,7 @@ class ContextSettings(_Config):
     # Results of tasks this conversation started (§6.2, amended 2026-08-09).
     task_results: int = Field(default=1200, ge=0)
     current_request_reserved: int = Field(default=4000, ge=0)
+    observation_cap: int = Field(default=1200, ge=0)
 
 
 class MemorySettings(_Config):
@@ -146,6 +153,7 @@ class AgentSettings(_Config):
     # the decision cap it truncated real answers mid-string: a 37-event weekly
     # summary needed 856 completion tokens against 400 (live, 2026-07-25).
     max_output_tokens_finish: int = Field(default=2048, gt=0)
+    max_output_tokens_mutation: int = Field(default=4000, gt=0)
     write_file_max_bytes: int = Field(default=262144, gt=0)
 
     def budget_snapshot(self) -> dict[str, int]:
@@ -160,6 +168,7 @@ class AgentSettings(_Config):
             "max_output_tokens_plan": self.max_output_tokens_plan,
             "max_output_tokens_decision": self.max_output_tokens_decision,
             "max_output_tokens_finish": self.max_output_tokens_finish,
+            "max_output_tokens_mutation": self.max_output_tokens_mutation,
             "write_file_max_bytes": self.write_file_max_bytes,
         }
 
@@ -205,7 +214,7 @@ class MCPSettings(_Config):
     default_timeout_s: float = Field(default=30.0, gt=0)
     default_output_limit_bytes: int = Field(default=200_000, gt=0)
     max_tools_per_server: int = Field(default=64, gt=0)
-    description_max_chars: int = Field(default=500, gt=0)
+    description_max_chars: int = Field(default=200, gt=0)
     schema_max_bytes: int = Field(default=16_384, gt=0)
     # Consecutive unreachable-upstream calls before a server's tools are
     # withdrawn from the catalog. Below `max_consecutive_failures` (3) so a

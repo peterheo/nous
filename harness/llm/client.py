@@ -38,6 +38,7 @@ class LLMProvider(Protocol):
         schema_name: str,
         schema: dict[str, Any],
         max_output_tokens: int | None = None,
+        project_context: bool = False,
     ) -> dict[str, Any]: ...
 
     async def embed(self, text: str) -> list[float]: ...
@@ -88,7 +89,18 @@ class LLMClient:
         schema_name: str,
         schema: dict[str, Any],
         max_output_tokens: int | None = None,
+        project_context: bool = False,
     ) -> dict[str, Any]:
+        # Project (Phase 13) task calls may opt into per-request reasoning;
+        # every other call kind (chat, extraction, retrieval judge, answers,
+        # contradiction, ingest, narrative) stays on the scalar headroom and
+        # never carries reasoning_effort at all.
+        if project_context and self._llm.project_reasoning_effort != "none":
+            effort = self._llm.project_reasoning_effort
+            headroom = self._llm.project_reasoning_headroom_tokens
+        else:
+            effort = None
+            headroom = self._llm.reasoning_headroom_tokens
         payload = {
             "model": self._llm.model,
             "messages": messages,
@@ -106,13 +118,14 @@ class LLMClient:
             # thinking that precedes it. Added here, at the one boundary every
             # structured call passes through, so plan, decision, extraction and
             # the relevance judge are all covered by one number.
-            "max_tokens": (max_output_tokens or self._llm.max_output_tokens_control)
-            + self._llm.reasoning_headroom_tokens,
+            "max_tokens": (max_output_tokens or self._llm.max_output_tokens_control) + headroom,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "schema": schema, "strict": True},
             },
         }
+        if effort is not None:
+            payload["reasoning_effort"] = effort
         data = await self._post(
             self._llm.base_url,
             "/v1/chat/completions",
@@ -122,6 +135,17 @@ class LLMClient:
         )
         choice = data["choices"][0]
         content = choice["message"]["content"]
+        # With a reasoning parser, a model that spends its entire budget
+        # thinking returns content: None (or empty) instead of a document.
+        if not content or not content.strip():
+            if choice.get("finish_reason") == "length":
+                raise TruncatedOutputError(
+                    f"structured output for schema {schema_name!r} was cut off by the "
+                    "output token limit (content was empty — reasoning may have consumed the budget)"
+                )
+            raise StructuredOutputError(
+                f"empty structured output for schema {schema_name!r}"
+            )
         # The grammar constraint makes the message content the JSON document
         # itself; this is not extraction of JSON embedded in free text.
         try:

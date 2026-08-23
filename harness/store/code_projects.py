@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -163,7 +164,7 @@ def register(
 
 
 def get(database: Database, project_id: str) -> Project | None:
-    with transaction(database) as connection:
+    with closing(database.connect()) as connection:
         row = connection.execute(
             "SELECT * FROM code_projects WHERE project_id = ?", (project_id,)
         ).fetchone()
@@ -171,7 +172,7 @@ def get(database: Database, project_id: str) -> Project | None:
 
 
 def list_projects(database: Database) -> list[Project]:
-    with transaction(database) as connection:
+    with closing(database.connect()) as connection:
         rows = connection.execute("SELECT * FROM code_projects ORDER BY created_at").fetchall()
     return [_project(row) for row in rows]
 
@@ -258,7 +259,7 @@ def record_snapshot(
 
 
 def get_snapshot(database: Database, task_id: str) -> Snapshot | None:
-    with transaction(database) as connection:
+    with closing(database.connect()) as connection:
         row = connection.execute(
             "SELECT * FROM code_task_snapshots WHERE task_id = ?", (task_id,)
         ).fetchone()
@@ -276,7 +277,7 @@ def is_bound_to_disabled_project(database: Database, task_id: str | None) -> boo
     """
     if task_id is None:
         return False
-    with transaction(database) as connection:
+    with closing(database.connect()) as connection:
         row = connection.execute(
             "SELECT p.enabled FROM tasks t "
             "JOIN code_projects p ON p.project_id = t.project_id "
@@ -296,7 +297,7 @@ def enabled_for_task(database: Database, task_id: str | None) -> Project | None:
     """
     if task_id is None:
         return None
-    with transaction(database) as connection:
+    with closing(database.connect()) as connection:
         row = connection.execute(
             "SELECT p.* FROM code_projects p "
             "JOIN tasks t ON t.project_id = p.project_id "

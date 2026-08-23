@@ -21,7 +21,7 @@ services:
     container_name: nous
     # Host networking so the container shares the Docker host's network
     # namespace, including its Tailscale interface — required to reach the
-    # llama.cpp generation/embedding servers at peter-sys over the tailnet,
+    # vLLM generation/embedding servers at peter-sys over the tailnet,
     # and to bind the API to that same tailnet interface (no port publishing
     # needed or possible under host networking).
     network_mode: host
@@ -66,6 +66,8 @@ services:
       # needs to read weights and nothing else, and its writable cache is a
       # workspace directory passed as --cache-dir.
       - /opt/docling-mcp:/opt/docling-mcp:ro
+      - /root/scratch-ceremony:/root/scratch-ceremony
+      - /root/nous-ceremony-checkout:/root/nous-ceremony-checkout
     # Phase 13 §6.4.2, and the real cost of the phase (§0.3, RISKS.md).
     # bwrap cannot create a user namespace under Docker's defaults, and each of
     # these three was found by a distinct failure: without seccomp, "No

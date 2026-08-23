@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 from harness.agent.schema import EXECUTION_CONTRACT
@@ -10,6 +11,238 @@ from harness.context.assemble import ContextItem
 from harness.llm.client import Message
 from harness.store.tasks import PlanStep, Task, canonical_json
 from harness.temporal import current_instant_block, grounding_block
+
+# Reserves room for the instant block's tail placement (see below) plus a
+# small margin for token-estimate slop between the instruction and its
+# eventual rendering.
+_INSTRUCTION_TAIL_MARGIN: int = 200
+# Below this, an observation can't be usefully truncated and admitting it
+# would leave less than a token's worth of signal after the wrapper and
+# truncation marker overhead.
+_MIN_OBSERVATION_TOKENS: int = 200
+# Rough cost of the receipt-only wrapper `_cap_observation` fits against:
+# the surrounding observation's other keys (action_id, step_id, tool_id, kind)
+# plus the [UNTRUSTED OBSERVATION] fencing that `_render_observation` adds.
+_OBSERVATION_ENVELOPE_TOKENS: int = 40
+# How many of a completed step's own observations survive eviction, counted
+# in list order. One keeps the step's last receipt as evidence for criteria
+# and prior-task summaries without carrying its whole call history forward.
+_PRIOR_STEP_OBSERVATIONS: int = 1
+# Below this encoded size, shedding items from a list buys too little to be
+# worth preferring over trimming a long string leaf instead.
+_MIN_SHEDDABLE_LIST_CHARS: int = 200
+
+
+def _render_observation(value: dict) -> str:
+    return (
+        "[UNTRUSTED OBSERVATION]\n"
+        f"{json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True)}\n"
+        "[END UNTRUSTED OBSERVATION]"
+    )
+
+
+def _find_longest_str_leaf(node: object) -> list[object | int | str] | None:
+    """Return the path (list of keys/indices) to the longest string leaf > 200 chars."""
+    best_path: list[object] | None = None
+    best_len = 200
+
+    def walk(current: object, path: list[object]) -> None:
+        nonlocal best_path, best_len
+        if isinstance(current, str):
+            if len(current) > best_len:
+                best_len = len(current)
+                best_path = list(path)
+        elif isinstance(current, dict):
+            for key, sub in current.items():
+                walk(sub, path + [key])
+        elif isinstance(current, list):
+            for idx, sub in enumerate(current):
+                walk(sub, path + [idx])
+
+    walk(node, [])
+    return best_path
+
+
+def _encoded_len(value: object) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
+def _find_largest_list(node: object) -> list[object | int | str] | None:
+    """Return the path to the largest sheddable list, i.e. one whose parent is
+    a dict (so `items_omitted` has a well-defined home) and whose encoded size
+    exceeds `_MIN_SHEDDABLE_LIST_CHARS`."""
+    best_path: list[object] | None = None
+    best_len = _MIN_SHEDDABLE_LIST_CHARS
+
+    def walk(current: object, path: list[object], parent_is_dict: bool) -> None:
+        nonlocal best_path, best_len
+        if isinstance(current, dict):
+            for key, sub in current.items():
+                walk(sub, path + [key], True)
+        elif isinstance(current, list):
+            if parent_is_dict and len(current) >= 2:
+                size = _encoded_len(current)
+                if size > best_len:
+                    best_len = size
+                    best_path = list(path)
+            for idx, sub in enumerate(current):
+                walk(sub, path + [idx], False)
+
+    walk(node, [], False)
+    return best_path
+
+
+def _admit_observations(
+    observation_pairs: list[tuple[dict[str, object], Message]], *, available: int
+) -> tuple[list[Message], int]:
+    """Admit observations newest-first as a contiguous suffix within `available`.
+
+    The single newest observation is truncated to fit (rather than dropped)
+    when there's any meaningful budget left for it; anything older that
+    doesn't fit whole causes admission to stop rather than skip ahead.
+    """
+    admitted: list[Message] = []
+    for value, message in reversed(observation_pairs):
+        cost = estimate_tokens(message["content"])
+        if cost <= available:
+            admitted.append(message)
+            available -= cost
+            continue
+        if not admitted and available >= _MIN_OBSERVATION_TOKENS:
+            fitted = _fit_observation(value, budget_tokens=available)
+            if fitted is not None:
+                fitted_message: Message = {"role": "user", "content": _render_observation(fitted)}
+                admitted.append(fitted_message)
+                available -= estimate_tokens(fitted_message["content"])
+        break
+    admitted.reverse()
+    return admitted, available
+
+
+def _resolve_path(root: object, path: list) -> object:
+    container = root
+    for key in path[:-1]:
+        container = container[key]  # type: ignore[index]
+    return container
+
+
+def _shed_list_items(copy_val: dict, list_path: list, *, budget_tokens: int) -> None:
+    """Binary search the largest keep width that fits, dropping items off the
+    tail rather than mangling any survivor."""
+    parent = _resolve_path(copy_val, list_path)
+    key = list_path[-1]
+    items: list = parent[key]  # type: ignore[index]
+    prior = parent["items_omitted"] if isinstance(parent.get("items_omitted"), int) else 0  # type: ignore[union-attr]
+    low, high = 0, len(items) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        parent[key] = items[:middle]  # type: ignore[index]
+        parent["items_omitted"] = prior + len(items) - middle  # type: ignore[index]
+        if estimate_tokens(_render_observation(copy_val)) <= budget_tokens:
+            low = middle
+        else:
+            high = middle - 1
+    keep = max(1, low)
+    parent[key] = items[:keep]  # type: ignore[index]
+    parent["items_omitted"] = prior + len(items) - keep  # type: ignore[index]
+
+
+def _fit_observation(value: dict, *, budget_tokens: int) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    copy_val = copy.deepcopy(value)
+    copy_val["context_truncated"] = True
+    for _ in range(8):
+        rendered = _render_observation(copy_val)
+        cost = estimate_tokens(rendered)
+        if cost <= budget_tokens:
+            return copy_val
+        list_path = _find_largest_list(copy_val)
+        leaf_path = _find_longest_str_leaf(copy_val)
+        if list_path is None and leaf_path is None:
+            return None
+        shed = list_path is not None
+        if shed and leaf_path is not None:
+            leaf_container = _resolve_path(copy_val, leaf_path)
+            leaf_len = len(leaf_container[leaf_path[-1]])  # type: ignore[index]
+            list_container = _resolve_path(copy_val, list_path)
+            list_len = _encoded_len(list_container[list_path[-1]])  # type: ignore[index]
+            shed = list_len > leaf_len
+        if shed:
+            _shed_list_items(copy_val, list_path, budget_tokens=budget_tokens)  # type: ignore[arg-type]
+            continue
+        # Walk to the parent container holding the leaf.
+        container: object = copy_val
+        for key in leaf_path[:-1]:  # type: ignore[index]
+            container = container[key]  # type: ignore[index]
+        leaf_key = leaf_path[-1]  # type: ignore[index]
+        leaf: str = container[leaf_key]  # type: ignore[index]
+        total = len(leaf)
+        excess_chars = (cost - budget_tokens) * 4
+        cut = excess_chars + 512
+        kept = max(200, total - cut)
+        head = leaf[:kept]
+        marker = f"\n[TRUNCATED FOR CONTEXT: first {kept} of {total} characters shown]"
+        container[leaf_key] = head + marker  # type: ignore[index]
+    return None
+
+
+def _cap_observation(value: dict[str, object], *, cap_tokens: int) -> dict[str, object]:
+    if cap_tokens <= 0:
+        return value
+    if (
+        not isinstance(value, dict)
+        or value.get("kind") != "action"
+        or not isinstance(value.get("receipt"), dict)
+    ):
+        return value
+    fitted = _fit_observation(
+        {"receipt": value["receipt"]},
+        budget_tokens=max(0, cap_tokens - _OBSERVATION_ENVELOPE_TOKENS),
+    )
+    if fitted is None:
+        return value
+    if fitted["receipt"] == value["receipt"]:
+        return value
+    capped = dict(value)
+    capped["receipt"] = fitted["receipt"]
+    capped["context_truncated"] = True
+    return capped
+
+
+def select_observations(
+    observations: list[dict[str, object]],
+    *,
+    active_step_ids: frozenset[str],
+    keep_per_prior_step: int = _PRIOR_STEP_OBSERVATIONS,
+) -> list[dict[str, object]]:
+    """Evict a completed step's own observations down to its last few.
+
+    `observations` is the oldest-first window `actions.recent_observations`
+    returns; the result preserves that order. Events always survive, as does
+    anything belonging to the active step's lineage — only a prior step's own
+    call history is thinned.
+    """
+    tail_counts: dict[str, int] = {}
+    for value in observations:
+        if isinstance(value, dict) and value.get("kind") == "action":
+            step_id = value.get("step_id")
+            if step_id is not None:
+                tail_counts[step_id] = tail_counts.get(step_id, 0) + 1
+    seen: dict[str, int] = {}
+    kept: list[dict[str, object]] = []
+    for value in observations:
+        if not isinstance(value, dict) or value.get("kind") != "action":
+            kept.append(value)
+            continue
+        step_id = value.get("step_id")
+        if step_id is None or step_id in active_step_ids:
+            kept.append(value)
+            continue
+        seen[step_id] = seen.get(step_id, 0) + 1
+        if seen[step_id] > tail_counts[step_id] - keep_per_prior_step:
+            kept.append(value)
+    return kept
 
 
 def assemble_agent_context(
@@ -26,6 +259,7 @@ def assemble_agent_context(
     observed_receipt_paths: dict[str, list[str]] | None = None,
     instruction: str,
 ) -> list[Message]:
+    instant = current_instant_block()
     capabilities = canonical_json(capability_catalog)
     system = (
         f"{EXECUTION_CONTRACT}\n\n"
@@ -88,16 +322,12 @@ def assemble_agent_context(
             },
         }
     )
-    observation_messages = [
-        {
-            "role": "user",
-            "content": (
-                "[UNTRUSTED OBSERVATION]\n"
-                f"{json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True)}\n"
-                "[END UNTRUSTED OBSERVATION]"
-            ),
-        }
-        for value in observations
+    capped_observations = [
+        _cap_observation(value, cap_tokens=settings.observation_cap) for value in observations
+    ]
+    observation_pairs: list[tuple[dict[str, object], Message]] = [
+        (value, {"role": "user", "content": _render_observation(value)})
+        for value in capped_observations
     ]
     retrieval_messages = [
         {
@@ -153,17 +383,13 @@ def assemble_agent_context(
         + estimate_tokens(progress_block)
         + (estimate_tokens(prior_message["content"]) if prior_message else 0)
         + (estimate_tokens(prior_action_message["content"]) if prior_action_message else 0)
-        + max(estimate_tokens(instruction), settings.current_request_reserved)
+        + estimate_tokens(instruction)
+        + estimate_tokens(instant)
+        + _INSTRUCTION_TAIL_MARGIN
     )
     available = max(0, settings.total_budget - fixed)
-    admitted_observations: list[Message] = []
     # Newest observations are highest priority; render them in chronological order.
-    for message in reversed(observation_messages):
-        cost = estimate_tokens(message["content"])
-        if cost <= available:
-            admitted_observations.append(message)
-            available -= cost
-    admitted_observations.reverse()
+    admitted_observations, available = _admit_observations(observation_pairs, available=available)
     admitted_retrieval: list[Message] = []
     retrieval_used = 0
     for message in retrieval_messages:
@@ -188,6 +414,6 @@ def assemble_agent_context(
         # are read, and the callable schemas where the decision is made.
         {"role": "user", "content": schema_block},
         {"role": "user", "content": progress_block},
-        {"role": "user", "content": current_instant_block()},
+        {"role": "user", "content": instant},
         {"role": "user", "content": instruction},
     ]

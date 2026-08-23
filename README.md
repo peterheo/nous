@@ -2,13 +2,13 @@
 
 A local-first personal assistant with durable SQLite memory, hybrid FTS/vector retrieval, bounded
 agent tasks, rolling session summaries, and a reviewable core digest. The runtime is single-user
-and uses existing llama.cpp servers for generation and embeddings.
+and uses vLLM for generation and embeddings.
 
 ## Requirements
 
 - Python 3.12
-- A llama.cpp build providing `llama-server`
-- One generation GGUF and one embedding GGUF
+- vLLM installed (`pip install vllm` or equivalent)
+- One generation model and one embedding model
 
 Install the allowlisted Python dependencies in a virtual environment:
 
@@ -18,28 +18,23 @@ python3.12 -m venv .venv
 pip install -e '.[dev]'
 ```
 
-## Start llama.cpp
+## Start vLLM
 
 Start the generation server on localhost:
 
 ```bash
-llama-server \
-  --model /path/to/generation-model.gguf \
+vllm serve <path-or-name-of-generation-model> \
   --host 127.0.0.1 \
-  --port 11434 \
-  --n-gpu-layers 999
+  --port 11434
 ```
 
-Start a separate small CPU embedding server:
+Start a separate embedding server:
 
 ```bash
-llama-server \
-  --model /path/to/embedding-model.gguf \
+vllm serve <path-or-name-of-embedding-model> \
   --host 127.0.0.1 \
   --port 11435 \
-  --embedding \
-  --pooling mean \
-  --n-gpu-layers 0
+  --task embed
 ```
 
 The embedding model's output dimension must match `[embeddings].dimension` in `config.toml`.
@@ -65,7 +60,7 @@ MCP, schedules, ingestion, SQLite, and adjacent services, see the
 
 ### Split client/server deployment
 
-The committed configuration runs this way: the harness container, both llama.cpp
+The committed configuration runs this way: the harness container, both vLLM
 servers, and all state live on peter-sys, while the `nous` shell runs on the
 MacBook and reaches the API over the tailnet. `[server].host` is the tailnet name
 of peter-sys, so `docker-compose.yml` binds uvicorn to that host's Tailscale
@@ -617,7 +612,7 @@ to the change you are making:
 
   See `CLAUDE.md` → *Versioning* for what constitutes a version update.
 
-Run the optional live smoke against the configured llama.cpp servers:
+Run the optional live smoke against the configured vLLM servers:
 
 ```bash
 pytest -q -m live

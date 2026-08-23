@@ -55,9 +55,13 @@ def client_with(transport, llm: LLMSettings | None = None):
     return client
 
 
-async def structured(client, **kwargs):
+async def structured(client, *, project_context: bool = False, **kwargs):
     return await client.chat_structured(
-        [{"role": "user", "content": "decide"}], schema_name="decision", schema=SCHEMA, **kwargs
+        [{"role": "user", "content": "decide"}],
+        schema_name="decision",
+        schema=SCHEMA,
+        project_context=project_context,
+        **kwargs,
     )
 
 
@@ -132,6 +136,57 @@ async def test_reasoning_headroom_is_added_to_a_budget_never_taken_out_of_it():
     assert default_transport.requests[0]["max_tokens"] == 900, (
         "with no headroom configured the request must be unchanged from a non-thinking deployment's"
     )
+
+
+async def test_project_context_false_emits_no_reasoning_effort():
+    """Non-project calls never carry reasoning_effort, even when the config
+    enables project reasoning — the measured rejection of thinking on plan
+    and extraction calls must not be overridden by a flag."""
+    settings = LLMSettings(
+        project_reasoning_effort="medium",
+        project_reasoning_headroom_tokens=4096,
+    )
+    transport = RecordingTransport(FINISH)
+    await structured(client_with(transport, settings), project_context=False)
+    assert "reasoning_effort" not in transport.requests[0]
+    assert transport.requests[0]["max_tokens"] == LLMSettings().max_output_tokens_control
+
+
+async def test_project_context_true_with_effort_none_emits_no_reasoning_effort():
+    """project_context alone changes nothing — effort must be non-none."""
+    settings = LLMSettings(project_reasoning_effort="none")
+    transport = RecordingTransport(FINISH)
+    await structured(client_with(transport, settings), project_context=True)
+    assert "reasoning_effort" not in transport.requests[0]
+
+
+async def test_project_context_true_with_effort_medium():
+    """The project path sends reasoning_effort and uses the project headroom."""
+    settings = LLMSettings(
+        project_reasoning_effort="medium",
+        project_reasoning_headroom_tokens=4096,
+    )
+    transport = RecordingTransport(FINISH)
+    await structured(client_with(transport, settings), max_output_tokens=900, project_context=True)
+    req = transport.requests[0]
+    assert req["reasoning_effort"] == "medium"
+    assert req["max_tokens"] == 900 + 4096
+
+
+async def test_empty_content_raises_truncated_on_length():
+    """With a reasoning parser, a model that spends its entire budget thinking
+    returns content: None. This must route to TruncatedOutputError, not crash
+    with TypeError on json.loads(None)."""
+    transport = RecordingTransport(None, finish_reason="length")
+    with pytest.raises(TruncatedOutputError, match="content was empty"):
+        await structured(client_with(transport))
+
+
+async def test_empty_content_raises_structured_error_on_stop():
+    """Empty content with finish_reason=stop is a schema error, not truncation."""
+    transport = RecordingTransport("", finish_reason="stop")
+    with pytest.raises(StructuredOutputError, match="empty structured output"):
+        await structured(client_with(transport))
 
 
 async def test_truncation_is_distinguishable_from_malformation():

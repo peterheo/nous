@@ -23,7 +23,7 @@ timeout_s = 120
 max_output_tokens_chat = 2048
 max_output_tokens_control = 300
 # Room for a reasoning model's thinking, added on top of every output budget
-# rather than taken out of one. Zero and inert here: llama-gen serves Qwen3.8
+# rather than taken out of one. Zero and inert here: vllm-gen serves Qwen3.8
 # with `--chat-template-kwargs '{"enable_thinking": false}'`, so no reasoning
 # tokens are billed to max_tokens at all. Re-verified on the 2026-08-14 swap
 # from Qwen3.6: a plain generation returns no `reasoning_content`.
@@ -32,7 +32,7 @@ max_output_tokens_control = 300
 # on a " to=self" turn before every answer: reasoning ran ~680 tokens on a
 # one-field judge call and ~2650 on the worst of four real plan goals, against
 # a 900-token plan cap it consumed entirely. Serving that model again means
-# setting this to 4096 and re-applying the llama.cpp patch in deploy/patches/.
+# setting this to 4096 and re-applying the vLLM config in deploy/.
 #
 # Qwen3.8 adds a per-request `reasoning_effort`, so per-call-kind thinking is
 # now expressible. It was measured on the real plan call and rejected: every
@@ -42,7 +42,22 @@ max_output_tokens_control = 300
 # thinking at all while `medium` matched it for 4.2x the latency. Keep this a
 # single scalar at 0; the table to beat is in
 # build_history/operations/MODEL_SWAP_QWEN38_2026-08-14.md.
+# Project (Phase 13) tasks now have their own reasoning knobs below;
+# this scalar stays 0 for everything else.
 reasoning_headroom_tokens = 0
+
+# Per-request reasoning for project (Phase 13) tasks only. Requires
+# --reasoning-parser qwen3 and --structured-outputs-config
+# '{"disable_any_whitespace":true,"backend":"xgrammar"}' on the vLLM server
+# (both now in start_vllm_nous.sh). "none" means no reasoning_effort is sent
+# and the request is byte-identical to a non-thinking deployment's.
+# Valid values: none, low, medium, xhigh (NOT high/minimal — those are HTTP
+# 400 from the Qwen3.8 chat template).
+project_reasoning_effort = "medium"
+# Headroom added on top of the content budget for project tasks when
+# project_reasoning_effort != "none". Sized from 2026-08-14 measurements:
+# low/medium reasoning ran 700-1000 tokens; xhigh ran ~5600 and needs 8192.
+project_reasoning_headroom_tokens = 4096
 
 [embeddings]
 base_url = "http://peter-sys:8888"
@@ -84,6 +99,13 @@ core_memory = 1500
 session_summary = 1200
 recent_turns = 8000
 retrieval = 800
+# Per-observation receipt cap in tokens. Action receipts above this are
+# truncated to fit (longest string leaf trimmed first, identifiers preserved).
+# 0 disables capping. This is a per-observation ceiling, not a block budget —
+# total_budget still bounds the block through _admit_observations. Uniform
+# rather than per-tool because a per-tool table is a registration point that
+# goes stale as the registry grows.
+observation_cap = 1200
 current_request_reserved = 4000
 
 [chat]
@@ -103,7 +125,7 @@ auto_task_max_per_session = 3
 # memory-mode budget, deliberately: this turn is doing external work, not
 # recalling, and the operator is waiting on the answer either way.
 #
-# 45 → 60 on 2026-08-17. 45 was set against 18-64 s tasks under llama.cpp,
+# 45 → 60 on 2026-08-17. 45 was set against 18-64 s tasks under the previous llama.cpp setup,
 # where weather lookups measured 30.4-42.7 s and nine of eleven settled inside
 # it. The vLLM swap moved the distribution up — not by decoding slower (it is
 # 35% faster per token) but by writing ~1.6x the plan prose across a lookup's
@@ -136,7 +158,7 @@ relevance_judge_enabled = true
 [jobs]
 idle_seconds_before_p2 = 10
 # Retry n waits retry_backoff_s * 2**(n-1): 8s, 16s, 32s, spanning 56s. The
-# bound that matters is a llama.cpp cold start — 32s for Qwen3.6-27B on
+# bound that matters is a vLLM cold start — 32s for Qwen3.6-27B on
 # 2026-08-06, every request inside it a 503. Two undelayed attempts spent both
 # on the next 250ms poll and killed task_a86c2e43 1.5s after it was created.
 # Re-measured on the Qwen3.8-27B swap (2026-08-14): ~30s from process start to
@@ -169,6 +191,9 @@ max_output_tokens_decision = 400
 # The finish decision carries the user-facing answer, so it is budgeted like
 # chat rather than like a control object.
 max_output_tokens_finish = 2048
+# Ceiling for decisions that include edit_file or write_file arguments.
+# Prompt (24000) + this (4000) = 28000 ≤ server ctx (32768), margin 4768.
+max_output_tokens_mutation = 4000
 write_file_max_bytes = 262144
 
 [egress]
@@ -199,7 +224,11 @@ enabled = true  # enabled 2026-07-19 for the first server ratification (nous-sta
 default_timeout_s = 30.0
 default_output_limit_bytes = 200000
 max_tools_per_server = 64
-description_max_chars = 500
+# Applied at registration in mcp/manager.py:_description; feeds both the
+# informational catalog and callable schema block. Ratification digests
+# hash the raw description and are unaffected. 500 → 200 on 2026-08-22
+# to reclaim ~1800 tokens per agent iteration.
+description_max_chars = 200
 schema_max_bytes = 16384
 # Consecutive unreachable-upstream calls before a server's tools leave the
 # catalog (2026-07-27). Below max_consecutive_failures so a dead backend stops

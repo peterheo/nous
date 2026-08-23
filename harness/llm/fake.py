@@ -73,6 +73,7 @@ class FakeLLM:
         schema_name: str,
         schema: dict[str, Any],
         max_output_tokens: int | None = None,
+        project_context: bool = False,
     ) -> dict[str, Any]:
         self.structured_calls.append((schema_name, [dict(m) for m in messages]))
         self.structured_max_tokens.append(max_output_tokens)

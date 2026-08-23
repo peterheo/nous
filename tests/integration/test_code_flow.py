@@ -26,7 +26,7 @@ from harness.config import (
     WorkspaceSettings,
 )
 from harness.store import code_projects, events, tasks
-from harness.tools.gateway import ProjectDisabledError
+from harness.tools.paths import ProjectDisabledError
 from harness.tools.registry import ToolInputError
 
 

@@ -1,7 +1,7 @@
 # Claude Code session policy
 
 These are Claude Code session settings, not harness settings — the model Nous
-itself runs is the llama.cpp endpoint, unaffected by anything here. CLAUDE.md
+itself runs is the vLLM endpoint, unaffected by anything here. CLAUDE.md
 carries the short form; this file is the full table.
 
 Pick model and effort once per session with `/model`; switching mid-session

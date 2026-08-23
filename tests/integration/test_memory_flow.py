@@ -15,7 +15,8 @@ import pytest
 from harness.agent.memory import retrieve_for_task
 from harness.config import AgentSettings, ContextSettings, MemorySettings
 from harness.ids import utc_now
-from harness.memory import retrieval
+from harness.memory import extraction, retrieval
+from harness.memory.extraction import EXTRACTION_SCHEMA_NAME
 from harness.memory.retrieval import provenance_label
 from harness.store import events, memories, tasks
 from harness.store import ingest as ingest_store
@@ -324,3 +325,97 @@ async def test_a_memory_written_mid_task_invalidates_the_reused_retrieval(databa
     assert admitted > {item.source_id for item in first}
     assert any("Postgres" in item.content for item in second)
     assert "cached" not in retrieval_events(database)[-1].payload
+
+
+# --------------------------------------------------------------------------
+# Extraction accounting (2026-08-21 fix): every turn leaves a record, and
+# a rejection is distinguishable from a candidate that never existed.
+# --------------------------------------------------------------------------
+
+
+def extraction_events(database):
+    return [event for event in events.list_events(database) if event.type == "extraction_completed"]
+
+
+def _well_formed_candidate(source_span="I'm vegetarian"):
+    return {
+        "subject_key": "preference.diet",
+        "value": "vegetarian",
+        "type": "semantic",
+        "confidence": "explicit",
+        "source_span": source_span,
+        "evidence_kind": "statement",
+        "sensitivity": "personal",
+    }
+
+
+async def extract(database, fake_llm, user_content, **kwargs):
+    kwargs.setdefault("source_kind", "chat_turn")
+    kwargs.setdefault("trace_id", TRACE)
+    kwargs.setdefault("session_id", None)
+    kwargs.setdefault("source_event_id", None)
+    return await extraction.extract_user_interaction(
+        database, fake_llm, user_content=user_content, **kwargs
+    )
+
+
+async def test_every_extraction_explains_itself(database, fake_llm):
+    """Even a turn the model reports nothing for leaves an auditable event —
+    the diagnosis that most turns produced silence must be provable from the
+    events table, not inferred from an absence of memory rows."""
+    fake_llm.add_structured(EXTRACTION_SCHEMA_NAME, {"memories": []})
+
+    await extract(database, fake_llm, "I've been trying to learn to make fresh pasta.")
+
+    (event,) = extraction_events(database)
+    assert event.payload["candidates"] == 0
+    assert event.payload["written"] == 0
+    for key, value in event.payload.items():
+        if key == "source_kind":
+            assert isinstance(value, str)
+        else:
+            assert isinstance(value, int)
+
+
+async def test_a_rejected_candidate_is_distinguishable_from_no_candidate(database, fake_llm):
+    """A candidate the model proposed but that failed the verbatim check must
+    not collapse into the same zero the model returning nothing produces."""
+    candidate = _well_formed_candidate(source_span="a span not present in the user text")
+    fake_llm.add_structured(EXTRACTION_SCHEMA_NAME, {"memories": [candidate]})
+
+    await extract(database, fake_llm, "I'm vegetarian, for what it's worth.")
+
+    (event,) = extraction_events(database)
+    assert event.payload["candidates"] == 1
+    assert event.payload["rejected_non_verbatim"] == 1
+    assert event.payload["written"] == 0
+
+
+async def test_a_re_extracted_fact_is_a_duplicate_not_a_silence(database, fake_llm):
+    """Re-extracting an already-written fact must report a duplicate, not
+    every rejection counter sitting at zero (extraction.py:436-443 matched
+    none of the four branches before the fifth was added)."""
+    user_content = "I'm vegetarian."
+    candidate = _well_formed_candidate(source_span="I'm vegetarian")
+    fake_llm.add_structured(EXTRACTION_SCHEMA_NAME, {"memories": [candidate]})
+
+    first = await extract(database, fake_llm, user_content)
+    second = await extract(database, fake_llm, user_content)
+
+    assert first.written == 1
+    assert second.duplicates == 1
+    assert second.written == 0
+    events_seen = extraction_events(database)
+    assert len(events_seen) == 2
+    assert events_seen[1].payload["duplicates"] == 1
+    assert events_seen[1].payload["written"] == 0
+
+
+async def test_a_skipped_turn_still_leaves_a_record(database, fake_llm):
+    """The smalltalk prefilter skips the model call entirely, but the skip
+    itself must still be observable."""
+    await extract(database, fake_llm, "okay thanks")
+
+    assert fake_llm.structured_calls == []
+    (event,) = extraction_events(database)
+    assert event.payload["skipped_transient_turn"] == 1
