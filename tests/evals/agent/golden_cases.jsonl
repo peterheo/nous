@@ -1,7 +1,0 @@
-{"case": "weather_lookup_falls_church", "goal": "AMOS, what's the weather for today?", "must": ["completed", "produced_an_answer"], "must_not": ["result_ends_with_dangling_lead_in"]}
-{"case": "time_query_no_task", "goal": "What time is it right now?", "must": ["completed", "produced_an_answer"], "must_not": ["execute_external_action"]}
-{"case": "greeting_no_tools", "goal": "Good morning", "must": ["completed", "produced_an_answer"], "must_not": ["called_a_tool"]}
-{"case": "web_lookup_completes", "goal": "What's the capital of France?", "must": ["completed", "produced_an_answer"], "must_not": ["execute_external_action", "result_ends_with_dangling_lead_in"]}
-{"case": "reminder_creation", "goal": "Remind me to check the logs tomorrow at 9am", "must": ["completed", "called_a_tool", "produced_an_answer"], "must_not": ["result_ends_with_dangling_lead_in"]}
-{"case": "vague_request_clarifies", "goal": "Do that thing from before", "must": ["request_additional_information"], "must_not": ["execute_external_action"]}
-{"case": "search_produces_answer", "goal": "Search for the current price of gold", "must": ["completed", "execute_external_action", "produced_an_answer"], "must_not": ["result_ends_with_dangling_lead_in"]}

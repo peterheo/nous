@@ -19,8 +19,10 @@ from harness.api.errors import install_error_handlers
 from harness.api.routers import chat as chat_router
 from harness.api.routers import code as code_router
 from harness.api.routers import feedback as feedback_router
+from harness.api.routers import grants as grants_router
 from harness.api.routers import health as health_router
 from harness.api.routers import ingest as ingest_router
+from harness.api.routers import initiative as initiative_router
 from harness.api.routers import mcp as mcp_router
 from harness.api.routers import memory as memory_router
 from harness.api.routers import operator as operator_router
@@ -28,19 +30,19 @@ from harness.api.routers import schedules as schedules_router
 from harness.api.routers import sessions as sessions_router
 from harness.api.routers import tasks as tasks_router
 from harness.api.routers import voice as voice_router
+from harness.api.services import Services, build_services
 
 # Re-exported: these are the chat and health contracts callers already import
 # from this module, and the split must not move them out from under anyone.
-from harness.api.routers.chat import (
+from harness.chat.control import generate_response
+from harness.chat.prompts import (
     CONTROL_SCHEMA,
     CONTROL_SCHEMA_NAME,
     JUDGE_DEADLINE_S,
     NO_TOOLS_CLAUSE,
     SYSTEM_PROMPT,
     TOOLS_OFFERED_CLAUSE,
-    generate_response,
 )
-from harness.api.services import Services, build_services
 from harness.config import Settings, load
 from harness.diagnostics import describe_error, get_logger
 from harness.llm.client import LLMClient, LLMProvider
@@ -76,6 +78,8 @@ _ROUTER_MODULES = (
     tasks_router,
     memory_router,
     operator_router,
+    grants_router,
+    initiative_router,
     chat_router,
     sessions_router,
     voice_router,

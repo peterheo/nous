@@ -1,4 +1,5 @@
-"""Deterministic criterion evaluation over a step's durable receipts.
+"""A completion criterion resolves `latest` against every member of the batch
+that just ran, and a failed retry never inherits an earlier success.
 
 A completion criterion is the gate between "the tool ran" and "the step is
 done", so what `latest` resolves to decides whether a step can ever complete.

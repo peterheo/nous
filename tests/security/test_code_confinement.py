@@ -29,7 +29,7 @@ from __future__ import annotations
 import pytest
 
 from harness.store import code_projects
-from harness.tools.gateway import (
+from harness.tools.paths import (
     PathDeniedError,
     PathProtectedError,
     resolve_workspace_path,

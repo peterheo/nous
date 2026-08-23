@@ -13,7 +13,7 @@ from harness.ids import new_id, utc_now
 from harness.serialization import canonical_json
 from harness.store import events, graph_checkpoints, jobs
 from harness.store.db import Database, transaction
-from harness.store.tasks import (
+from harness.store.task_rows import (
     IllegalTransition,
     Json,
     StandingGrantPath,

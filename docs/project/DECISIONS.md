@@ -1,5 +1,183 @@
 # Decisions
 
+## `harness/eval/reflection_gates.py` is a layering exception, not a violation (2026-08-23)
+
+Recorded under the Part A refactoring pass (item A9). `harness/reflection/
+posture.py` imports from `harness/eval/reflection_gates.py`, which reads as a
+production-code dependency on the test-facing `eval` package. It is left in
+place rather than moved: `reflection_gates.py` is a Phase 12 gate generator,
+its placement under `harness/eval/` is spec-governed, and duplicating its
+logic into `harness/reflection/` to avoid the import would create the second
+implementation the project's debugging conventions forbid. The exception is
+narrow and named here so a future layering sweep does not "fix" it by
+moving or duplicating the module.
+
+## The three empty eval placeholder directories are deleted (2026-08-23)
+
+`tests/evals/memory/`, `tests/evals/routing/`, and `tests/evals/adversarial/`
+held nothing but an empty `__init__.py` each; the dimensions they stood for
+are now covered by JSONL case files under `tests/evals/cases/` per the
+15-dimension eval suite (Part E). Deleting them removes dead scaffolding, not
+coverage — the case files already carry the load. Part of the Part A/E
+refactoring pass.
+
+## `harness/chat/` replaces the chat pipeline inside `api/routers/chat.py` (2026-08-23)
+
+Item A5 of the refactoring pass. The chat-turn pipeline — retrieval,
+`assemble_messages`, the structured control call, tool rounds, the final
+call, and the atomic turn commit — moved out of `harness/api/routers/chat.py`
+into a new top-level `harness/chat/` package, with `TurnDeps` mirroring the
+existing `IterationDeps` shape from `harness/agent/`. This resolves a layering
+inversion that had stood since Phase 3: the model-facing turn loop lived
+inside the HTTP layer rather than beside the other model-facing loop
+(`agent/loop.py`). Nothing under `harness/chat/` imports from `harness/api/`;
+the router now calls into `harness/chat/` the way `api/routers/tasks.py`
+calls into `harness/agent/`. No behavior change — the turn contract, the
+2 s retrieval deadline, and the one-tool-round ceiling are unchanged, only
+relocated.
+
+## `resolve_workspace_path` moves to `tools/paths.py`; the confinement site stays single (2026-08-23)
+
+Item A4 of the refactoring pass. `resolve_workspace_path` moved from
+`harness/tools/gateway.py` to a new `harness/tools/paths.py`. This is the
+confinement site BUILD_SPEC_PHASE13 §6.2 names as the one place tool paths
+are resolved inside the workspace root and checked against protected
+mutation — that requirement binds the function, not its file. Every caller
+was updated to import from the new location; no second resolution path was
+added anywhere, so the site is still singular, only its address changed.
+
+## Store facade split: `task_rows.py` extracted, `store/tasks.py` re-exports (2026-08-23)
+
+Item A2 of the refactoring pass. `harness/store/tasks.py` had grown large
+enough to hold both the task row primitives and the higher-level
+transitions that depend on `store/actions.py` and `store/plans.py`, which
+made `tasks` ↔ `actions` ↔ `plans` a real import cycle rather than a layered
+dependency. The row-level primitives moved to a new `store/task_rows.py`;
+`store/tasks.py` now re-exports the public API from it plus its own
+higher-level functions, so every existing `from harness.store.tasks import
+...` call site is unchanged. `actions.py` and `plans.py` now depend on
+`task_rows.py` instead of `tasks.py`, which turns the cycle into a DAG.
+No public function signature or behavior changed — this is a decomposition
+of one oversized module, not a redesign.
+
+## `prepare_dispatch` LangGraph wiring missing a `"fail"` route (2026-08-22)
+
+Step 5 of the Phase 13 §8.1 ceremony (Nous editing its own repository, via
+`project_4c340dc1`) hit a `KeyError: 'fail'` in `harness/agent/graph.py:1769`.
+`_project_preconditions` returns `{"route": "fail"}` when a project snapshot
+fails, but the `prepare_dispatch` node's edge map only mapped `"deny"` and
+`"ok"` to their next nodes — LangGraph's edge lookup is an unguarded dict
+index, so the unmapped `"fail"` route raised instead of sending the task to
+`fail_task`. Fixed by adding `"fail": "fail_task"` to the edge map. Full
+ceremony record in
+`build_history/phase13/verification/CEREMONY_8_1_2026-08-22.md`.
+
+## `P5_REVISION_CHANGES_NOTHING` trap fixed (2026-08-22)
+
+The trap filed as "Bug 3 — found, not fixed" during the §8.1 ceremony setup
+(`harness/agent/plan.py:581-593`, `store/plans.py:251-262`) is now fixed.
+The recovery text at that point told the model to "return `complete_step`,"
+a move the plan schema at that recovery point cannot express, and
+`step_shape` in `store/plans.py` compared criteria order-sensitively, so a
+revision that only reordered criteria counted as a "new" step and the model
+could loop without ever satisfying the recovery instruction.
+
+1. `store/plans.py:step_shape` now compares criteria order-insensitively, so
+   a reordering-only revision is recognized as unchanged rather than new.
+2. `harness/agent/plan.py`'s recovery text no longer instructs the
+   unreachable `complete_step` return; it now names an action the schema at
+   that point can actually express.
+
+Found and fixed during Phase 13 §8.1 ceremony step 5 (Nous self-edit). Full
+ceremony record in
+`build_history/phase13/verification/CEREMONY_8_1_2026-08-22.md`.
+
+## Project-task write path deadlocked and crashed on every call; both fixed for the §8.1 ceremony (2026-08-22)
+
+Live-running the Phase 13 §8.1 ceremony for the first time (a real
+`edit_file` against a registered scratch project, `project_e8708d78`) found
+two independent bugs that blocked every project-task tool call, in order of
+which one a call hit first.
+
+1. **Self-deadlock in `harness/store/code_projects.py`.** Five read-only
+   functions called `transaction(database)`, which issues `BEGIN
+   IMMEDIATE`. `actions._dispatch` calls them from inside a write
+   transaction it has already opened, so the second `BEGIN IMMEDIATE`
+   blocked on a lock the same call stack was holding, and every
+   `edit_file`/`write_file` call died after the 5s lock timeout with no
+   file ever touched. Fixed by changing the five functions to
+   `closing(database.connect())` for reads instead of opening a second
+   write transaction — they only read, so no transaction was needed at all.
+2. **`PurePosixPath.full_match()` in `harness/tools/gateway.py:253`.**
+   `full_match()` is a Python 3.13 `pathlib` API; the container runs Python
+   3.12.13, so every `edit_file` call raised `AttributeError` before the
+   deadlock in (1) could even be reached on a fresh call. Fixed by
+   replacing the call with regex-based glob matching equivalent to the
+   intended match semantics.
+
+Both were on the tool-call path exercised by every project-task write, not
+specific to the ceremony's calculator example, so any Phase 13 write task
+before this fix would have failed the same way. A third bug —
+`P5_REVISION_CHANGES_NOTHING` in `harness/agent/plan.py:581-593`, where the
+recovery text tells the model to return `complete_step` but the plan schema
+at that point cannot express it, compounded by `step_shape` in
+`store/plans.py:251-262` comparing criteria order-sensitively — was found
+during the same session and left unfixed; it did not block the ceremony
+task, which never revised its plan. Full ceremony record, including the
+successful run and the context-budget observations made alongside it, in
+`build_history/phase13/verification/CEREMONY_8_1_2026-08-22.md`.
+
+## Extraction guidance rewritten to stop dropping stated personal facts (2026-08-21)
+
+A 22-turn stress test produced 117 memories from web search results
+(`external_document`) and 1 from chat turns (`user_statement`). Three
+independent failure modes, all in `harness/memory/extraction.py`:
+
+1. `EXTRACTION_GUIDANCE`'s closing hedge — "When in doubt, return
+   `{"memories": []}`. An empty result is correct for most turns." — was
+   over-applied by the local model (Qwen 3.5 27B) to short, ordinary user
+   statements. Replaced with a positive statement of what counts as a durable
+   fact, a question rule making the question mark decide the *label* rather
+   than whether to extract, three worked examples, and a closing rule naming
+   exactly which turns are correctly empty (only greet/thanks/acknowledge/
+   pure-request) instead of inviting doubt to drop everything.
+2. `_span_sentence_is_question` scanned forward from the span to the first
+   terminator, so "I'm vegetarian — will that be hard in Japan?" with span
+   "I'm vegetarian" reached the trailing `?` and classified a correctly
+   extracted statement clause as interrogative, dropping it as
+   `rejected_interrogative`. Not changed by this fix — `EXTRACTION_GUIDANCE`
+   now tells the model to label such spans `presupposition`/`inferred` up
+   front, which is exempt from the interrogative rejection by design.
+3. `memories.write_candidate` can return `status == "duplicate"`, which
+   matched none of the four branches in `extract_user_interaction`
+   (`written`/`superseded`/`conflicts`/`rejected_tombstone`). A correctly
+   re-extracted fact reported `written=0` with every counter at zero,
+   indistinguishable from the model returning nothing. Added a fifth branch
+   and a `duplicates` counter.
+
+Also added: `ExtractionResult.candidates` and `.duplicates`, an
+`extraction_completed` event emitted once per call to
+`extract_user_interaction` (including the smalltalk-skip early return) via a
+new `_extraction_event` helper, so the diagnosis above is provable from the
+events table rather than inferred from an absence of memory rows. The payload
+is integers plus the `source_kind` enum only — never a span, value, or
+subject_key.
+
+`EXTRACTION_PROMPT` stays byte-identical; only `EXTRACTION_GUIDANCE`'s body
+changed. `VALIDITY_GUIDANCE` and `PARTITION_GUIDANCE` are untouched. Still
+exactly one `chat_structured` call per non-smalltalk interaction; all six
+post-processing rejections stay in place and in order.
+
+`handle_extract` still discards the `ExtractionResult` return value — the
+event is now the durable record, so that is no longer a gap.
+
+The live acceptance gate (`tests/live/test_extraction_probes.py`, six turns:
+the four observed misses, one multi-clause, one negative control) has not
+been run in this session — it needs the running model server and is the
+red-before-green baseline plus the post-fix confirmation, both owed before
+this fix is considered verified end to end. Offline: full suite, ruff check,
+ruff format — all green.
+
 ## Phase 12 reflection switched on, thresholds still provisional (2026-08-21)
 
 `[reflection].enabled` moves false → true by operator direction, the same day

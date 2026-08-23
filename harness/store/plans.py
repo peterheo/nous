@@ -11,7 +11,7 @@ from harness.ids import new_id, utc_now
 from harness.serialization import canonical_json
 from harness.store import events, jobs
 from harness.store.db import Database, transaction
-from harness.store.tasks import (
+from harness.store.task_rows import (
     IllegalTransition,
     Json,
     TaskNotFound,
@@ -259,7 +259,11 @@ def step_shape(step: Json) -> tuple[str, str, str]:
     """
     assert isinstance(step, dict)
     description, tool_identity = step_identity(step)
-    return (description, tool_identity, canonical_json(step["completion_criteria"]))
+    return (
+        description,
+        tool_identity,
+        canonical_json(sorted(step["completion_criteria"], key=canonical_json)),
+    )
 
 
 def plan_shape(database: Database, plan_id: str | None) -> list[tuple[str, str, str]]:

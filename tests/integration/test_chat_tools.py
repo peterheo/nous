@@ -17,7 +17,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from harness.api.app import create_app
-from harness.api.routers.chat import CONTROL_SCHEMA_NAME
+from harness.chat.prompts import CONTROL_SCHEMA_NAME
 from harness.config import AgentSettings, ChatSettings, EmbeddingSettings, Settings
 from harness.router.rules import CHAT_TOOLS
 from harness.store import events, tasks
@@ -288,7 +288,7 @@ def test_a_call_tool_decision_cannot_omit_the_tool_it_wants(database, fake_llm):
     reason nothing recorded. The grammar is prevention — the branch below is
     still the enforcement boundary, exactly as `agent/schema.py:65` puts it.
     """
-    from harness.api.routers.chat import CONTROL_SCHEMA
+    from harness.chat.prompts import CONTROL_SCHEMA
 
     branches = {
         branch["properties"]["action"]["const"]: branch for branch in CONTROL_SCHEMA["oneOf"]

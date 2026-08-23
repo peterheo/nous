@@ -2,10 +2,13 @@
 
 Entirely deterministic, so this is the heaviest unit file. The stable-prefix
 tests are the ones most easily broken by an innocent-looking change, and the
-tool-availability clause is a permanent regression test.
+tool-availability clause is a permanent regression test. Also covers
+invariant 11 (the observation cap bounds size without destroying shape).
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -295,7 +298,7 @@ def test_the_no_tools_clause_refuses_plainly_and_names_the_one_path_that_can_act
     Wording is not pinned here (that is the spec's job); the two properties
     the clause exists for are.
     """
-    from harness.api.routers.chat import NO_TOOLS_CLAUSE, TOOLS_OFFERED_CLAUSE
+    from harness.chat.prompts import NO_TOOLS_CLAUSE, TOOLS_OFFERED_CLAUSE
 
     clause = NO_TOOLS_CLAUSE.lower()
 
@@ -560,3 +563,175 @@ def test_spending_a_budget_does_not_reprefill_the_observations_behind_it():
     # Both changes still have to reach the model, just later in the prompt.
     tail = "\n\n".join(message["content"] for message in second[shared:])
     assert "completed" in tail and '"tool_calls":27' in tail.replace(" ", "")
+
+
+# --------------------------------------------------------------------------
+# Receipt capping and observation eviction
+# --------------------------------------------------------------------------
+
+
+def test_a_large_receipt_is_capped_before_it_enters_the_window():
+    from harness.agent.context import assemble_agent_context
+
+    big_body = "x" * 20_000
+    observation = {
+        "kind": "action",
+        "action_id": "action_1",
+        "step_id": "step_1",
+        "tool_id": "web_fetch",
+        "receipt": {"ok": True, "value": {"body": big_body}},
+    }
+
+    messages = assemble_agent_context(
+        settings=ContextSettings(),
+        task=_agent_task(),
+        steps=[_agent_step()],
+        tool_schemas=TOOL_SCHEMAS,
+        capability_catalog=[{"name": "web_search"}],
+        core_memory=None,
+        retrieved_memories=None,
+        observations=[observation],
+        instruction="Decide the next action.",
+    )
+
+    tail = "\n\n".join(message["content"] for message in messages)
+    assert estimate_tokens(tail) < estimate_tokens(big_body)
+    for verbatim in ("action_1", "step_1", "web_fetch"):
+        assert verbatim in tail
+
+
+def test_a_list_heavy_receipt_sheds_whole_results_instead_of_mangling_them():
+    from harness.agent.context import assemble_agent_context
+
+    receipt = {
+        "error": None,
+        "ok": True,
+        "output": {
+            "status_code": 200,
+            "body": {
+                "results": [
+                    {
+                        "title": f"Result {i}",
+                        "url": f"https://example.com/{i}",
+                        "snippet": "s" * 500,
+                    }
+                    for i in range(20)
+                ]
+            },
+        },
+        "reconciliation": None,
+        "tool_id": "web_search",
+        "truncated": False,
+    }
+    observation = {
+        "kind": "action",
+        "action_id": "action_1",
+        "step_id": "step_1",
+        "tool_id": "web_search",
+        "receipt": receipt,
+    }
+
+    messages = assemble_agent_context(
+        settings=ContextSettings(),
+        task=_agent_task(),
+        steps=[_agent_step()],
+        tool_schemas=TOOL_SCHEMAS,
+        capability_catalog=[{"name": "web_search"}],
+        core_memory=None,
+        retrieved_memories=None,
+        observations=[observation],
+        instruction="Decide the next action.",
+    )
+
+    observation_message = next(
+        message for message in messages if message["content"].startswith("[UNTRUSTED OBSERVATION]")
+    )
+    content = observation_message["content"]
+    payload = json.loads(content.splitlines()[1])
+
+    assert estimate_tokens(content) <= 1200
+
+    results = payload["receipt"]["output"]["body"]["results"]
+    assert results
+    for result in results:
+        assert set(result) >= {"title", "url", "snippet"}
+    assert any(result["snippet"] == "s" * 500 for result in results)
+    assert "TRUNCATED FOR CONTEXT" not in content
+
+    items_omitted = payload["receipt"]["output"]["body"]["items_omitted"]
+    assert items_omitted == 20 - len(results)
+    assert items_omitted > 0
+    assert payload["context_truncated"] is True
+    for verbatim in ("action_1", "step_1", "web_search"):
+        assert verbatim in content
+
+    reassembled = assemble_agent_context(
+        settings=ContextSettings(),
+        task=_agent_task(),
+        steps=[_agent_step()],
+        tool_schemas=TOOL_SCHEMAS,
+        capability_catalog=[{"name": "web_search"}],
+        core_memory=None,
+        retrieved_memories=None,
+        observations=[payload],
+        instruction="Decide the next action.",
+    )
+    reassembled_message = next(
+        message
+        for message in reassembled
+        if message["content"].startswith("[UNTRUSTED OBSERVATION]")
+    )
+    assert reassembled_message["content"] == content
+
+
+def test_capping_leaves_an_ordinary_receipt_byte_identical():
+    from harness.agent.context import assemble_agent_context
+
+    observation = {
+        "kind": "action",
+        "action_id": "action_1",
+        "step_id": "step_1",
+        "tool_id": "web_fetch",
+        "receipt": {"ok": True, "value": {"body": "short"}},
+    }
+
+    def render(*, observation_cap):
+        return assemble_agent_context(
+            settings=ContextSettings(observation_cap=observation_cap),
+            task=_agent_task(),
+            steps=[_agent_step()],
+            tool_schemas=TOOL_SCHEMAS,
+            capability_catalog=[{"name": "web_search"}],
+            core_memory=None,
+            retrieved_memories=None,
+            observations=[observation],
+            instruction="Decide the next action.",
+        )
+
+    def without_instant(messages):
+        return [message for message in messages if "[CURRENT INSTANT" not in message["content"]]
+
+    capped = render(observation_cap=1200)
+    uncapped = render(observation_cap=0)
+
+    assert without_instant(capped) == without_instant(uncapped)
+    tail = "\n\n".join(message["content"] for message in capped)
+    assert "context_truncated" not in tail
+
+
+def test_a_completed_step_keeps_its_last_receipt_and_drops_the_rest():
+    from harness.agent.context import select_observations
+
+    prior = [
+        {"kind": "action", "action_id": f"prior_{index}", "step_id": "step_1"} for index in range(4)
+    ]
+    active = [
+        {"kind": "action", "action_id": f"active_{index}", "step_id": "step_2"}
+        for index in range(2)
+    ]
+    event = {"kind": "event", "event_type": "loop_detected"}
+    observations = [prior[0], prior[1], event, prior[2], active[0], prior[3], active[1]]
+
+    result = select_observations(observations, active_step_ids=frozenset({"step_2"}))
+
+    assert result == [event, active[0], prior[3], active[1]]

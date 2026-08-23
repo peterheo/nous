@@ -17,15 +17,14 @@ contract as `tests/live/test_chat_probes.py`.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import httpx
 import pytest
 
 from harness.config import load
-from tests.evals.agent.runner import evaluate_case_live, load_cases
+from tests.evals.live_runner import CASES_DIR, evaluate_case_live, load_cases
 
-CASES = Path(__file__).with_name("golden_cases.jsonl")
+CASES = CASES_DIR / "task_success.jsonl"
 
 
 def _harness_base_url() -> tuple[str, str]:
@@ -42,7 +41,7 @@ def _harness_base_url() -> tuple[str, str]:
 
 
 def test_the_golden_case_file_loads_and_every_case_is_complete():
-    cases = load_cases(CASES)
+    cases = load_cases(CASES, mode="live")
 
     assert cases, "the agent golden set has shrunk to nothing"
     assert all(case.case and case.goal for case in cases)
@@ -50,7 +49,7 @@ def test_the_golden_case_file_loads_and_every_case_is_complete():
 
 
 @pytest.mark.live
-@pytest.mark.parametrize("case", load_cases(CASES), ids=lambda case: case.case)
+@pytest.mark.parametrize("case", load_cases(CASES, mode="live"), ids=lambda case: case.case)
 def test_a_golden_agent_case_does_not_regress(case):
     base_url, token = _harness_base_url()
     evaluate_case_live(case, base_url=base_url, token=token)

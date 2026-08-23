@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from harness.api.app import create_app
-from harness.api.routers.chat import CONTROL_SCHEMA_NAME
+from harness.chat.prompts import CONTROL_SCHEMA_NAME
 from harness.config import AgentSettings, ChatSettings, EmbeddingSettings, Settings
 from harness.store import events, memories, tasks
 

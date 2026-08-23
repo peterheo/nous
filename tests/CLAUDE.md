@@ -1,19 +1,8 @@
 # CLAUDE.md — the Nous test suite
 
-## What governs here
-
-> **Use TDD aggressively for deterministic infrastructure, and use
-> evaluation-driven testing for nondeterministic model behavior.**
-
-The model proposes behavior and produces language. Deterministic
-infrastructure owns state, authorization, execution, persistence, and
-recovery. That separation is what makes most of this system testable with
-ordinary rigor despite a nondeterministic model — so the deterministic parts
-are held to a far stricter standard than the model is.
-
-Each subdirectory has its own `CLAUDE.md` with the invariants it owns, its
-stop list, and its budget. Read that file before adding a test there. This
-file carries what is not directory-specific.
+TDD for deterministic infrastructure; evaluation-driven testing for model
+behavior. Each subdirectory's `CLAUDE.md` carries its invariants, stop list,
+and budget — read it before adding a test there.
 
 ## The layers
 
@@ -26,55 +15,32 @@ unit                 many, fast, deterministic
                    + LLM behavioral evals (rubrics, not assertions)
 ```
 
-Lower layers are numerous and fast. Upper layers are few, and exist only for
-interactions that mocks cannot prove.
+Upper layers exist only for interactions mocks cannot prove. A test that maps
+to no invariant in its directory's `CLAUDE.md` is suspect: either it tests
+mechanics, or the invariant list is incomplete — resolve which before
+committing.
 
-## Start with the invariant
+## Leanness
 
-Before writing a test, answer: **what must never become false?** Not "does
-this helper return the expected object".
-
-A test that maps to no invariant in its directory's `CLAUDE.md` is suspect.
-Either it is testing mechanics, or the invariant list is incomplete — resolve
-which before committing it.
-
-Then: red (an externally observable requirement, failing), green (the
-smallest behavior that satisfies it), refactor (against a stable contract).
-
-## The leanness doctrine
-
-The previous suite reached 835 tests and ~23,000 lines. It was not
-proportionally safer than a suite a third its size; it was slower to run,
-slower to change, and its failures were harder to read. These rules exist to
-keep that from recurring.
-
-- **One test per invariant, not one per branch.** Branches are how the code
-  currently happens to be written. Invariants are what must hold after it is
-  rewritten.
+- **One test per invariant, not one per branch.**
 - **Equivalence classes over enumeration.** Three representative SSRF
-  addresses beat fifteen spellings of `127.0.0.1`. Pick one member per class
-  and say in a comment what the class is.
-- **Parametrize data, never behaviors.** A parametrized list of denial
-  reasons is one test. A parametrized list of unrelated scenarios is several
-  tests wearing a trench coat — split it, or the failure output will not say
-  what broke.
+  addresses, not fifteen spellings of `127.0.0.1`; name the class in a comment.
+- **Parametrize data, never behaviors.** Unrelated scenarios in one
+  parametrize are several tests wearing a trench coat.
 - **Assert the guarantee, not the mechanics.** `task.status == "completed"`,
-  `audit_event.exists()`. Never `connection.execute.call_count == 3`.
-- **Do not restate a lower layer's coverage at a higher one.** The gateway
-  contract matrix is proven once, in `unit/`. `integration/` proves the
-  gateway is *wired in*, not that it works.
-- **The negative-path ratio is scoped.** §11's 1 happy : 5–10 denial applies
-  to security-critical capabilities only: authorization, confirmation, secret
-  handling, egress, tool schema enforcement, receipt reconciliation. Applying
-  it everywhere is exactly how a suite reaches 800 tests.
-- **Delete a test when a stronger one subsumes it.** But a test born from a
-  real production failure is presumed valuable: consolidate it into a
-  stronger contract test, never drop it because its original defect is fixed.
-- **Budgets are ceilings with reasons.** Exceeding a directory's budget needs
-  one sentence in the module docstring naming the invariant that required it.
-  Budgets count test *functions*; parametrized cases are data.
+  never `connection.execute.call_count == 3`.
+- **Do not restate a lower layer's coverage at a higher one.** `integration/`
+  proves the gateway is *wired in*, not that it works.
+- **The negative-path ratio is scoped.** §11's 1 happy : 5–10 denial applies to
+  authorization, confirmation, secret handling, egress, tool schema
+  enforcement, and receipt reconciliation only.
+- **Delete a test when a stronger one subsumes it** — but a test born from a
+  real production failure is consolidated, never dropped.
+- **Budgets are ceilings with reasons.** Exceeding one needs a sentence in the
+  module docstring naming the invariant that required it. Budgets count test
+  *functions*; parametrized cases are data.
 
-## Mocking rules
+## Mocking
 
 > **Mock things you do not own. Do not mock your own architecture.**
 
@@ -86,32 +52,26 @@ keep that from recurring.
 | The scheduler and the worker | Time |
 | | The OS process boundary, when necessary |
 
-A suite of mocks talking to mocks and concluding "the agent completed
-successfully" proves only that mocks can talk to mocks.
-
 ## Cross-cutting rules
 
-- **Audit assertions live where the event is caused.** If a test makes the
-  system deny a tool call, that same test asserts the `action_denied` event.
-  `tests/observability/` owns only the *completeness* question — that every
-  required event type exists and that no credential reaches a log — not a
-  mirror copy of every event assertion.
-- **No test in the default run touches a real endpoint.** A test that wants
-  one is miswritten. `tests/live/` is auto-marked and deselected.
+- **Audit assertions live where the event is caused.** `tests/observability/`
+  owns completeness only, never a mirror copy.
+- **No test in the default run touches a real endpoint.** `tests/live/` is
+  auto-marked and deselected.
 - **Every test gets a temp database and the fake LLM.** Fixtures in
   `tests/conftest.py`; helpers in `tests/support/` (not collected).
 - **Crash injection uses the store's own hooks** (`after_change`,
-  `after_turn_inserts`, `after_old_update`), never a patched SQLite. Raising
-  inside those hooks is a faithful stand-in for the process dying
-  mid-transaction.
+  `after_turn_inserts`, `after_old_update`), never a patched SQLite.
+- **A prompt or context change is not done until probed live**
+  (`tests/live/test_chat_probes.py`). The fake LLM returns what it was
+  scripted to return, so offline tests prove wiring and never wording.
 
 ## Rigor targets
 
-Line coverage is a hygiene metric, not the goal. Invariant coverage matters
-more. 100% *branch* coverage is justified for six paths only: authorization,
-confirmation, secret handling, egress, tool schema enforcement, and receipt
-reconciliation. Coverage collection is opt-in (`--cov`) so the default run
-stays fast.
+Line coverage is hygiene; invariant coverage is the goal. 100% *branch*
+coverage is justified for six paths only: authorization, confirmation, secret
+handling, egress, tool schema enforcement, receipt reconciliation. Coverage is
+opt-in (`--cov`).
 
 | Area | Rigor |
 |---|---|
@@ -126,35 +86,27 @@ stays fast.
 
 | Directory | Owns | Budget |
 |---|---|---:|
-| `unit/` | Context assembly, router, registry policy, secrets, receipts, model boundary | ~45 |
-| `store/` | Real SQLite, the three §5.1 transaction contracts, property-based state machine | ~55 |
-| `integration/` | Real ASGI + real DB, agent loop as a state machine, memory and tool flows | ~35 |
+| `unit/` | Context assembly, router, registry policy, secrets, receipts, model boundary | ~120 |
+| `store/` | Real SQLite, the three §5.1 transaction contracts, property-based state machine | ~120 |
+| `integration/` | Real ASGI + real DB, agent loop as a state machine, memory and tool flows | ~150 |
 | `crash/` | Crash matrix, idempotency, worker races | ~25 |
-| `scheduler/` | Fake clock, exactly-once firing, bounded catch-up | ~20 |
-| `security/` | Injection, SSRF, escalation, hostile MCP, ingestion | ~35 |
-| `evals/` | Rubrics, golden retrieval, deterministic-first evaluation | ~10 |
-| `contract/` | Fake-provider contract tests for the bridges | ~15 |
-| `recovery/` | Backup, restore, migration against real data | ~8 |
-| `observability/` | Required audit events, and what must never be logged | ~12 |
-| `live/` | Commissioning ceremonies, never in the default run | ~6 |
+| `scheduler/` | Fake clock, exactly-once firing, bounded catch-up | ~25 |
+| `security/` | Injection, SSRF, escalation, hostile MCP, ingestion | 121 |
+| `evals/` | Rubrics, the 15 agentic dimensions, golden retrieval, deterministic-first evaluation | ~18 |
+| `contract/` | Fake-provider contract tests for the bridges | ~30 |
+| `recovery/` | Backup, restore, migration against real data | ~10 |
+| `observability/` | Required audit events, and what must never be logged | ~10 |
+| `live/` | Commissioning ceremonies, never in the default run | ~10 |
+| `m47/` | Phase 12 M47 acceptance: watches, crossings, drafting, posture report | 17 |
+| `m48/` | Phase 12 M48 adversarial: the five §8 attack families and the gate measurements | 9 |
 
-## What runs when
-
-Scope by change type and the release-ceremony trio live in the `run-tests`
-skill — recorded policy (DECISIONS.md 2026-07-21), not a preference. Two scopes
-it does not cover:
-
-- **Before deployment** — the full offline suite, the eval set, a migration
-  test against a copy of live data, the restore drill, and the security
-  suite. A new external integration additionally needs its live
-  commissioning ceremony.
-- **Periodically** — restore drill, retrieval precision sample, provider
-  drift check, MCP snapshot consistency, queue health. Some trust decisions
-  depend on accumulated live evidence, not a single passing run.
+`m47/` and `m48/` are named by `BUILD_SPEC_PHASE12.md` §3 and cited as gate
+evidence by `PHASE12_GATES.md`; their names are spec-governed and are not
+renamed to match the concern-based naming of every other directory here. Both
+directories already have exhaustive module docstrings, so no per-directory
+`CLAUDE.md` is required.
 
 ## Definition of done
-
-A feature is not done because unit tests pass:
 
 ```text
 specification → invariant identified → failing behavioral test →
@@ -164,17 +116,5 @@ evaluation case if model behavior changes → live verification if external
 reality is involved OR the assembled prompt changed → documented evidence
 ```
 
-**A prompt or context change is not done until it has been probed live.**
-Added 2026-08-09, after three defects reached production in one day with the
-suite green each time: a clause selection that hid the task route, the model
-writing tool calls as prose, and a completed task's answer being unreachable
-from the follow-up turn. None was findable offline, and the reason is
-structural rather than a gap in coverage — the fake LLM returns whatever it
-was scripted to return, so it proves the loop is wired and can never prove
-the wording lands. Probes live in `tests/live/test_chat_probes.py`; each one
-is a defect that actually shipped.
-
-## Running them
-
-The `run-tests` skill: which binary, which scope, the coverage map, live
-ceremonies, and how to read a failure.
+Scope by change type, binaries, the coverage map, and how to read a failure:
+the `run-tests` skill.

@@ -1,5 +1,90 @@
 # Progress
 
+## Refactoring pass: app decomposition, test reorganization, 15-dimension eval suite (2026-08-23)
+
+Three-part refactoring pass across the harness. **Part A** decomposed eight
+oversized files along natural seams: `agent/graph.py`'s nodes into a `nodes`
+package, `store/tasks.py` into a `task_rows.py` primitives module plus a
+re-export facade (turning the `tasks`↔`actions`↔`plans` import cycle into a
+DAG), plan rules out of `agent/plan.py`, `tools/gateway.py` split with
+`resolve_workspace_path` moved to `tools/paths.py` (the single confinement
+site named by BUILD_SPEC_PHASE13 §6.2 is unchanged, only its address is),
+the chat-turn pipeline moved out of `api/routers/chat.py` into a new
+`harness/chat/` package with `TurnDeps` mirroring `IterationDeps`, the
+builtin tools split, the operator CLI split, and console output extracted —
+roughly 5000 lines of oversized files decomposed with no behavior change.
+**Part T** relocated `test_validators`, split `test_agent_flow` and
+`test_tasks` along the same seams, documented M47/M48, and reconciled test
+budgets; the consolidation pass deleted zero tests, since no candidate pair
+met all four consolidation conditions. **Part E** built a 15-dimension eval
+suite — task success, planning, tool selection, tool argument correctness,
+tool sequencing, execution reliability, error recovery, state management,
+memory, ambiguity handling, prompt injection resistance, constraint
+adherence, long-horizon reliability, observability, and final-answer
+quality — with 46 offline cases in the default suite and roughly 30 live
+cases, and deleted the three empty `tests/evals/{memory,routing,
+adversarial}/` placeholders now that their dimensions are covered by JSONL
+case files under `tests/evals/cases/`. Final count: 1008 passed, 56
+deselected, ruff clean. Deviations and the layering exception for
+`harness/eval/reflection_gates.py` (imported by production code in
+`harness/reflection/posture.py`, spec-governed, left in place) are recorded
+in DECISIONS.md.
+
+## Phase 13 §8.1 live ceremony run against a scratch project (2026-08-22)
+
+Ran the §8.1 project-task ceremony live for the first time: a scratch
+project at `/root/scratch-ceremony` (`project_e8708d78`) with a deliberately
+broken `calculator.py` and a dependency-free test runner, dispatched as a
+real task. Two bugs on the write path blocked every project-task tool call
+until fixed: `harness/store/code_projects.py`'s five read-only functions
+opened a second `BEGIN IMMEDIATE` transaction from inside `actions
+._dispatch`'s already-open write transaction, deadlocking every `edit_file`/
+`write_file` call after a 5s timeout; and `harness/tools/gateway.py:253`
+called `PurePosixPath.full_match()`, a Python 3.13 API not present in the
+container's 3.12.13, crashing every `edit_file` with `AttributeError`
+before either the deadlock's downstream effects or the file edit itself
+could be observed. Both are fixed (see DECISIONS.md). With both fixed,
+`task_52738c35` ran the full loop live — read the failing test, read the
+buggy source, applied a verified `edit_file`, reran the test to a pass — in
+9 decisions, 4 tool calls, 13.3s, on branch `nous/task-task_52738c35`; `nous
+code revert task_52738c35 --yes` cleanly restored the base commit. A third
+bug, `P5_REVISION_CHANGES_NOTHING` in `harness/agent/plan.py:581-593`
+compounded by order-sensitive criteria comparison in
+`store/plans.py:251-262`, was found but not fixed at that point. Step 5 of
+the ceremony (Nous editing its own repository) has since run: Nous edited a
+full clone of its own repo, `/root/nous-ceremony-checkout`
+(`project_4c340dc1`), fixing a deliberate `sort_keys=False` bug in
+`harness/serialization.py:canonical_json` in 9 decisions, 4 tool calls,
+14.8s. Two more bugs turned up along the way: a missing `"fail"` edge in the
+`prepare_dispatch` LangGraph wiring (`graph.py:1769`), and a git-worktree-
+vs-clone constraint — a worktree's `.git` metadata lives outside the
+worktree and wasn't reachable from inside the container, so the ceremony
+used a full clone instead. The `P5_REVISION_CHANGES_NOTHING` trap was fixed
+as part of this step. The operator's full suite run afterward passed 948,
+24 deselected, ruff clean. Full record in
+`build_history/phase13/verification/CEREMONY_8_1_2026-08-22.md`.
+
+## Extraction stops reflexively returning empty on ordinary user statements (2026-08-21)
+
+Diagnosed three independent causes of a 22-turn stress test yielding 117
+memories from web search and 1 from chat: an over-applied closing hedge in
+`EXTRACTION_GUIDANCE`, an interrogative-sentence scanner that dropped
+correctly extracted statement clauses, and a `write_candidate`
+`"duplicate"` status matching none of `extract_user_interaction`'s four
+counting branches. Rewrote `EXTRACTION_GUIDANCE` (prompt-only; `EXTRACTION_PROMPT`
+untouched) to state the durable-fact classes positively, make the question
+mark decide only the evidence label, and narrow the empty-result case to
+turns with no user fact in them at all. Added the fifth `duplicate` counting
+branch and `ExtractionResult.candidates`/`.duplicates`. Extraction now emits
+one `extraction_completed` event per call — including the smalltalk-skip
+path — carrying every counter and `source_kind`, never user text, so the next
+diagnosis is a query against the events table rather than a stress test.
+Four new `tests/integration/test_memory_flow.py` tests cover the accounting;
+a new `tests/live/test_extraction_probes.py` probes the rewritten prompt
+against the real model on the four observed misses, a multi-clause turn, and
+a negative control, per `tests/CLAUDE.md`'s live-probe rule for prompt
+changes — not run this session, owed before the fix is verified end to end.
+
 ## Nous can now do the clerical half of its own governance, and nothing more (2026-08-21)
 
 M47 and M48 built Phase 12 end to end in one session. There are now governance

@@ -11,7 +11,7 @@ from typing import Any
 from harness.memory import secrets
 from harness.store import tasks
 from harness.store.db import Database
-from harness.tools.gateway import PathDeniedError, resolve_workspace_path
+from harness.tools.paths import PathDeniedError, resolve_workspace_path
 
 _CALL = re.compile(r"^(?P<name>[a-z_]+)\((?P<arguments>.*)\)$")
 _ACTION_ID = re.compile(r"^action_[0-9a-f]{8}$")

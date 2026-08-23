@@ -289,7 +289,7 @@ def test_task_origination_is_a_closed_surface():
     """
     permitted = {
         "harness/api/services.py",
-        "harness/api/routers/chat.py",
+        "harness/chat/turn.py",
         "harness/api/routers/tasks.py",
         "harness/cli/task.py",
         "harness/store/schedules.py",

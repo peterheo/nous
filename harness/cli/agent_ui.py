@@ -1,433 +1,35 @@
-"""Dependency-free terminal UI for durable agent tasks."""
+"""Terminal UI for durable agent tasks: rendering lives in `console.py`, this
+module owns the task-watching state machine and the interactive shell loop."""
 
 from __future__ import annotations
 
 import base64
 import json
-import re
-import shutil
-import sys
-import textwrap
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 import httpx
 
-from harness.cli.history import PromptHistory, install_completer, readline_safe_prompt
+from harness.cli.console import (
+    Console,
+    action_label,
+    age,
+    answer_lines,
+    banner,
+    count,
+    error_detail,
+    frame,
+    pulse_text,
+    step_glyph,
+    truncate,
+)
+from harness.cli.history import install_completer
 from harness.store.feedback import CATEGORIES as FEEDBACK_CATEGORIES
 from harness.store.feedback import TARGET_KINDS as FEEDBACK_TARGET_KINDS
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
-_SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
-_ANSI = re.compile(r"\033\[[0-9;]*m")
-_INLINE_BOLD = re.compile(r"\*\*(.+?)\*\*")
-_HEADING = re.compile(r"^#{1,4}\s+")
-_BULLET = re.compile(r"^(\s*)([-*])\s+")
-_NUMBERED = re.compile(r"^(\s*)(\d{1,2}[.)])\s+")
-
-
-@dataclass(frozen=True, slots=True)
-class Palette:
-    enabled: bool
-
-    def apply(self, code: str, text: str) -> str:
-        return f"\033[{code}m{text}\033[0m" if self.enabled else text
-
-    def bold(self, text: str) -> str:
-        return self.apply("1", text)
-
-    def dim(self, text: str) -> str:
-        return self.apply("2", text)
-
-    def cyan(self, text: str) -> str:
-        return self.apply("36", text)
-
-    def green(self, text: str) -> str:
-        return self.apply("32", text)
-
-    def yellow(self, text: str) -> str:
-        return self.apply("33", text)
-
-    def red(self, text: str) -> str:
-        return self.apply("31", text)
-
-
-class Console:
-    def __init__(
-        self,
-        *,
-        output: TextIO = sys.stdout,
-        input_fn: Callable[[str], str] = input,
-        menu_input_fn: Callable[[], str] | None = None,
-        color: bool | None = None,
-        history: PromptHistory | None = None,
-    ) -> None:
-        self.output = output
-        self.input_fn = input_fn
-        interactive = bool(getattr(output, "isatty", lambda: False)())
-        self.palette = Palette(interactive if color is None else color)
-        self.interactive = interactive
-        self._transient = False
-        self._spinner_index = 0
-        self._menu_input_fn = menu_input_fn
-        self.history = history if history is not None and history.available else None
-        # Prompts pass through readline only when builtin input() reads a tty;
-        # only then do ANSI runs need the \001/\002 measurement guards.
-        self._readline_prompts = (
-            self.history is not None
-            and input_fn is input
-            and bool(getattr(sys.stdin, "isatty", lambda: False)())
-        )
-        if self.history is not None:
-            self.history.load()
-
-    @property
-    def columns(self) -> int:
-        try:
-            return max(20, shutil.get_terminal_size().columns)
-        except (OSError, ValueError):
-            return 80
-
-    @property
-    def width(self) -> int:
-        return max(56, min(self.columns, 100))
-
-    def clear_transient(self) -> None:
-        if self._transient:
-            self.output.write("\r\033[2K")
-            self.output.flush()
-            self._transient = False
-
-    def line(self, text: str = "") -> None:
-        self.clear_transient()
-        self.output.write(f"{text}\n")
-        self.output.flush()
-
-    def pulse(self, text: str) -> None:
-        if not self.interactive:
-            return
-        # A pulse must never exceed one terminal row: a wrapped pulse breaks the
-        # carriage-return repaint and leaves a stale line behind on every poll.
-        limit = self.columns - 2
-        if len(_ANSI.sub("", text)) > limit:
-            text = _truncate(_ANSI.sub("", text), limit)
-        glyph = _SPINNER[self._spinner_index % len(_SPINNER)]
-        self._spinner_index += 1
-        self.output.write(f"\r\033[2K{self.palette.cyan(glyph)} {text}")
-        self.output.flush()
-        self._transient = True
-
-    def prompt(self, prompt: str, *, record: bool = True) -> str:
-        self.clear_transient()
-        if self._readline_prompts:
-            prompt = readline_safe_prompt(prompt)
-        before = self.history.length() if self.history is not None else 0
-        value = self.input_fn(prompt)
-        if self.history is not None:
-            self.history.reconcile(before, value, record=record)
-        return value
-
-    @staticmethod
-    def _terminal_menu_key(descriptor: int) -> str:
-        import os
-        import select
-
-        first = os.read(descriptor, 1).decode(errors="ignore")
-        if first != "\x1b":
-            return first
-        # Arrow keys arrive as a three-byte escape sequence. A short readiness
-        # timeout keeps a lone Escape key from blocking the confirmation gate.
-        tail = ""
-        for _index in range(2):
-            ready, _writable, _errors = select.select([descriptor], [], [], 0.05)
-            if not ready:
-                break
-            tail += os.read(descriptor, 1).decode(errors="ignore")
-        return first + tail
-
-    def _menu(self, options: tuple[str, ...], selected: int, read_key: Callable[[], str]) -> int:
-        self.line(self.palette.dim("  ↑/↓ select · enter confirm"))
-        redraw = False
-        while True:
-            if redraw:
-                self.output.write(f"\033[{len(options)}A")
-            for index, option in enumerate(options):
-                clear = "\r\033[2K" if redraw else ""
-                if index == selected:
-                    marker = self.palette.cyan("❯")
-                    label = self.palette.bold(option)
-                else:
-                    marker = " "
-                    label = self.palette.dim(option)
-                self.output.write(f"{clear}  {marker} {label}\n")
-            self.output.flush()
-            key = read_key()
-            if key in {"\x1b[A", "k"}:
-                selected = (selected - 1) % len(options)
-                redraw = True
-            elif key in {"\x1b[B", "j"}:
-                selected = (selected + 1) % len(options)
-                redraw = True
-            elif key in {"\r", "\n"}:
-                return selected
-            elif key in {"y", "Y"}:
-                return 0
-            elif key in {"n", "N"}:
-                return min(1, len(options) - 1)
-            elif key in {"c", "C"} and len(options) >= 3:
-                return 2
-            elif len(key) == 1 and key.isdigit() and 1 <= int(key) <= len(options):
-                return int(key) - 1
-            elif key == "\x03":
-                raise KeyboardInterrupt
-            elif key in {"", "\x04"}:
-                raise EOFError
-
-    def choose(self, options: tuple[str, ...], *, selected: int = 0) -> int | None:
-        """Choose an option with arrow keys, or return None for the line-input fallback."""
-        if not options:
-            raise ValueError("options are required")
-        selected = max(0, min(selected, len(options) - 1))
-        if self._menu_input_fn is not None:
-            return self._menu(options, selected, self._menu_input_fn)
-        if not (
-            self.interactive
-            and self.input_fn is input
-            and bool(getattr(sys.stdin, "isatty", lambda: False)())
-        ):
-            return None
-        try:
-            import termios
-            import tty
-        except ImportError:
-            return None
-
-        try:
-            descriptor = sys.stdin.fileno()
-            previous = termios.tcgetattr(descriptor)
-        except (AttributeError, OSError, termios.error):
-            return None
-        try:
-            tty.setcbreak(descriptor)
-            return self._menu(options, selected, lambda: self._terminal_menu_key(descriptor))
-        finally:
-            termios.tcsetattr(descriptor, termios.TCSADRAIN, previous)
-
-
-def _truncate(value: object, width: int = 64) -> str:
-    text = str(value).replace("\n", " ")
-    return text if len(text) <= width else f"{text[: width - 1]}…"
-
-
-def _step_glyph(status: str) -> str:
-    return {
-        "completed": "✓",
-        "active": "●",
-        "skipped": "–",
-        "pending": "○",
-    }.get(status, "○")
-
-
-def _count(value: int, singular: str) -> str:
-    return f"{value} {singular if value == 1 else singular + 's'}"
-
-
-def _age(iso_timestamp: object, *, now: datetime | None = None) -> str:
-    """Compact relative age like '4m ago'; empty when the timestamp is unusable."""
-    if not isinstance(iso_timestamp, str):
-        return ""
-    try:
-        created = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
-    except ValueError:
-        return ""
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=UTC)
-    seconds = ((now or datetime.now(UTC)) - created).total_seconds()
-    if seconds < 60:
-        return "just now"
-    if seconds < 3600:
-        return f"{int(seconds // 60)}m ago"
-    if seconds < 86400:
-        return f"{int(seconds // 3600)}h ago"
-    return f"{int(seconds // 86400)}d ago"
-
-
-def _answer_lines(text: str, width: int, palette: Palette) -> list[str]:
-    """Render model output for the terminal: headings, bullets, inline bold, dim code."""
-    lines: list[str] = []
-    in_code = False
-    for raw in text.splitlines():
-        if raw.strip().startswith("```"):
-            in_code = not in_code
-            continue
-        if in_code:
-            lines.append(palette.dim(f"  {raw.rstrip()}"))
-            continue
-        stripped = raw.rstrip()
-        if not stripped:
-            if lines and lines[-1] != "":
-                lines.append("")
-            continue
-        heading = _HEADING.match(stripped)
-        if heading:
-            content = _INLINE_BOLD.sub(r"\1", stripped[heading.end() :])
-            lines.append(palette.bold(content))
-            continue
-        bullet = _BULLET.match(stripped)
-        numbered = _NUMBERED.match(stripped)
-        if bullet:
-            indent = bullet.group(1)
-            initial = f"{indent}• "
-            body = stripped[bullet.end() :]
-        elif numbered:
-            indent = numbered.group(1)
-            initial = f"{indent}{numbered.group(2)} "
-            body = stripped[numbered.end() :]
-        else:
-            initial = ""
-            body = stripped
-        body = _INLINE_BOLD.sub(lambda match: palette.bold(match.group(1)), body)
-        wrapped = textwrap.wrap(
-            body,
-            width=width,
-            initial_indent=initial,
-            subsequent_indent=" " * len(initial),
-            break_long_words=False,
-            break_on_hyphens=False,
-        )
-        lines.extend(wrapped or [initial.rstrip()])
-    while lines and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
-def _pulse_text(
-    palette: Palette, status: str, detail: dict[str, Any], elapsed: float, width: int = 100
-) -> str:
-    base = {
-        "queued": "Queued",
-        "planning": "Planning",
-        "running": "Working",
-        "waiting_for_tool": "Running a tool",
-        "paused": "Paused",
-    }.get(status, "Waiting")
-    hint = f"({int(elapsed)}s · ctrl-c to detach)"
-    # Budget one terminal row: glyph + space (2), ellipsis + space (2), then the hint.
-    room_for_step = width - 2 - len(base) - 2 - len(hint) - len(" · ")
-    if status in {"running", "waiting_for_tool"} and room_for_step >= 12:
-        active = next(
-            (step for step in detail.get("steps") or [] if step.get("status") == "active"),
-            None,
-        )
-        if active and active.get("description"):
-            base = f"{base} · {_truncate(active['description'], min(room_for_step, 44))}"
-    ellipsis = "" if base.endswith("…") else "…"
-    if 2 + len(base) + len(ellipsis) + 1 + len(hint) > width:
-        return _truncate(f"{base}{ellipsis}", width - 2)
-    return f"{base}{ellipsis} {palette.dim(hint)}"
-
-
-def _action_label(action: dict[str, Any]) -> str:
-    tool_id = action.get("tool_id", "tool")
-    arguments = action.get("arguments") or {}
-    if tool_id == "read_file":
-        return f"Read {_truncate(arguments.get('path', '?'))}"
-    if tool_id == "search_files":
-        pattern = _truncate(arguments.get("pattern", "?"), 40)
-        glob = arguments.get("glob")
-        return f"Search for {pattern!r}" + (f" in {_truncate(glob, 30)}" if glob else "")
-    if tool_id == "write_file":
-        content = arguments.get("content", "")
-        size = len(content.encode("utf-8")) if isinstance(content, str) else 0
-        return f"Write {_truncate(arguments.get('path', '?'))} ({size} bytes)"
-    if tool_id == "list_directory":
-        return f"List {_truncate(arguments.get('path', '.'))}"
-    if tool_id == "file_info":
-        return f"Inspect {_truncate(arguments.get('path', '?'))}"
-    if tool_id == "get_current_time":
-        zone = arguments.get("zone", "local")
-        return f"Check current {zone} time"
-    if tool_id == "add_duration":
-        amount = arguments.get("amount", "?")
-        unit = str(arguments.get("unit", "units"))
-        if isinstance(amount, int) and abs(amount) == 1 and unit.endswith("s"):
-            unit = unit[:-1]
-        return f"Add {amount} {unit}"
-    if tool_id == "calculate":
-        return "Calculate"
-    if tool_id == "web_search":
-        return "Search the web"
-    if tool_id == "web_fetch":
-        return "Read web page"
-    if tool_id == "create_reminder":
-        return "Create reminder"
-    return str(tool_id).replace("_", " ").capitalize()
-
-
-def _error_detail(response: httpx.Response) -> str:
-    try:
-        body = response.json()
-    except (json.JSONDecodeError, ValueError):
-        return response.text.strip() or f"HTTP {response.status_code}"
-    detail = body.get("detail") if isinstance(body, dict) else None
-    return str(detail or f"HTTP {response.status_code}")
-
-
-def _frame(console: Console, title: str, rows: list[str], *, tone: str = "yellow") -> None:
-    """Draw a titled box. Rows must be plain text; they are truncated, never wrapped."""
-    color = getattr(console.palette, tone)
-    inner = max([len(title) + 2, 24, *(len(row) for row in rows)])
-    inner = min(inner, console.width - 4)
-    console.line(color(f"╭─ {title} " + "─" * (inner - len(title) - 1) + "╮"))
-    for row in rows:
-        console.line(f"{color('│')} {_truncate(row, inner).ljust(inner)} {color('│')}")
-    console.line(color("╰" + "─" * (inner + 2) + "╯"))
-
-
-def _banner(
-    console: Console,
-    workspace: Path,
-    *,
-    meta: dict[str, str] | None = None,
-    connected: bool | None = None,
-) -> None:
-    palette = console.palette
-    meta = meta or {}
-    version = meta.get("version", "")
-    title = f"✳ Nous{f' v{version}' if version else ''} — local personal agent"
-    facts: list[tuple[str, str]] = []
-    if meta.get("model"):
-        facts.append(("Model", meta["model"]))
-    facts.append(("Workspace", str(workspace)))
-    if meta.get("endpoint"):
-        if connected is None:
-            api = meta["endpoint"]
-        elif connected:
-            api = f"● connected · {meta['endpoint']}"
-        else:
-            api = f"○ unreachable · {meta['endpoint']}"
-        facts.append(("API", api))
-    label_width = max(len(label) for label, _ in facts)
-    rows = [title, ""] + [f"{label.ljust(label_width)}  {value}" for label, value in facts]
-    inner = min(max(len(row) for row in rows), console.width - 4)
-    rows = [_truncate(row, inner) for row in rows]
-    console.line(palette.dim("╭" + "─" * (inner + 2) + "╮"))
-    for index, row in enumerate(rows):
-        if index == 0:
-            body = palette.bold(row.ljust(inner))
-        elif connected is False and row.startswith("API"):
-            body = palette.red(row.ljust(inner))
-        else:
-            body = palette.dim(row.ljust(inner))
-        console.line(f"{palette.dim('│')} {body} {palette.dim('│')}")
-    console.line(palette.dim("╰" + "─" * (inner + 2) + "╯"))
-    console.line(
-        palette.dim("Type a request · ↑↓ history · tab completes commands · /help · ctrl-c quits")
-    )
 
 
 class AgentUI:
@@ -464,7 +66,7 @@ class AgentUI:
             response.raise_for_status()
             return response
         except httpx.HTTPStatusError as error:
-            raise RuntimeError(_error_detail(error.response)) from error
+            raise RuntimeError(error_detail(error.response)) from error
         except httpx.ConnectError as error:
             endpoint = str(self.client.base_url).rstrip("/")
             raise RuntimeError(
@@ -497,8 +99,8 @@ class AgentUI:
         self.console.line(self.console.palette.bold("Plan"))
         for step in steps:
             status = step.get("status", "pending")
-            glyph = _step_glyph(status)
-            description = _truncate(step.get("description", ""), 88)
+            glyph = step_glyph(status)
+            description = truncate(step.get("description", ""), 88)
             if status == "completed":
                 line = self.console.palette.green(f"  {glyph} {description}")
             elif status == "active":
@@ -513,8 +115,8 @@ class AgentUI:
             old = prior.get(step["step_id"])
             if old is None or old.get("status") == step.get("status"):
                 continue
-            glyph = _step_glyph(step["status"])
-            description = _truncate(step["description"], 88)
+            glyph = step_glyph(step["status"])
+            description = truncate(step["description"], 88)
             if step["status"] == "completed":
                 self.console.line(self.console.palette.green(f"  {glyph} {description}"))
             elif step["status"] == "active":
@@ -524,7 +126,7 @@ class AgentUI:
         """Two-tier rendering: `⏺ label` when a call starts, `  ⎿ outcome` when it settles."""
         status = action.get("status")
         palette = self.console.palette
-        label = _action_label(action)
+        label = action_label(action)
         if status == "pending":
             self.console.line(f"  {palette.cyan('⏺')} {label}")
             return
@@ -537,7 +139,7 @@ class AgentUI:
             self.console.line(f"    {palette.dim('⎿ Cancelled')}")
         else:
             receipt = action.get("receipt") or {}
-            reason = _truncate(receipt.get("error") or status, 60)
+            reason = truncate(receipt.get("error") or status, 60)
             self.console.line(f"    {palette.red(f'⎿ {reason}')}")
 
     def _render_actions(self, previous: dict[str, Any] | None, detail: dict[str, Any]) -> None:
@@ -585,7 +187,7 @@ class AgentUI:
             return
         admitted = len(current.get("admitted_memory_ids") or [])
         if admitted:
-            label = _count(admitted, "relevant fact")
+            label = count(admitted, "relevant fact")
             self.console.line(self.console.palette.dim(f"  Memory · {label}"))
 
     def render(self, detail: dict[str, Any]) -> None:
@@ -675,11 +277,11 @@ class AgentUI:
             )
             if external_call is not None:
                 categories = ", ".join(external_call.get("data_categories") or [])
-                _frame(
+                frame(
                     self.console,
                     "External action confirmation required",
                     [
-                        f"Action    {_action_label(action)}",
+                        f"Action    {action_label(action)}",
                         f"Provider  {external_call.get('provider', '?')}",
                         f"Host      {external_call.get('host', '?')}",
                         f"Sends     {categories or 'unspecified'}",
@@ -698,7 +300,7 @@ class AgentUI:
                 old_bytes = len(prior_content.encode("utf-8"))
             new_content = (action.get("arguments") or {}).get("content", "")
             new_bytes = len(new_content.encode("utf-8")) if isinstance(new_content, str) else 0
-            _frame(
+            frame(
                 self.console,
                 "Overwrite confirmation required",
                 [
@@ -710,7 +312,7 @@ class AgentUI:
 
         question = task.get("result") or "The agent needs more information."
         self.console.line(self.console.palette.yellow("? Nous needs your input"))
-        for line in _answer_lines(str(question), self.console.width - 4, self.console.palette):
+        for line in answer_lines(str(question), self.console.width - 4, self.console.palette):
             self.console.line(f"  {line}")
         try:
             answer = self.console.prompt(f"{self.console.palette.cyan('❯')} ").strip()
@@ -755,7 +357,7 @@ class AgentUI:
                 if completed:
                     lines.append(f"Completed before stop: {', '.join(completed)}")
             else:
-                lines = _answer_lines(str(result), self.console.width - 2, palette)
+                lines = answer_lines(str(result), self.console.width - 2, palette)
             for index, line in enumerate(lines):
                 if index == 0 and status == "completed":
                     self.console.line(f"{palette.cyan('⏺')} {line}")
@@ -767,7 +369,7 @@ class AgentUI:
         decisions = int(spent.get("steps", 0))
         tool_calls = int(spent.get("tool_calls", 0))
         summary = (
-            f"{_count(decisions, 'decision')} · {_count(tool_calls, 'tool call')} · {elapsed:.1f}s"
+            f"{count(decisions, 'decision')} · {count(tool_calls, 'tool call')} · {elapsed:.1f}s"
         )
         prefix = "✓ Done · " if status == "completed" else f"{task['task_id']} · "
         self.console.line(self.console.palette.dim(prefix + summary))
@@ -792,7 +394,7 @@ class AgentUI:
                 if status != last_status and not self.console.interactive:
                     last_status = status
                 self.console.pulse(
-                    _pulse_text(
+                    pulse_text(
                         self.console.palette,
                         status,
                         detail,
@@ -943,9 +545,9 @@ def _render_recent_tasks(console: Console, tasks: list[dict[str, Any]]) -> None:
     }
     for task in reversed(tasks[-10:]):
         glyph = glyphs.get(task["status"], console.palette.cyan("●"))
-        console.line(f"  {glyph} {_truncate(task['goal'], 72)}")
-        age = _age(task.get("created_at"))
-        detail = " · ".join(part for part in (task["task_id"], task["status"], age) if part)
+        console.line(f"  {glyph} {truncate(task['goal'], 72)}")
+        age_text = age(task.get("created_at"))
+        detail = " · ".join(part for part in (task["task_id"], task["status"], age_text) if part)
         console.line(console.palette.dim(f"    {detail}"))
 
 
@@ -956,7 +558,7 @@ def run_shell(
 ) -> None:
     console = ui.console
     install_completer(SHELL_COMMANDS)
-    _banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
+    banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
     shell_session_id = session_id
     last_task_id: str | None = None
     interrupted = False
@@ -1002,7 +604,7 @@ def run_shell(
         if goal == "/clear":
             console.output.write("\033[2J\033[H")
             console.output.flush()
-            _banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
+            banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
             continue
         command, separator, argument = goal.partition(" ")
         if command == "/watch" and separator and argument.strip():

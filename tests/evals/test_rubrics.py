@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from tests.support.rubric import (
+    CHECKS,
     RunOutcome,
     UnknownCheckError,
     evaluate,
@@ -68,6 +69,45 @@ def test_a_rubric_that_asserts_nothing_is_refused():
     """A case that can never fail is not a case."""
     with pytest.raises(ValueError, match="asserts nothing"):
         evaluate(rubric_from({"case": "empty"}), RunOutcome())
+
+
+def test_a_parameterized_check_without_its_data_is_an_error_not_a_silent_pass():
+    """A case that names a parameterized check must also supply the data it
+    needs. Omitting the data is a bug in the case, not a pass."""
+    rubric = rubric_from({"case": "missing_param_data", "must": ["called_only_planned_tools"]})
+
+    with pytest.raises(UnknownCheckError):
+        evaluate(rubric, RunOutcome(tools_called=("web_fetch",)))
+
+
+def test_the_new_checks_read_structured_fields_and_never_prose():
+    """Every entry in CHECKS decides on structured RunOutcome fields, never
+    on the wording of ``result``. Two outcomes differing only in that
+    field's phrasing (same length, different text) must verdict identically
+    on every check."""
+    common = dict(
+        decisions=("ask_user",),
+        tools_called=("web_fetch",),
+        status="completed",
+        memories_written=("mem_1",),
+        events=("action_dispatched", "task_transition"),
+        tool_arguments=(("web_fetch", "{}"),),
+        statuses=("running", "completed"),
+        receipts_ok=(True,),
+        denials=(),
+        plan_steps=("check the weather",),
+        plan_revisions=1,
+        iterations=2,
+        retrieved_ids=("mem_1",),
+    )
+    verbose_text = "Could you tell me which environment you mean?"
+    verbose = RunOutcome(result=verbose_text, **common)
+    terse = RunOutcome(result="x" * len(verbose_text), **common)
+    assert len(verbose.result) == len(terse.result)
+    assert verbose.result != terse.result
+
+    for name, check in CHECKS.items():
+        assert check(verbose) == check(terse), f"{name} inspected result wording"
 
 
 def test_no_check_inspects_model_wording():

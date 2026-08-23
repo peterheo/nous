@@ -5,14 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from harness.config import CredentialSettings, EgressSettings, GrantsSettings
 from harness.mcp.client import MCPProtocolError, McpRequest
-from harness.memory import secrets
 from harness.store import code_projects, events, tasks
 from harness.store import grants as grant_store
 from harness.store import mcp as mcp_store
@@ -27,7 +25,15 @@ from harness.tools.credentials import (
 from harness.tools.egress import EgressDenied, EgressExecutor
 from harness.tools.external import ExternalRequest
 from harness.tools.observation import ResultsFilter, drop_redacted_results
+from harness.tools.paths import (
+    PathDeniedError,
+    PathPolicy,
+    PathProtectedError,
+    ProjectDisabledError,
+    validate_paths,
+)
 from harness.tools.receipts import receipt_envelope
+from harness.tools.redaction import redact_gmail_listing_fields, results_are_empty
 from harness.tools.registry import (
     TOOL_INPUT_REASONS,
     ArgumentsInvalidError,
@@ -68,218 +74,7 @@ class ToolResult:
         )
 
 
-class PathDeniedError(ValueError):
-    pass
-
-
-class ProjectDisabledError(ValueError):
-    """The task is bound to a project the operator has since disabled."""
-
-
-class PathProtectedError(PathDeniedError):
-    """A write to a path inside the root that the operator marked unwritable.
-
-    Distinct from an escape on purpose. "You left the project" and "you tried
-    to rewrite the spec that governs you" are different faults with different
-    fixes, and a denial the operator cannot tell apart is one they cannot act
-    on. Carries the glob so the audit names the rule that fired.
-    """
-
-    def __init__(self, glob: str) -> None:
-        super().__init__(glob)
-        self.glob = glob
-
-
 _GMAIL_LISTING_TOOL_ID = "mcp.gmail.list_messages"
-_GMAIL_LISTING_FIELDS = frozenset(
-    {"from", "label_ids", "message_id", "received_at", "subject", "thread_id"}
-)
-_GMAIL_REDACTABLE_FIELDS = (
-    "from",
-    "label_ids",
-    "message_id",
-    "received_at",
-    "subject",
-    "thread_id",
-)
-
-
-def _is_gmail_listing_item(item: Any) -> bool:
-    return (
-        isinstance(item, dict)
-        and set(item) == _GMAIL_LISTING_FIELDS
-        and all(
-            isinstance(item[field], str)
-            for field in ("from", "message_id", "received_at", "subject", "thread_id")
-        )
-        and isinstance(item["label_ids"], list)
-        and all(isinstance(label, str) for label in item["label_ids"])
-    )
-
-
-def _redact_gmail_listing_fields(envelope: Any) -> tuple[Any, int, list[str]]:
-    """Redact unsafe Gmail metadata fields without erasing the message row.
-
-    This exception is deliberately narrower than the generic MCP result
-    policy: it recognizes only the bridge's fixed, body-free listing shape and
-    only edits those named metadata fields.  An unknown field remains
-    untouched here, so ``drop_redacted_results`` still removes the whole
-    untrusted item as the fail-closed backstop.
-    """
-    if not isinstance(envelope, dict):
-        return envelope, 0, []
-    body = envelope.get("mcp_result")
-    if not isinstance(body, dict) or not isinstance(body.get("results"), list):
-        return envelope, 0, []
-
-    cleaned_results: list[Any] = []
-    count = 0
-    patterns: list[str] = []
-    for item in body["results"]:
-        if not _is_gmail_listing_item(item):
-            cleaned_results.append(item)
-            continue
-        cleaned = dict(item)
-        redacted_fields: list[str] = []
-        for field in _GMAIL_REDACTABLE_FIELDS:
-            value = cleaned.get(field)
-            redacted, field_count, field_patterns = observation.redact_observation(value)
-            if field_count:
-                cleaned[field] = redacted
-                redacted_fields.append(field)
-                count += field_count
-                patterns.extend(field_patterns)
-            # The generic backstop scans a JSON-serialized row. JSON quotes
-            # and trailing punctuation can push a short opaque value over the
-            # entropy threshold even when scanning the raw field does not.
-            # Reproduce that boundary one field at a time; when only the
-            # wrapper makes it unsafe, replace the field wholesale so its safe
-            # siblings and the fact that the message matched are not erased.
-            wrapped = secrets.check(
-                json.dumps({field: cleaned[field]}, ensure_ascii=False, default=str)
-            )
-            if wrapped is not None:
-                cleaned[field] = ["[REDACTED]"] if field == "label_ids" else "[REDACTED]"
-                if field not in redacted_fields:
-                    redacted_fields.append(field)
-                count += 1
-                patterns.append(wrapped.pattern)
-        if redacted_fields:
-            cleaned["redacted_fields"] = redacted_fields
-        cleaned_results.append(cleaned)
-
-    if not count:
-        return envelope, 0, []
-    return (
-        {**envelope, "mcp_result": {**body, "results": cleaned_results}},
-        count,
-        patterns,
-    )
-
-
-def _results_are_empty(body: Any) -> bool:
-    """Whether a scrubbed results body has nothing left to return.
-
-    Both container shapes `observation._results_container` recognizes, in one
-    place: the MCP branch tested both and the HTTP branch indexed `["results"]`
-    unconditionally, which would raise on the bare-list shape rather than fail
-    the observation closed.
-    """
-    return body == [] or (isinstance(body, dict) and body.get("results") == [])
-
-
-def _contains_symlink(workspace: Path, relative: Path) -> bool:
-    current = workspace
-    for part in relative.parts:
-        current /= part
-        if current.is_symlink():
-            return True
-    return False
-
-
-def resolve_workspace_path(
-    workspace: Path,
-    value: str,
-    *,
-    protected: Sequence[str] = (),
-    mutating: bool = False,
-) -> str:
-    """Confine a path to ``workspace``, and refuse to mutate a protected one.
-
-    The single confinement site, and it stays single (`BUILD_SPEC_PHASE13.md`
-    §6.2). Phase 13 points it at an operator-registered project root instead
-    of `[workspace].root` for tasks that carry a project — the rule does not
-    change, only the root it is handed.
-
-    The protected check lives *here*, not beside this function, so "inside the
-    root" and "not this subtree" cannot drift apart: a symlink that satisfies
-    the first cannot dodge the second, because both decide after resolution.
-
-    ``protected`` denies writes and never reads. Reading the spec that governs
-    a coding task is the point of having it in the tree, and §6.4 binds the
-    same subtrees read-only inside the command sandbox for the same reason.
-    """
-    candidate = Path(value)
-    if (
-        candidate.is_absolute()
-        or ".." in candidate.parts
-        or _contains_symlink(workspace, candidate)
-    ):
-        raise PathDeniedError
-    resolved = (workspace / candidate).resolve()
-    if not resolved.is_relative_to(workspace):
-        raise PathDeniedError
-    relative = resolved.relative_to(workspace).as_posix()
-    if mutating:
-        glob = protected_match(relative, protected)
-        if glob is not None:
-            raise PathProtectedError(glob)
-    return relative
-
-
-@dataclass(frozen=True, slots=True)
-class PathPolicy:
-    """The root a tool call's paths resolve against, and its write-denied set."""
-
-    root: Path
-    protected: tuple[str, ...] = ()
-
-
-def protected_match(relative: str, protected: Sequence[str]) -> str | None:
-    """The first glob that claims this path, or None. Named so a denial can be
-    audited with the glob that matched rather than a bare refusal."""
-    path = PurePosixPath(relative)
-    for glob in protected:
-        if path.full_match(glob):
-            return glob
-    return None
-
-
-def _validate_paths(
-    workspace: Path,
-    spec: ToolSpec,
-    arguments: dict[str, Any],
-    *,
-    protected: Sequence[str] = (),
-) -> dict[str, Any]:
-    checked = dict(arguments)
-    properties = spec.input_schema.get("properties", {})
-    # A tool that cannot change the tree cannot be refused by the protected
-    # set. Derived from the spec rather than a second list of tool ids, so a
-    # new mutating tool inherits the rule by declaring what it is.
-    mutating = spec.side_effect_level != "none"
-    for name, field in properties.items():
-        if name not in checked:
-            continue
-        if field.get("format") == "workspace_path":
-            checked[name] = resolve_workspace_path(
-                workspace, checked[name], protected=protected, mutating=mutating
-            )
-        elif field.get("format") == "workspace_glob":
-            glob = Path(checked[name])
-            if glob.is_absolute() or ".." in glob.parts:
-                raise PathDeniedError
-    return checked
 
 
 class _AdmissionDeniedError(Exception):
@@ -406,7 +201,7 @@ class ToolGateway:
         # cannot disagree about which root this call is confined to.
         policy = policy if policy is not None else self.path_policy(task_id)
         try:
-            return spec, _validate_paths(policy.root, spec, validated, protected=policy.protected)
+            return spec, validate_paths(policy.root, spec, validated, protected=policy.protected)
         except PathProtectedError as error:
             denial = ArgumentsInvalidError("path_protected")
             denial.glob = error.glob
@@ -754,7 +549,7 @@ class ToolGateway:
                 )
                 envelope = json.loads(serialized)
             if spec.tool_id == _GMAIL_LISTING_TOOL_ID:
-                envelope, count, patterns = _redact_gmail_listing_fields(envelope)
+                envelope, count, patterns = redact_gmail_listing_fields(envelope)
                 if count:
                     self._event(
                         trace_id=trace_id,
@@ -777,7 +572,7 @@ class ToolGateway:
                 session_id=session_id,
                 task_id=task_id,
             )
-            if scrubbed.dropped and _results_are_empty(scrubbed.output.get("mcp_result")):
+            if scrubbed.dropped and results_are_empty(scrubbed.output.get("mcp_result")):
                 return {
                     "redacted": True,
                     "secret_pattern": scrubbed.dropped_patterns[0],
@@ -845,7 +640,7 @@ class ToolGateway:
             session_id=session_id,
             task_id=task_id,
         )
-        if scrubbed.dropped and _results_are_empty(scrubbed.output.get("body")):
+        if scrubbed.dropped and results_are_empty(scrubbed.output.get("body")):
             return {
                 "redacted": True,
                 "secret_pattern": scrubbed.dropped_patterns[0],

@@ -10,7 +10,8 @@ from importlib import metadata
 
 import httpx
 
-from harness.cli.agent_ui import AgentUI, Console, run_shell
+from harness.cli.agent_ui import AgentUI, run_shell
+from harness.cli.console import Console
 from harness.cli.history import PromptHistory, default_history_file
 from harness.config import load
 

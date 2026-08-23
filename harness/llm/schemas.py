@@ -53,7 +53,7 @@ def structured_schemas() -> dict[str, dict[str, Any]]:
     """
     from harness.agent.plan import _plan_schema
     from harness.agent.schema import DECISION_SCHEMA
-    from harness.api.routers.chat import CONTROL_SCHEMA
+    from harness.chat.prompts import CONTROL_SCHEMA
     from harness.ingest.pipeline import ingest_extraction_schema
     from harness.initiative.compose import NARRATIVE_SCHEMA
     from harness.memory.answers import answer_schema
