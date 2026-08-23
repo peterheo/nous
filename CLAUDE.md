@@ -94,6 +94,18 @@ harness/
 - **Never add a code path to keep a broken one alive** — no flag, fallback, special case, or parallel implementation without an explicit yes.
 - **Red before green for fixes too.** Say what was removed, in `PROGRESS.md` and in `DECISIONS.md` if it touched spec-governed behavior.
 
+## Readability
+
+Leave code more readable than you found it. Human engineers must be able to read, understand, and modify this codebase without verbal explanation.
+
+- **Names carry the meaning.** Module, function, and variable names must be self-explanatory. If a reader needs a comment to know what something does, rename it.
+- **Functions fit in your head.** A function that does two things is two functions. Split along natural type boundaries (protocol dispatch, shared post-processing) rather than arbitrary line counts.
+- **Group and document implicit state.** TypedDicts, large config objects, and shared state types must group their fields by source/owner with comment headers. A reader should know which component writes a field without reading every caller.
+- **Factor near-duplicates.** Two functions with 90% identical bodies become one shared helper with the difference parameterized. The wrapper names the difference; the helper names the shared contract.
+- **Type the boundaries.** Every public function has full type annotations on arguments and return. `Any` is acceptable for genuinely polymorphic data, not as a shortcut for "I didn't check."
+- **Comments explain why, not what.** Cite the incident, the constraint, or the ruling out. Do not narrate the code. If there is no why, there is no comment.
+- **Imports show the layering.** A reader should be able to infer the dependency direction from the import block. Circular imports are a design problem, not an import-order problem.
+
 ## Behavior worth knowing before diagnosing
 
 - A chat turn offers the eight local builtins in `router/rules.py:CHAT_TOOLS` and nothing external, ever; `gateway._admit` admits an external call only against a dispatched task action. External tools live in the task loop, which chat starts via `start_task`.

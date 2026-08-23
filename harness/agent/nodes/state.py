@@ -48,30 +48,37 @@ def _merge_parallel_results(
 
 
 class IterationState(TypedDict, total=False):
+    # --- Identity (graph entry / caller) ---
     task_id: str
     trace_id: str
+
+    # --- Task snapshot (load_task, select_step, plan_task) ---
     task: tasks.Task
     task_version: int
     steps: list[tasks.PlanStep]
-    observed: list[tasks.Action]
     active_step: tasks.PlanStep | None
-    action: tasks.Action | None
-    parallel_calls: list[dict[str, Any]]
-    parallel_actions: list[tasks.Action]
-    parallel_action_id: str
-    parallel_results: Annotated[dict[str, dict[str, Any]], _merge_parallel_results]
-    reconciliation: dict[str, Any] | None
+
+    # --- Retrieval (load_context, retrieve_context_parallel) ---
     prior_tasks: list[dict[str, object]]
     retrieved_memories: list[ContextItem]
     core_memory: str | None
     recent_context: list[dict[str, object]]
+
+    # --- Observations (load_observations) ---
+    observed: list[tasks.Action]
+
+    # --- Decision prep (prepare_decision, evaluate_completion) ---
     all_steps_complete: bool
     active_step_ready: bool
     callable_tools: list[str]
     criteria: tuple[list[dict[str, Any]], list[int]] | None
     messages: list[Message]
+
+    # --- Decision output (decide) ---
     decision: dict[str, Any] | None
     invalid_reason: str
+
+    # --- Single-call dispatch (tool_admission, prepare_dispatch, dispatch_action) ---
     arguments: dict[str, Any]
     arg_hash: str
     repeats: int
@@ -80,7 +87,21 @@ class IterationState(TypedDict, total=False):
     requires_confirmation: bool
     external_disclosure: dict[str, object] | None
     idempotency_key: str
+    action: tasks.Action | None
+
+    # --- Parallel dispatch (parallel_tool_admission, dispatch/execute/finalize) ---
+    parallel_calls: list[dict[str, Any]]
+    parallel_actions: list[tasks.Action]
+    parallel_action_id: str
+    parallel_results: Annotated[dict[str, dict[str, Any]], _merge_parallel_results]
+
+    # --- Reconciliation (verify_external_action) ---
+    reconciliation: dict[str, Any] | None
+
+    # --- Denial (tool_admission, prepare_dispatch, dispatch_action, parallel_tool_admission) ---
     denial: dict[str, Any] | None
+
+    # --- Failure and routing (multiple nodes, node decorator) ---
     fail_reason: str | None
     route: str
     error_node: str | None

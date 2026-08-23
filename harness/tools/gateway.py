@@ -511,79 +511,98 @@ class ToolGateway:
             raise ValueError("verify handler is not registered")
         request = await asyncio.to_thread(handler, self.workspace, arguments)
         if isinstance(request, McpRequest):
-            if self.mcp_manager is None or spec.mcp_server_id is None:
-                raise MCPProtocolError("mcp_server_removed")
-            server = mcp_store.get_server(self.database, spec.mcp_server_id)
-            current = self.registry.get(spec.tool_id)
-            if server is None or not server.enabled or current is not spec:
-                raise MCPProtocolError("mcp_server_removed")
-            credential: str | None = None
-            if spec.credential_required:
-                if self.credentials is None:
-                    raise CredentialUnavailable("credential gateway unavailable")
-                credential = self.credentials.fetch(
-                    spec.credential_id or spec.tool_id,
-                    trace_id=trace_id,
-                    session_id=session_id,
-                    task_id=task_id,
-                )
-            result = await self.mcp_manager.call_tool(
-                request.server,
-                request.tool,
-                request.arguments,
-                credential=credential,
-            )
-            output: Any = (
-                result.structured_content
-                if result.structured_content is not None
-                else result.content
-            )
-            envelope = {
-                "mcp_result": output,
-                "omitted_content": result.omitted_content,
-                "_mcp_tool_error": result.is_error,
-            }
-            if credential:
-                serialized = json.dumps(envelope, ensure_ascii=False, default=str).replace(
-                    credential, "[REDACTED]"
-                )
-                envelope = json.loads(serialized)
-            if spec.tool_id == _GMAIL_LISTING_TOOL_ID:
-                envelope, count, patterns = redact_gmail_listing_fields(envelope)
-                if count:
-                    self._event(
-                        trace_id=trace_id,
-                        session_id=session_id,
-                        task_id=task_id,
-                        event_type="tool_tokens_redacted",
-                        payload={
-                            "tool_id": spec.tool_id,
-                            "count": count,
-                            "patterns": sorted(set(patterns)),
-                        },
-                    )
-            scrubbed = drop_redacted_results(
-                envelope, max_redactions=self.max_observation_redactions
-            )
-            self._audit_results_filter(
-                scrubbed,
-                tool_id=spec.tool_id,
+            return await self._execute_mcp(
+                spec,
+                request,
                 trace_id=trace_id,
                 session_id=session_id,
                 task_id=task_id,
             )
-            if scrubbed.dropped and results_are_empty(scrubbed.output.get("mcp_result")):
-                return {
-                    "redacted": True,
-                    "secret_pattern": scrubbed.dropped_patterns[0],
-                    "_mcp_tool_error": result.is_error,
-                }
-            # Unconditional: items kept through an in-place redaction change the
-            # envelope without dropping anything, and returning the original
-            # here would hand the model back the text just scrubbed out of it.
-            return scrubbed.output
         if not isinstance(request, ExternalRequest):
             raise TypeError("external handler must return ExternalRequest or McpRequest")
+        return await self._execute_http(
+            spec,
+            request,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        )
+
+    async def _execute_mcp(
+        self,
+        spec: ToolSpec,
+        request: McpRequest,
+        *,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+    ) -> Any:
+        if self.mcp_manager is None or spec.mcp_server_id is None:
+            raise MCPProtocolError("mcp_server_removed")
+        server = mcp_store.get_server(self.database, spec.mcp_server_id)
+        current = self.registry.get(spec.tool_id)
+        if server is None or not server.enabled or current is not spec:
+            raise MCPProtocolError("mcp_server_removed")
+        credential: str | None = None
+        if spec.credential_required:
+            if self.credentials is None:
+                raise CredentialUnavailable("credential gateway unavailable")
+            credential = self.credentials.fetch(
+                spec.credential_id or spec.tool_id,
+                trace_id=trace_id,
+                session_id=session_id,
+                task_id=task_id,
+            )
+        result = await self.mcp_manager.call_tool(
+            request.server,
+            request.tool,
+            request.arguments,
+            credential=credential,
+        )
+        output: Any = (
+            result.structured_content
+            if result.structured_content is not None
+            else result.content
+        )
+        envelope = {
+            "mcp_result": output,
+            "omitted_content": result.omitted_content,
+            "_mcp_tool_error": result.is_error,
+        }
+        if spec.tool_id == _GMAIL_LISTING_TOOL_ID:
+            envelope, count, patterns = redact_gmail_listing_fields(envelope)
+            if count:
+                self._event(
+                    trace_id=trace_id,
+                    session_id=session_id,
+                    task_id=task_id,
+                    event_type="tool_tokens_redacted",
+                    payload={
+                        "tool_id": spec.tool_id,
+                        "count": count,
+                        "patterns": sorted(set(patterns)),
+                    },
+                )
+        return self._scrub_and_filter(
+            envelope,
+            credential,
+            spec=spec,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+            empty_key="mcp_result",
+            extra_empty_fields={"_mcp_tool_error": result.is_error},
+        )
+
+    async def _execute_http(
+        self,
+        spec: ToolSpec,
+        request: ExternalRequest,
+        *,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+    ) -> Any:
         if self.egress is None:
             raise EgressDenied("external_gateway_unconfigured")
         headers = dict(request.headers or {})
@@ -622,9 +641,33 @@ class ToolGateway:
         except ValueError:
             body = response.text
         output: Any = {"status_code": response.status_code, "body": body}
-        serialized = json.dumps(output, ensure_ascii=False, default=str)
+        return self._scrub_and_filter(
+            output,
+            credential,
+            spec=spec,
+            trace_id=trace_id,
+            session_id=session_id,
+            task_id=task_id,
+            empty_key="body",
+            extra_empty_fields={"status_code": response.status_code},
+        )
+
+    def _scrub_and_filter(
+        self,
+        output: Any,
+        credential: str | None,
+        *,
+        spec: ToolSpec,
+        trace_id: str,
+        session_id: str | None,
+        task_id: str | None,
+        empty_key: str,
+        extra_empty_fields: dict[str, Any] | None = None,
+    ) -> Any:
         if credential:
-            serialized = serialized.replace(credential, "[REDACTED]")
+            serialized = json.dumps(output, ensure_ascii=False, default=str).replace(
+                credential, "[REDACTED]"
+            )
             output = json.loads(serialized)
         # A credential inside one results[] item costs that item, not the tool:
         # the dirty item is dropped before the envelope scan so clean siblings
@@ -640,12 +683,15 @@ class ToolGateway:
             session_id=session_id,
             task_id=task_id,
         )
-        if scrubbed.dropped and results_are_empty(scrubbed.output.get("body")):
+        if scrubbed.dropped and results_are_empty(scrubbed.output.get(empty_key)):
             return {
                 "redacted": True,
                 "secret_pattern": scrubbed.dropped_patterns[0],
-                "status_code": response.status_code,
+                **(extra_empty_fields or {}),
             }
+        # Unconditional: items kept through an in-place redaction change the
+        # envelope without dropping anything, and returning the original
+        # here would hand the model back the text just scrubbed out of it.
         return scrubbed.output
 
     async def verify_action(

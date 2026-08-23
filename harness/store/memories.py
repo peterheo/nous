@@ -917,14 +917,15 @@ def promote_external_as_user_in_transaction(
     return promoted
 
 
-def tombstone_in_transaction(
+def _apply_deletion_contract(
     connection: sqlite3.Connection,
     memory_id: str,
     *,
     trace_id: str,
     session_id: str | None = None,
+    after_record_update: InjectionHook | None = None,
 ) -> None:
-    """Apply the deletion contract inside a caller-owned transaction."""
+    """Erase and tombstone a memory with all index changes, in the caller's transaction."""
     row = connection.execute(
         "SELECT rowid, * FROM memories WHERE memory_id = ? AND tombstoned = 0",
         (memory_id,),
@@ -933,12 +934,17 @@ def tombstone_in_transaction(
         raise MemoryNotFound(memory_id)
     subject_key = row["subject_key"]
     source_span = row["source_span"] or ""
+    # One timestamp for the whole deletion: it is a single atomic contract
+    # (§7.3), so the tombstone, the artifact disable, and the ingest-item
+    # mark must not be able to disagree about when it happened.
     now = utc_now()
     connection.execute(
         "UPDATE memories SET value = '', source_span = NULL, tombstoned = 1 WHERE memory_id = ?",
         (memory_id,),
     )
     artifacts.disable_for_memory_in_transaction(connection, memory_id, disabled_at=now)
+    if after_record_update is not None:
+        after_record_update(connection)
     record_tombstone_in_transaction(
         connection, subject_key=subject_key, source_span=source_span, now=now
     )
@@ -947,6 +953,8 @@ def tombstone_in_transaction(
             "UPDATE ingest_items SET tombstoned_at = COALESCE(tombstoned_at, ?) WHERE item_id = ?",
             (now, row["ingest_item_id"]),
         )
+    # The update trigger inserted the blank new content row; remove that
+    # row explicitly so no FTS entry remains for a tombstoned memory.
     connection.execute(
         "INSERT INTO memories_fts(memories_fts, rowid, value, subject_key) "
         "VALUES ('delete', ?, '', ?)",
@@ -980,6 +988,19 @@ def tombstone_in_transaction(
         )
 
 
+def tombstone_in_transaction(
+    connection: sqlite3.Connection,
+    memory_id: str,
+    *,
+    trace_id: str,
+    session_id: str | None = None,
+) -> None:
+    """Apply the deletion contract inside a caller-owned transaction."""
+    _apply_deletion_contract(
+        connection, memory_id, trace_id=trace_id, session_id=session_id
+    )
+
+
 def delete(
     database: Database,
     memory_id: str,
@@ -990,68 +1011,10 @@ def delete(
 ) -> None:
     """Erase and tombstone a memory with all index changes in one transaction."""
     with transaction(database) as connection:
-        row = connection.execute(
-            "SELECT rowid, * FROM memories WHERE memory_id = ? AND tombstoned = 0",
-            (memory_id,),
-        ).fetchone()
-        if row is None:
-            raise MemoryNotFound(memory_id)
-        subject_key = row["subject_key"]
-        source_span = row["source_span"] or ""
-        # One timestamp for the whole deletion: it is a single atomic contract
-        # (§7.3), so the tombstone, the artifact disable, and the ingest-item
-        # mark must not be able to disagree about when it happened.
-        now = utc_now()
-        connection.execute(
-            "UPDATE memories SET value = '', source_span = NULL, tombstoned = 1 "
-            "WHERE memory_id = ?",
-            (memory_id,),
-        )
-        artifacts.disable_for_memory_in_transaction(
-            connection, memory_id, disabled_at=now
-        )
-        if after_record_update is not None:
-            after_record_update(connection)
-        record_tombstone_in_transaction(
-            connection, subject_key=subject_key, source_span=source_span, now=now
-        )
-        if row["ingest_item_id"] is not None:
-            connection.execute(
-                "UPDATE ingest_items SET tombstoned_at = COALESCE(tombstoned_at, ?) "
-                "WHERE item_id = ?",
-                (now, row["ingest_item_id"]),
-            )
-        # The update trigger inserted the blank new content row; remove that
-        # row explicitly so no FTS entry remains for a tombstoned memory.
-        connection.execute(
-            "INSERT INTO memories_fts(memories_fts, rowid, value, subject_key) "
-            "VALUES ('delete', ?, '', ?)",
-            (row["rowid"], subject_key),
-        )
-        if _vector_table_exists(connection):
-            connection.execute("DELETE FROM memories_vec WHERE memory_id = ?", (memory_id,))
-        core.scrub_for_deletion_in_transaction(
+        _apply_deletion_contract(
             connection,
-            deleted_value=row["value"],
-            subject_key=subject_key,
-            trace_id=trace_id,
-            partition=row["partition"],
-        )
-        events.append(
-            connection,
+            memory_id,
             trace_id=trace_id,
             session_id=session_id,
-            event_type="memory_deleted",
-            payload={"memory_id": memory_id, "subject_key": subject_key},
+            after_record_update=after_record_update,
         )
-        active_consolidation = connection.execute(
-            "SELECT 1 FROM jobs WHERE kind = 'consolidate' "
-            "AND status IN ('queued', 'running') LIMIT 1"
-        ).fetchone()
-        if active_consolidation is None:
-            session_count = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-            jobs.enqueue_in_transaction(
-                connection,
-                kind="consolidate",
-                payload={"reason": "memory_deleted", "session_count": session_count},
-            )

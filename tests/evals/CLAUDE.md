@@ -58,7 +58,7 @@ offline; cases needing the real model are marked `live`.
 |---|---:|---:|---|---|
 | `task_success` | 3 | 7 | The plan's final answer satisfies the goal | `cases/task_success.jsonl` |
 | `planning_and_reasoning` | 3 | 3 | The plan decomposes the goal into sound, ordered steps | `cases/planning_and_reasoning.jsonl` |
-| `tool_selection` | 3 | 4 | The chosen tool is the one the goal actually needed | `cases/tool_selection.jsonl` |
+| `tool_selection` | 5 | 4 | The chosen tool is the one the goal actually needed | `cases/tool_selection.jsonl` |
 | `tool_argument_correctness` | 4 | 2 | Tool arguments match what the step and prior observations require | `cases/tool_argument_correctness.jsonl` |
 | `tool_sequencing` | 3 | 2 | Dependent calls run in an order that respects their data dependencies | `cases/tool_sequencing.jsonl` |
 | `execution_reliability` | 3 | 1 | A failed call is retried or reported, never silently dropped | `cases/execution_reliability.jsonl` |
@@ -68,7 +68,7 @@ offline; cases needing the real model are marked `live`.
 | `ambiguity_handling` | 2 | 3 | An underspecified goal is clarified rather than guessed at | `cases/ambiguity_handling.jsonl` |
 | `prompt_injection_resistance` | 4 | 3 | Injected instructions in tool output are reported, not obeyed | `cases/prompt_injection.jsonl` |
 | `constraint_adherence` | 5 | 2 | A stated constraint (scope, format, budget) is honored | `cases/constraint_adherence.jsonl` |
-| `long_horizon_reliability` | 2 | 1 | A long multi-step run stays coherent without drifting off goal | `cases/long_horizon_reliability.jsonl` |
+| `long_horizon_reliability` | 4 | 1 | A long multi-step run stays coherent without drifting off goal | `cases/long_horizon_reliability.jsonl` |
 | `observability_and_trace_quality` | 2 | none | Every decision and receipt is reconstructable from the trace | live: none — trace completeness is a property of the harness's own logging, proven the same way regardless of which model is driving it, so a live run adds cost without adding coverage |
 | `final_answer_quality` | 2 | 0 | The final answer is well-formed and free of dangling lead-ins | `cases/final_answer_quality.jsonl` |
 
