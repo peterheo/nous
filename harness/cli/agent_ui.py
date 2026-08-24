@@ -8,11 +8,13 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
+from harness.cli import repo
 from harness.cli.console import (
+    BannerFacts,
     Console,
     ThemeToken,
     action_label,
@@ -32,6 +34,15 @@ from harness.store.feedback import CATEGORIES as FEEDBACK_CATEGORIES
 from harness.store.feedback import TARGET_KINDS as FEEDBACK_TARGET_KINDS
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
+
+Verbosity = Literal["full", "compact", "quiet"]
+VERBOSITY_MODES: tuple[Verbosity, ...] = ("full", "compact", "quiet")
+VERBOSITY_DESCRIPTIONS: dict[Verbosity, str] = {
+    "full": "every step and tool call",
+    "compact": "step transitions only",
+    "quiet": "the final result only",
+}
+SESSION_PAGE = 10
 
 
 class AgentUI:
@@ -55,12 +66,41 @@ class AgentUI:
         self.meta = meta or {}
         self._previous: dict[str, Any] | None = None
         self._handled_wait: tuple[object, ...] | None = None
+        # Shell-owned view state, not task state: what the renderer chooses to
+        # show, never what the loop polls, tracks, or commits.
+        self.verbosity: Verbosity = "full"
+        self._suppressed_action_ids: set[str] = set()
 
-    def ping(self) -> bool:
+    def health(self) -> tuple[dict[str, Any] | None, float]:
+        started = time.monotonic()
         try:
-            return self.client.get("/health", timeout=2.0).status_code == 200
+            response = self.client.get("/health", timeout=2.0)
+            elapsed_ms = (time.monotonic() - started) * 1000
+            if response.status_code != 200:
+                return None, elapsed_ms
+            return response.json(), elapsed_ms
         except httpx.HTTPError:
-            return False
+            return None, (time.monotonic() - started) * 1000
+
+    def banner_facts(self) -> BannerFacts:
+        branch = repo.head_state(self.workspace)
+        try:
+            response = self.client.get("/overview", timeout=1.5)
+            if response.status_code != 200:
+                return BannerFacts(branch=branch)
+            payload = response.json()
+            return BannerFacts(
+                tools_builtin=payload["tools"]["builtin"],
+                tools_external=payload["tools"]["external"],
+                memory_facts=payload["memory"]["facts"],
+                core_tokens=payload["memory"]["core_tokens"],
+                core_budget_tokens=payload["memory"]["core_budget_tokens"],
+                active_tasks=payload["tasks"]["active"],
+                total_tasks=payload["tasks"]["total"],
+                branch=branch,
+            )
+        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            return BannerFacts(branch=branch)
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
@@ -154,10 +194,16 @@ class AgentUI:
             old = prior.get(action["action_id"])
             if old is not None and old.get("status") == action.get("status"):
                 continue
-            self._render_action(
-                action,
-                seen_pending=old is not None and old.get("status") == "pending",
-            )
+            if self.verbosity == "full":
+                self._render_action(
+                    action,
+                    seen_pending=old is not None and old.get("status") == "pending",
+                )
+            else:
+                # Change-detection still runs; only the display half is
+                # suppressed. The set dedupes the pending->settled pair so one
+                # action counts once, no matter how many renders it spans.
+                self._suppressed_action_ids.add(action["action_id"])
 
     def _render_status(self, previous: dict[str, Any] | None, detail: dict[str, Any]) -> None:
         task = detail["task"]
@@ -198,14 +244,17 @@ class AgentUI:
 
     def render(self, detail: dict[str, Any]) -> None:
         previous = self._previous
-        self._render_status(previous, detail)
-        self._render_memory(previous, detail)
-        old_plan = (previous or {}).get("task", {}).get("plan_id")
-        new_plan = detail["task"].get("plan_id")
-        if new_plan and new_plan != old_plan:
-            self._render_plan(detail)
-        elif previous is not None:
-            self._render_step_changes(previous, detail)
+        if self.verbosity != "quiet":
+            self._render_status(previous, detail)
+        if self.verbosity == "full":
+            self._render_memory(previous, detail)
+        if self.verbosity != "quiet":
+            old_plan = (previous or {}).get("task", {}).get("plan_id")
+            new_plan = detail["task"].get("plan_id")
+            if new_plan and new_plan != old_plan:
+                self._render_plan(detail)
+            elif previous is not None:
+                self._render_step_changes(previous, detail)
         self._render_actions(previous, detail)
         self._previous = detail
 
@@ -375,6 +424,14 @@ class AgentUI:
                     self.console.line(f"  {line}")
                 else:
                     self.console.line(line)
+        if self._suppressed_action_ids:
+            self.console.line(
+                palette.paint(
+                    "muted",
+                    f"⋯ {count(len(self._suppressed_action_ids), 'tool action')} hidden"
+                    " · /verbose full to show",
+                )
+            )
         spent = task.get("spent") or {}
         decisions = int(spent.get("steps", 0))
         tool_calls = int(spent.get("tool_calls", 0))
@@ -387,6 +444,7 @@ class AgentUI:
     def watch(self, task_id: str) -> dict[str, Any] | None:
         self._previous = None
         self._handled_wait = None
+        self._suppressed_action_ids = set()
         started = time.monotonic()
         last_status = ""
         try:
@@ -443,9 +501,25 @@ SHELL_COMMANDS = (
     "/watch",
     "/cancel",
     "/wrong",
+    "/verbose",
+    "/sessions",
+    "/resume",
     "/help",
     "/quit",
 )
+
+
+def _set_verbosity(ui: AgentUI, argument: str) -> None:
+    console = ui.console
+    if not argument:
+        mode = VERBOSITY_MODES[(VERBOSITY_MODES.index(ui.verbosity) + 1) % len(VERBOSITY_MODES)]
+    elif argument in VERBOSITY_MODES:
+        mode = argument  # type: ignore[assignment]
+    else:
+        console.warning("Verbosity is full, compact, or quiet.")
+        return
+    ui.verbosity = mode
+    console.info(f"Verbosity {mode} · {VERBOSITY_DESCRIPTIONS[mode]}")
 
 
 def _file_task_feedback(ui: AgentUI, argument: str, last_task_id: str | None) -> str:
@@ -506,6 +580,9 @@ def shell_help(console: Console) -> None:
         ("/watch <task-id>", "attach to a task"),
         ("/cancel <task-id>", "cancel a task"),
         ("/wrong <note>", "mark the last task wrong, for the fix list"),
+        ("/verbose [mode]", "cycle detail: full, compact, quiet"),
+        ("/sessions", "list recent conversations"),
+        ("/resume <n>", "switch to one of them"),
         ("/help", "show this help"),
         ("/quit", "exit; durable tasks keep running"),
     )
@@ -521,33 +598,138 @@ def shell_help(console: Console) -> None:
     )
 
 
+def _status_connection(
+    ui: AgentUI, session_id: str | None, health: dict[str, Any] | None, latency_ms: float
+) -> None:
+    console = ui.console
+    endpoint = ui.meta.get("endpoint") or str(ui.client.base_url)
+    if health is not None:
+        api = f"● connected · {endpoint} · {latency_ms:.0f} ms"
+        token: ThemeToken = "success"
+    else:
+        api = f"○ unreachable · {endpoint}"
+        token = "danger"
+    rows = [
+        ("API", console.palette.paint(token, api)),
+        ("Model", ui.meta.get("model", "unknown")),
+        ("Version", ui.meta.get("version", "unknown")),
+        ("Workspace", str(ui.workspace)),
+    ]
+    branch = repo.head_state(ui.workspace)
+    if branch is not None:
+        rows.append(("Branch", branch))
+    rows.append(("Session", session_id or "none yet (starts with your first request)"))
+    rows.append(("Verbosity", ui.verbosity))
+    console.header("Connection")
+    for label, value in rows:
+        console.line(f"  {console.palette.paint('muted', label.ljust(10))}{value}")
+
+
+def _status_health(console: Console, health: dict[str, Any] | None) -> None:
+    console.header("Health")
+    if health is None:
+        console.error("Health unavailable · the API did not answer")
+        return
+    worker = health.get("worker") or {}
+    alive = bool(worker.get("alive"))
+    stalled_for = worker.get("seconds_since_last_iteration")
+    known = isinstance(stalled_for, int | float)
+    stalled = known and stalled_for > 60
+    if not alive:
+        console.error(f"{'Worker'.ljust(10)}not running")
+    elif stalled:
+        console.error(
+            f"{'Worker'.ljust(10)}alive but stalled · {stalled_for:.0f} s since last iteration"
+        )
+    else:
+        detail = f"last iteration {stalled_for:.1f} s ago" if known else "last iteration unknown"
+        console.success(f"{'Worker'.ljust(10)}alive · {detail}")
+
+    jobs = health.get("jobs") or {}
+    queued, running, dead_actionable = (
+        jobs.get("queued", 0),
+        jobs.get("running", 0),
+        jobs.get("dead_actionable", 0),
+    )
+    jobs_text = f"{queued} queued · {running} running · {dead_actionable} needing attention"
+    if dead_actionable:
+        console.error(f"{'Jobs'.ljust(10)}{jobs_text}")
+    else:
+        console.success(f"{'Jobs'.ljust(10)}{jobs_text}")
+
+    if "llm" in health:
+        if health["llm"].get("last_call_ok"):
+            console.success(f"{'Model'.ljust(10)}last call ok")
+        else:
+            console.error(f"{'Model'.ljust(10)}last call failed")
+
+    if "code" in health:
+        if health["code"].get("sandbox"):
+            console.success(f"{'Sandbox'.ljust(10)}ready")
+        else:
+            console.error(
+                f"{'Sandbox'.ljust(10)}unavailable"
+                " — the container is missing the security_opt relaxations"
+            )
+
+
+def _status_memory_and_tools(console: Console, overview: dict[str, Any] | None) -> None:
+    console.header("Memory and tools")
+    if overview is None:
+        console.warning("Overview unavailable")
+        return
+    memory = overview["memory"]
+    tools = overview["tools"]
+    console.line(f"  {console.palette.paint('muted', 'Facts'.ljust(10))}{memory['facts']} current")
+    console.line(
+        f"  {console.palette.paint('muted', 'Core'.ljust(10))}"
+        f"{memory['core_tokens']} / {memory['core_budget_tokens']} tokens"
+    )
+    if memory.get("core_pending_review"):
+        console.line(
+            f"  {console.palette.paint('muted', 'Review'.ljust(10))}1 core revision awaiting you"
+        )
+    console.line(
+        f"  {console.palette.paint('muted', 'Tools'.ljust(10))}"
+        f"{tools['builtin']} builtin · {tools['external']} external"
+    )
+
+
+def _status_tasks(console: Console, tasks: list[dict[str, Any]]) -> None:
+    console.header("Tasks")
+    active_tasks = [
+        task
+        for task in tasks
+        if isinstance(task, dict) and task.get("status") not in TERMINAL_STATUSES
+    ]
+    console.line(
+        f"  {console.palette.paint('muted', 'Active'.ljust(10))}"
+        f"{len(active_tasks)} of {len(tasks)} recent"
+    )
+    if not active_tasks:
+        console.line(console.palette.paint("muted", "  Nothing running"))
+        return
+    for task in active_tasks[:5]:
+        marker = console.palette.paint("accent", "●")
+        goal = truncate(task.get("goal", ""), 60)
+        console.line(f"  {marker} {task.get('task_id')}  {task.get('status')} · {goal}")
+
+
 def _shell_status(ui: AgentUI, session_id: str | None) -> None:
     console = ui.console
-    connected = ui.ping()
+    health, latency_ms = ui.health()
+    try:
+        overview = ui._request("GET", "/overview").json()
+    except RuntimeError:
+        overview = None
     try:
         tasks = ui._request("GET", "/tasks").json()
     except RuntimeError:
         tasks = []
-    active = sum(
-        1
-        for task in tasks
-        if isinstance(task, dict) and task.get("status") not in TERMINAL_STATUSES
-    )
-    console.header("Status")
-    endpoint = ui.meta.get("endpoint") or str(ui.client.base_url)
-    api = f"● connected · {endpoint}" if connected else f"○ unreachable · {endpoint}"
-    rows = [
-        ("API", api),
-        ("Model", ui.meta.get("model", "unknown")),
-        ("Version", ui.meta.get("version", "unknown")),
-        ("Workspace", str(ui.workspace)),
-        ("Session", session_id or "none yet (starts with your first request)"),
-        ("Tasks", f"{active} active · {len(tasks)} recent"),
-    ]
-    token: ThemeToken = "success" if connected else "danger"
-    for label, value in rows:
-        rendered = console.palette.paint(token, value) if label == "API" else value
-        console.line(f"  {console.palette.paint('muted', label.ljust(9))}  {rendered}")
+    _status_connection(ui, session_id, health, latency_ms)
+    _status_health(console, health)
+    _status_memory_and_tools(console, overview)
+    _status_tasks(console, tasks)
 
 
 def _render_recent_tasks(console: Console, tasks: list[dict[str, Any]]) -> None:
@@ -569,6 +751,67 @@ def _render_recent_tasks(console: Console, tasks: list[dict[str, Any]]) -> None:
         console.line(console.palette.paint("muted", f"    {detail}"))
 
 
+def _fetch_sessions(ui: AgentUI) -> list[dict[str, Any]] | None:
+    try:
+        return ui._request("GET", "/sessions", params={"limit": SESSION_PAGE}).json()
+    except RuntimeError as error:
+        ui.console.error(f"Could not list conversations: {error}")
+        return None
+
+
+def _render_sessions(
+    console: Console, entries: list[dict[str, Any]], current_id: str | None
+) -> None:
+    console.header("Sessions")
+    if not entries:
+        console.line(console.palette.paint("muted", "No conversations yet."))
+        return
+    for index, entry in enumerate(entries, start=1):
+        title = entry.get("title") or ""
+        title_plain = "(untitled)" if not title else truncate(title, 52)
+        is_current = entry.get("session_id") == current_id
+        age_text = age(entry.get("updated_at"))
+        suffix = " · current" if is_current else ""
+        pad = " " * max(1, 54 - len(title_plain))
+        if is_current:
+            row = console.palette.paint(
+                "accent", f"  {index:>2}  {title_plain}{pad}{age_text}{suffix}"
+            )
+        else:
+            title_text = console.palette.paint("muted", title_plain) if not title else title_plain
+            row = f"  {index:>2}  {title_text}{pad}{console.palette.paint('muted', age_text)}"
+        console.line(row)
+        console.line(console.palette.paint("muted", f"       {entry.get('session_id')}"))
+    console.line(console.palette.paint("muted", "  /resume <number> switches conversation"))
+
+
+def _resume_session(ui: AgentUI, argument: str, current_id: str | None) -> str | None:
+    console = ui.console
+    if not argument:
+        console.warning("Name a conversation: /resume <number> or /resume <session-id>")
+        return None
+    entries = _fetch_sessions(ui)
+    if entries is None:
+        return None
+    if argument.isdigit():
+        index = int(argument) - 1
+        if not (0 <= index < len(entries)):
+            console.error(f"There are {len(entries)} conversations; pick 1–{len(entries)}.")
+            return None
+        entry = entries[index]
+    else:
+        entry = next((item for item in entries if item.get("session_id") == argument), None)
+        if entry is None:
+            console.error("No conversation with that id in the recent list.")
+            return None
+    session_id = str(entry["session_id"])
+    if session_id == current_id:
+        console.info("Already in that conversation.")
+        return session_id
+    console.success(f"Resumed · {entry.get('title') or session_id}")
+    return session_id
+
+
 def run_shell(
     ui: AgentUI,
     *,
@@ -576,7 +819,15 @@ def run_shell(
 ) -> None:
     console = ui.console
     install_completer(SHELL_COMMANDS)
-    banner(console, ui.workspace, meta=ui.meta, connected=ui.ping(), tip=random_tip())
+    startup_health, _ = ui.health()
+    banner(
+        console,
+        ui.workspace,
+        meta=ui.meta,
+        connected=startup_health is not None,
+        tip=random_tip(),
+        facts=ui.banner_facts(),
+    )
     shell_session_id = session_id
     last_task_id: str | None = None
     interrupted = False
@@ -622,7 +873,19 @@ def run_shell(
         if goal == "/clear":
             console.output.write("\033[2J\033[H")
             console.output.flush()
-            banner(console, ui.workspace, meta=ui.meta, connected=ui.ping())
+            clear_health, _ = ui.health()
+            banner(
+                console,
+                ui.workspace,
+                meta=ui.meta,
+                connected=clear_health is not None,
+                facts=ui.banner_facts(),
+            )
+            continue
+        if goal == "/sessions":
+            entries = _fetch_sessions(ui)
+            if entries is not None:
+                _render_sessions(console, entries, shell_session_id)
             continue
         command, separator, argument = goal.partition(" ")
         if command == "/watch" and separator and argument.strip():
@@ -634,6 +897,14 @@ def run_shell(
             continue
         if command == "/wrong":
             console.line(_file_task_feedback(ui, argument.strip(), last_task_id))
+            continue
+        if command == "/verbose":
+            _set_verbosity(ui, argument.strip())
+            continue
+        if command == "/resume":
+            shell_session_id = _resume_session(ui, argument.strip(), shell_session_id) or (
+                shell_session_id
+            )
             continue
         if goal.startswith("/"):
             console.warning("Unknown command. /help lists commands.")

@@ -116,6 +116,10 @@ OPERATOR_ROUTES = frozenset(
         ("GET", "/feedback"),
         ("POST", "/feedback/{feedback_id}/escalate"),
         ("POST", "/feedback/{feedback_id}/resolve"),
+        # Tool inventory and corpus size are management facts (`/overview`,
+        # added alongside the CLI banner/status upgrade); a device credential
+        # has no use for either.
+        ("GET", "/overview"),
         ("POST", "/schedule"),
         ("POST", "/schedule/{schedule_id}/disable"),
         ("POST", "/schedule/{schedule_id}/enable"),

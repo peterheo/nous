@@ -330,6 +330,13 @@ def session_tasks(database: Database, session_id: str, *, limit: int = 3) -> lis
     return [_task(row) for row in rows]
 
 
+def status_counts(database: Database) -> dict[str, int]:
+    """Task count by status, for `/overview`. Statuses with no rows are absent, not zero."""
+    with closing(database.connect()) as connection:
+        rows = connection.execute("SELECT status, COUNT(*) AS n FROM tasks GROUP BY status")
+        return {row["status"]: row["n"] for row in rows}
+
+
 def prior_session_context(database: Database, task_id: str, *, limit: int = 3) -> list[Json]:
     """Return bounded terminal task and successful-action context from the same session."""
     if limit <= 0:
@@ -693,4 +700,3 @@ def record_event(
 
 def is_past_deadline(task: Task) -> bool:
     return datetime.fromisoformat(task.deadline_at.replace("Z", "+00:00")) <= datetime.now(UTC)
-

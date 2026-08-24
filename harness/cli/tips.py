@@ -17,6 +17,9 @@ TIPS: tuple[str, ...] = (
     "/wrong action:<id> <note> marks a single tool call instead of the whole task.",
     "/clear repaints the screen and the banner; it does not end the conversation.",
     "/quit leaves the shell, and every durable task keeps running without you.",
+    "/verbose cycles full, compact, and quiet detail; hidden tool calls are still counted.",
+    "/sessions lists recent conversations, newest first; /resume <number> switches to one.",
+    "/resume takes a number from /sessions, or a session id.",
     # --- keybindings ---
     "Up and down walk your prompt history; it persists in ~/.nous_history between sessions.",
     "Tab completes slash commands, but only as the first word of the line.",

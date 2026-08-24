@@ -141,6 +141,23 @@ def list_current(database: Database) -> list[Memory]:
     return [_from_row(row) for row in rows]
 
 
+def count_current(database: Database) -> int:
+    """How many memories `list_current` would return, without shipping them.
+
+    The WHERE clause must stay byte-identical to `list_current`'s: a drift
+    here would make the banner and `/status` report a different corpus than
+    retrieval actually sees.
+    """
+    now = utc_now()
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS n FROM memories WHERE valid_until IS NULL AND tombstoned = 0 "
+            "AND (expires_at IS NULL OR expires_at > ?)",
+            (now,),
+        ).fetchone()
+    return int(row["n"])
+
+
 def corpus_digest(database: Database) -> str:
     """Return a value that changes whenever retrieval's inputs could change.
 
@@ -996,9 +1013,7 @@ def tombstone_in_transaction(
     session_id: str | None = None,
 ) -> None:
     """Apply the deletion contract inside a caller-owned transaction."""
-    _apply_deletion_contract(
-        connection, memory_id, trace_id=trace_id, session_id=session_id
-    )
+    _apply_deletion_contract(connection, memory_id, trace_id=trace_id, session_id=session_id)
 
 
 def delete(

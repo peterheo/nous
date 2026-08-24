@@ -26,6 +26,7 @@ from harness.api.routers import initiative as initiative_router
 from harness.api.routers import mcp as mcp_router
 from harness.api.routers import memory as memory_router
 from harness.api.routers import operator as operator_router
+from harness.api.routers import overview as overview_router
 from harness.api.routers import schedules as schedules_router
 from harness.api.routers import sessions as sessions_router
 from harness.api.routers import tasks as tasks_router
@@ -78,6 +79,7 @@ _ROUTER_MODULES = (
     tasks_router,
     memory_router,
     operator_router,
+    overview_router,
     grants_router,
     initiative_router,
     chat_router,

@@ -17,7 +17,7 @@ from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
 from harness.api.app import create_app
-from harness.api.dependencies import require_operator_context
+from harness.api.dependencies import COMPANION_ROUTES, require_operator_context
 from harness.config import (
     AgentSettings,
     EmbeddingSettings,
@@ -26,7 +26,7 @@ from harness.config import (
     ServerSettings,
     Settings,
 )
-from harness.store import events, grants, initiative, sessions, tasks
+from harness.store import events, grants, initiative, memories, sessions, tasks
 
 HARNESS = Path(__file__).resolve().parents[2] / "harness"
 
@@ -168,6 +168,49 @@ def test_sessions_lists_what_can_be_resumed_and_caps_the_limit(database, fake_ll
     assert len(client.get("/sessions", params={"limit": 1}).json()) == 1
     assert client.get("/sessions", params={"limit": 101}).status_code == 422
     assert client.get("/sessions", params={"limit": 0}).status_code == 422
+
+
+def test_overview_counts_without_shipping_the_corpus(database, fake_llm):
+    """`GET /overview`: counts, not rows, and operator-only.
+
+    The banner and `/status` need tool/memory/task counts cheaply; this proves
+    the route answers with the exact key set, that its memory count agrees
+    with `memories.list_current` rather than a drifted second WHERE clause,
+    that its task count excludes terminal statuses, and that the route was
+    never added to the companion allowlist.
+    """
+    client = client_for(database, fake_llm)
+    memories.write_candidate(
+        database,
+        subject_key="project.alpha.database",
+        value="Postgres 16",
+        memory_type="semantic",
+        source_type="user_statement",
+        confidence="explicit",
+        source_span="Postgres 16",
+        source_event_id=None,
+        session_id=None,
+        trace_id="trace_overview",
+    )
+    client.post("/task", json={"goal": "Inspect notes"})
+
+    response = client.get("/overview")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"tools", "memory", "tasks"}
+    assert set(body["tools"]) == {"builtin", "external"}
+    assert set(body["memory"]) == {
+        "facts",
+        "core_tokens",
+        "core_budget_tokens",
+        "core_pending_review",
+    }
+    assert set(body["tasks"]) == {"active", "total"}
+    assert body["memory"]["facts"] == len(memories.list_current(database))
+    assert body["tasks"]["total"] == 1
+    assert body["tasks"]["active"] == 1
+    assert ("GET", "/overview") not in COMPANION_ROUTES
 
 
 def test_a_second_client_writing_one_session_loses_cleanly(database, fake_llm):

@@ -496,6 +496,37 @@ def frame(
     console.line(console.palette.paint(tone, "╰" + "─" * (inner + 2) + "╯"))
 
 
+@dataclass(frozen=True, slots=True)
+class BannerFacts:
+    # From GET /overview; all None when the call failed or was skipped.
+    tools_builtin: int | None = None
+    tools_external: int | None = None
+    memory_facts: int | None = None
+    core_tokens: int | None = None
+    core_budget_tokens: int | None = None
+    active_tasks: int | None = None
+    total_tasks: int | None = None
+    # From the local filesystem.
+    branch: str | None = None
+
+
+def _banner_facts_rows(facts: BannerFacts | None) -> list[tuple[str, str]]:
+    """The Tools/Memory/Tasks rows, each present only when its API call succeeded."""
+    if facts is None:
+        return []
+    rows: list[tuple[str, str]] = []
+    if facts.tools_builtin is not None:
+        rows.append(("Tools", f"{facts.tools_builtin} builtin · {facts.tools_external} external"))
+    if facts.memory_facts is not None:
+        memory_value = f"{facts.memory_facts} facts"
+        if facts.core_budget_tokens:
+            memory_value += f" · core {facts.core_tokens}/{facts.core_budget_tokens} tok"
+        rows.append(("Memory", memory_value))
+    if facts.active_tasks is not None:
+        rows.append(("Tasks", f"{facts.active_tasks} active · {facts.total_tasks} recent"))
+    return rows
+
+
 def banner(
     console: Console,
     workspace: Path,
@@ -503,15 +534,18 @@ def banner(
     meta: dict[str, str] | None = None,
     connected: bool | None = None,
     tip: str | None = None,
+    facts: BannerFacts | None = None,
 ) -> None:
     palette = console.palette
     meta = meta or {}
     version = meta.get("version", "")
     title = f"✳ Nous{f' v{version}' if version else ''} — local personal agent"
-    facts: list[tuple[str, str]] = []
+    entries: list[tuple[str, str]] = []
     if meta.get("model"):
-        facts.append(("Model", meta["model"]))
-    facts.append(("Workspace", str(workspace)))
+        entries.append(("Model", meta["model"]))
+    entries.append(("Workspace", str(workspace)))
+    if facts is not None and facts.branch is not None:
+        entries.append(("Branch", facts.branch))
     if meta.get("endpoint"):
         if connected is None:
             api = meta["endpoint"]
@@ -519,9 +553,10 @@ def banner(
             api = f"● connected · {meta['endpoint']}"
         else:
             api = f"○ unreachable · {meta['endpoint']}"
-        facts.append(("API", api))
-    label_width = max(len(label) for label, _ in facts)
-    rows = [title, ""] + [f"{label.ljust(label_width)}  {value}" for label, value in facts]
+        entries.append(("API", api))
+    entries.extend(_banner_facts_rows(facts))
+    label_width = max(len(label) for label, _ in entries)
+    rows = [title, ""] + [f"{label.ljust(label_width)}  {value}" for label, value in entries]
     inner = min(max(len(row) for row in rows), console.width - 4)
     rows = [truncate(row, inner) for row in rows]
     console.line(palette.paint("border", "╭" + "─" * (inner + 2) + "╮"))

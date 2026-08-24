@@ -75,20 +75,31 @@ class ArgumentsInvalidError(ValueError):
 TOOL_INPUT_REASONS = frozenset(
     {
         "directory_not_found",
+        "duplicate_path_in_patch",
         "duration_out_of_range",
         # Phase 13 §6.3. `edit_match_not_unique` covers "more than one match"
         # and "not the number you said you expected" alike: both mean the model
         # does not know which text it is changing, and both are fixed the same
-        # way — quote more surrounding lines.
+        # way — quote more surrounding lines. `apply_patch` reuses both reasons
+        # for the same fault, hunk by hunk, rather than inventing patch-specific
+        # names for an identical cause.
         "edit_match_not_unique",
         "edit_no_change",
         "edit_no_match",
+        "empty_patch",
         "exponent_too_large",
         "expression_too_complex",
+        "file_already_exists",
         "file_not_found",
         "file_too_large",
         "invalid_expression",
         "invalid_line_range",
+        # No parser detail — a marker-format fault could otherwise echo
+        # attacker- or model-authored patch text back into a receipt.
+        "invalid_patch_format",
+        # No `re.error` text, which echoes the pattern back — a closed reason
+        # is the contract, not the compiler's message.
+        "invalid_regex",
         "invalid_time",
         "invalid_timestamp",
         "invalid_timezone",
@@ -310,6 +321,15 @@ class ToolRegistry:
 
     def tool_ids(self) -> list[str]:
         return sorted(self._tools)
+
+    def dynamic_tool_ids(self) -> list[str]:
+        """MCP-registered tool ids, per the registry's own dynamic set.
+
+        Never derived by sniffing the `mcp.` prefix at a call site — the
+        registry is the one place that knows which tools it registered
+        dynamically, and a second definition of "dynamic" would drift.
+        """
+        return sorted(self._dynamic)
 
     def schemas(self, tool_ids: list[str]) -> list[dict[str, object]]:
         return [

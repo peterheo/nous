@@ -60,6 +60,7 @@ would pass with the gateway stubbed out, it belongs in `unit/`.
 16. **A completion criterion resolves `latest` against every member of the
     batch that just ran, and a failed retry never inherits an earlier
     success.**
+17. **`GET /overview` counts; it never returns rows.**
 
 ## What to test
 
@@ -96,7 +97,7 @@ receipts, pre-dispatch denial of an unsafe member.
 
 ## Budget
 
-**~150 test functions, measured per file:** request flow 16, agent grounding 5,
+**~150 test functions, measured per file:** request flow 17, agent grounding 5,
 agent happy path 4, agent resumption 27, agent termination 5, api error
 mapping 4, chat origination 9, chat stream 5, chat tools 15, code flow 12,
 code snapshot 10, criteria evaluation 2, feedback flow 4, gmail observation

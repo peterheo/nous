@@ -94,6 +94,7 @@ from harness.store.task_rows import (  # noqa: F401
     record_event,
     record_strike,
     session_tasks,
+    status_counts,
     transition,
     update_runtime,
 )
