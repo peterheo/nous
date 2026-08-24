@@ -56,6 +56,9 @@ higher layers need not restate it.
     removing it.** `to_speech` removes emphasis, headings, bullets, fences,
     code spans, link syntax, and table scaffolding, and nothing else. An
     unbalanced marker is still a marker.
+16. **CLI colour has one source**: every rendered colour resolves through a
+    `Theme` token, the legacy palette aliases are exact synonyms of tokens,
+    and a startup tip never names a command that does not exist.
 
 ## What to test
 
@@ -90,7 +93,7 @@ agent loop must survive.
 decision instruction 1, edit_file 13, grants 1, model interface 12,
 observation 5, policy (registry) 16, provision 2, receipts 4, router 6,
 secrets 10, speech text 5, temporal 3, tool failures 4, voice bridges 3,
-workspace tools 6.
+workspace tools 6, cli console 5.
 
 Fake only the network (a recording `httpx` transport) and the model. The
 context assembler, router, and registry all run for real.

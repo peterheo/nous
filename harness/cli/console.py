@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
 import httpx
 
@@ -26,30 +26,80 @@ _BULLET = re.compile(r"^(\s*)([-*])\s+")
 _NUMBERED = re.compile(r"^(\s*)(\d{1,2}[.)])\s+")
 
 
+ThemeToken = Literal[
+    "emphasis",
+    "muted",
+    "accent",
+    "success",
+    "warning",
+    "danger",
+    "info",
+    "heading",
+    "border",
+    "frame_title",
+    "step_active",
+    "step_done",
+    "step_pending",
+    "hint",
+    "code",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Theme:
+    # Tone — the semantic level of a message.
+    emphasis: str = "1"
+    muted: str = "2"
+    accent: str = "36"
+    success: str = "32"
+    warning: str = "33"
+    danger: str = "31"
+    info: str = "34"
+    # Structure — surfaces that frame other output.
+    heading: str = "1;36"
+    border: str = "2"
+    frame_title: str = "33"
+    # Task rendering — plan step states.
+    step_active: str = "36"
+    step_done: str = "32"
+    step_pending: str = "2"
+    # Ancillary text.
+    hint: str = "2"
+    code: str = "2"
+
+
+DEFAULT_THEME: Theme = Theme()
+
+
 @dataclass(frozen=True, slots=True)
 class Palette:
     enabled: bool
+    theme: Theme = DEFAULT_THEME
 
     def apply(self, code: str, text: str) -> str:
         return f"\033[{code}m{text}\033[0m" if self.enabled else text
 
+    def paint(self, token: ThemeToken, text: str) -> str:
+        return self.apply(getattr(self.theme, token), text)
+
+    # Legacy aliases, kept as exact synonyms of the tokens above.
     def bold(self, text: str) -> str:
-        return self.apply("1", text)
+        return self.paint("emphasis", text)
 
     def dim(self, text: str) -> str:
-        return self.apply("2", text)
+        return self.paint("muted", text)
 
     def cyan(self, text: str) -> str:
-        return self.apply("36", text)
+        return self.paint("accent", text)
 
     def green(self, text: str) -> str:
-        return self.apply("32", text)
+        return self.paint("success", text)
 
     def yellow(self, text: str) -> str:
-        return self.apply("33", text)
+        return self.paint("warning", text)
 
     def red(self, text: str) -> str:
-        return self.apply("31", text)
+        return self.paint("danger", text)
 
 
 class Console:
@@ -61,11 +111,12 @@ class Console:
         menu_input_fn: Callable[[], str] | None = None,
         color: bool | None = None,
         history: PromptHistory | None = None,
+        theme: Theme | None = None,
     ) -> None:
         self.output = output
         self.input_fn = input_fn
         interactive = bool(getattr(output, "isatty", lambda: False)())
-        self.palette = Palette(interactive if color is None else color)
+        self.palette = Palette(interactive if color is None else color, theme or DEFAULT_THEME)
         self.interactive = interactive
         self._transient = False
         self._spinner_index = 0
@@ -103,6 +154,25 @@ class Console:
         self.output.write(f"{text}\n")
         self.output.flush()
 
+    def _emit(self, glyph: str, token: ThemeToken, text: str) -> None:
+        self.line(self.palette.paint(token, f"{glyph} {text}"))
+
+    def info(self, text: str) -> None:
+        self._emit("◆", "info", text)
+
+    def success(self, text: str) -> None:
+        self._emit("✓", "success", text)
+
+    def warning(self, text: str) -> None:
+        self._emit("⚠", "warning", text)
+
+    def error(self, text: str) -> None:
+        self._emit("✗", "danger", text)
+
+    def header(self, text: str) -> None:
+        self.line()
+        self._emit("◆", "heading", text)
+
     def pulse(self, text: str) -> None:
         if not self.interactive:
             return
@@ -113,7 +183,7 @@ class Console:
             text = truncate(_ANSI.sub("", text), limit)
         glyph = _SPINNER[self._spinner_index % len(_SPINNER)]
         self._spinner_index += 1
-        self.output.write(f"\r\033[2K{self.palette.cyan(glyph)} {text}")
+        self.output.write(f"\r\033[2K{self.palette.paint('accent', glyph)} {text}")
         self.output.flush()
         self._transient = True
 
@@ -174,7 +244,7 @@ class Console:
         return None
 
     def _menu(self, options: tuple[str, ...], selected: int, read_key: Callable[[], str]) -> int:
-        self.line(self.palette.dim("  ↑/↓ select · enter confirm"))
+        self.line(self.palette.paint("muted", "  ↑/↓ select · enter confirm"))
         redraw = False
         while True:
             if redraw:
@@ -182,11 +252,11 @@ class Console:
             for index, option in enumerate(options):
                 clear = "\r\033[2K" if redraw else ""
                 if index == selected:
-                    marker = self.palette.cyan("❯")
-                    label = self.palette.bold(option)
+                    marker = self.palette.paint("accent", "❯")
+                    label = self.palette.paint("emphasis", option)
                 else:
                     marker = " "
-                    label = self.palette.dim(option)
+                    label = self.palette.paint("muted", option)
                 self.output.write(f"{clear}  {marker} {label}\n")
             self.output.flush()
             key = read_key()
@@ -277,7 +347,7 @@ def answer_lines(text: str, width: int, palette: Palette) -> list[str]:
             in_code = not in_code
             continue
         if in_code:
-            lines.append(palette.dim(f"  {raw.rstrip()}"))
+            lines.append(palette.paint("code", f"  {raw.rstrip()}"))
             continue
         stripped = raw.rstrip()
         if not stripped:
@@ -287,7 +357,7 @@ def answer_lines(text: str, width: int, palette: Palette) -> list[str]:
         heading = _HEADING.match(stripped)
         if heading:
             content = _INLINE_BOLD.sub(r"\1", stripped[heading.end() :])
-            lines.append(palette.bold(content))
+            lines.append(palette.paint("emphasis", content))
             continue
         bullet = _BULLET.match(stripped)
         numbered = _NUMBERED.match(stripped)
@@ -302,7 +372,7 @@ def answer_lines(text: str, width: int, palette: Palette) -> list[str]:
         else:
             initial = ""
             body = stripped
-        body = _INLINE_BOLD.sub(lambda match: palette.bold(match.group(1)), body)
+        body = _INLINE_BOLD.sub(lambda match: palette.paint("emphasis", match.group(1)), body)
         wrapped = textwrap.wrap(
             body,
             width=width,
@@ -340,7 +410,7 @@ def pulse_text(
     ellipsis = "" if base.endswith("…") else "…"
     if 2 + len(base) + len(ellipsis) + 1 + len(hint) > width:
         return truncate(f"{base}{ellipsis}", width - 2)
-    return f"{base}{ellipsis} {palette.dim(hint)}"
+    return f"{base}{ellipsis} {palette.paint('hint', hint)}"
 
 
 def _label_read_file(arguments: dict[str, Any]) -> str:
@@ -413,15 +483,17 @@ def error_detail(response: httpx.Response) -> str:
     return str(detail or f"HTTP {response.status_code}")
 
 
-def frame(console: Console, title: str, rows: list[str], *, tone: str = "yellow") -> None:
+def frame(
+    console: Console, title: str, rows: list[str], *, tone: ThemeToken = "frame_title"
+) -> None:
     """Draw a titled box. Rows must be plain text; they are truncated, never wrapped."""
-    color = getattr(console.palette, tone)
     inner = max([len(title) + 2, 24, *(len(row) for row in rows)])
     inner = min(inner, console.width - 4)
-    console.line(color(f"╭─ {title} " + "─" * (inner - len(title) - 1) + "╮"))
+    console.line(console.palette.paint(tone, f"╭─ {title} " + "─" * (inner - len(title) - 1) + "╮"))
     for row in rows:
-        console.line(f"{color('│')} {truncate(row, inner).ljust(inner)} {color('│')}")
-    console.line(color("╰" + "─" * (inner + 2) + "╯"))
+        border = console.palette.paint(tone, "│")
+        console.line(f"{border} {truncate(row, inner).ljust(inner)} {border}")
+    console.line(console.palette.paint(tone, "╰" + "─" * (inner + 2) + "╯"))
 
 
 def banner(
@@ -430,6 +502,7 @@ def banner(
     *,
     meta: dict[str, str] | None = None,
     connected: bool | None = None,
+    tip: str | None = None,
 ) -> None:
     palette = console.palette
     meta = meta or {}
@@ -451,16 +524,20 @@ def banner(
     rows = [title, ""] + [f"{label.ljust(label_width)}  {value}" for label, value in facts]
     inner = min(max(len(row) for row in rows), console.width - 4)
     rows = [truncate(row, inner) for row in rows]
-    console.line(palette.dim("╭" + "─" * (inner + 2) + "╮"))
+    console.line(palette.paint("border", "╭" + "─" * (inner + 2) + "╮"))
     for index, row in enumerate(rows):
         if index == 0:
-            body = palette.bold(row.ljust(inner))
+            body = palette.paint("heading", row.ljust(inner))
         elif connected is False and row.startswith("API"):
-            body = palette.red(row.ljust(inner))
+            body = palette.paint("danger", row.ljust(inner))
         else:
-            body = palette.dim(row.ljust(inner))
-        console.line(f"{palette.dim('│')} {body} {palette.dim('│')}")
-    console.line(palette.dim("╰" + "─" * (inner + 2) + "╯"))
+            body = palette.paint("muted", row.ljust(inner))
+        console.line(f"{palette.paint('border', '│')} {body} {palette.paint('border', '│')}")
+    console.line(palette.paint("border", "╰" + "─" * (inner + 2) + "╯"))
     console.line(
-        palette.dim("Type a request · ↑↓ history · tab completes commands · /help · ctrl-c quits")
+        palette.paint(
+            "hint", "Type a request · ↑↓ history · tab completes commands · /help · ctrl-c quits"
+        )
     )
+    if tip is not None:
+        console.line(palette.paint("hint", f"Tip · {tip}"))

@@ -112,7 +112,8 @@ def main() -> None:
                     if goal is None:
                         try:
                             goal = console.prompt(
-                                f"What would you like me to do?\n{console.palette.cyan('❯')} "
+                                f"What would you like me to do?\n"
+                                f"{console.palette.paint('accent', '❯')} "
                             ).strip()
                         except (EOFError, KeyboardInterrupt):
                             console.line()
@@ -122,7 +123,7 @@ def main() -> None:
                     task_id = ui.create(goal, session_id=args.session_id)
                     ui.watch(task_id)
             except RuntimeError as error:
-                console.line(console.palette.red(f"Error: {error}"))
+                console.error(f"Error: {error}")
                 sys.exit(1)
             return
         if args.command == "create":
