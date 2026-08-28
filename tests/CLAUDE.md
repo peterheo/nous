@@ -92,7 +92,7 @@ opt-in (`--cov`).
 | `crash/` | Crash matrix, idempotency, worker races | ~25 |
 | `scheduler/` | Fake clock, exactly-once firing, bounded catch-up | ~25 |
 | `security/` | Injection, SSRF, escalation, hostile MCP, ingestion | 121 |
-| `evals/` | Rubrics, the 15 agentic dimensions, golden retrieval, deterministic-first evaluation | ~18 |
+| `evals/` | Rubrics, the 16 agentic dimensions, golden retrieval, deterministic-first evaluation | ~18 |
 | `contract/` | Fake-provider contract tests for the bridges | ~30 |
 | `recovery/` | Backup, restore, migration against real data | ~10 |
 | `observability/` | Required audit events, and what must never be logged | ~10 |

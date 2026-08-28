@@ -1,4 +1,4 @@
-"""The 15-dimension suite's live half: real tasks against the deployed harness.
+"""The 16-dimension suite's live half: real tasks against the deployed harness.
 
 Every `mode: "live"` case across `tests/evals/cases/*.jsonl` runs here, one
 parametrized test per case (§`tests/evals/CLAUDE.md` invariant 5 — regression,

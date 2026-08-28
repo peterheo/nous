@@ -29,10 +29,15 @@ from __future__ import annotations
 import pytest
 
 from harness.store import code_projects
+from harness.tools.patch import apply_patch
 from harness.tools.paths import (
     PathDeniedError,
     PathProtectedError,
     resolve_workspace_path,
+)
+from harness.tools.registry import (
+    reset_protected_paths,
+    set_protected_paths,
 )
 
 PROTECTED = code_projects.DEFAULT_PROTECTED_GLOBS
@@ -270,3 +275,39 @@ def test_a_protected_set_can_be_widened_but_never_emptied(database, project_root
             protected_globs=(),
             trace_id=trace_id,
         )
+
+
+# ---------------------------------------------------------------------------
+# apply_patch: paths named inside patch_text still go through the one
+# confinement site, since no `workspace_path` schema field exists for them
+# ---------------------------------------------------------------------------
+
+
+def _update_patch(path: str) -> str:
+    return f"*** Begin Patch\n*** Update File: {path}\n-old\n+new\n*** End Patch"
+
+
+def test_apply_patch_refuses_a_path_that_escapes_the_root(project_root):
+    with pytest.raises(PathDeniedError):
+        apply_patch(project_root, {"patch_text": _update_patch("../outside.txt")})
+
+
+def test_apply_patch_refuses_an_absolute_path(project_root):
+    with pytest.raises(PathDeniedError):
+        apply_patch(project_root, {"patch_text": _update_patch("/etc/passwd")})
+
+
+def test_apply_patch_refuses_a_write_to_a_protected_path(project_root):
+    token = set_protected_paths(PROTECTED)
+    try:
+        with pytest.raises(PathProtectedError):
+            apply_patch(project_root, {"patch_text": _update_patch("docs/specs/BUILD_SPEC.md")})
+    finally:
+        reset_protected_paths(token)
+
+
+def test_apply_patch_add_file_still_refuses_an_escaping_path(project_root):
+    patch_text = "*** Begin Patch\n*** Add File: ../outside.txt\n+content\n*** End Patch"
+
+    with pytest.raises(PathDeniedError):
+        apply_patch(project_root, {"patch_text": patch_text})

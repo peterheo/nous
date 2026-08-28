@@ -30,6 +30,9 @@ from harness.agent.snapshot import SnapshotUnavailable, ensure_snapshot
 from harness.config import AgentSettings, CodeSettings, EmbeddingSettings, Settings
 from harness.store import code_projects, tasks
 from harness.tools import vcs
+from harness.tools.patch import apply_patch
+from harness.tools.project_diff import project_diff
+from harness.tools.write import write_file
 
 BUDGETS = AgentSettings().budget_snapshot()
 
@@ -255,6 +258,50 @@ def test_revert_shows_what_it_would_discard_before_it_discards_it(
     done = code_cli.execute(["revert", task.task_id, "--yes"], client=client)
     assert done["discarded"] == 1
     assert (repo / "src" / "app.py").read_text() == "print('hi')\n"
+
+
+def test_project_diff_reports_the_edit_and_the_new_file(database, project, repo, trace_id):
+    """§9: the receipt names no branch, root, or commit — only the diff
+    content and the count of files it touches. Two more than the file's
+    stated budget of 10, warranted by the two new tools this coverage adds."""
+    task = project_task(database, project, trace_id)
+    ensure_snapshot(database, task, trace_id=trace_id)
+    (repo / "src" / "app.py").write_text("print('edited')\n")
+    write_file(repo, {"path": "src/new.py", "content": "added\n"})
+
+    result = project_diff(repo, {})
+
+    assert result["changed_files"] == 2
+    assert "app.py" in result["stat"]
+    assert "new.py" in result["status"]
+    assert "edited" in result["patch"]
+    for forbidden in (str(repo), vcs.head_commit(repo), f"nous/task-{task.task_id}"):
+        assert forbidden not in str(result)
+
+
+def test_apply_patch_creates_a_snapshot_branch_and_project_diff_shows_it(
+    database, project, repo, trace_id
+):
+    task = project_task(database, project, trace_id)
+    snapshot = ensure_snapshot(database, task, trace_id=trace_id)
+
+    apply_patch(
+        repo,
+        {
+            "patch_text": (
+                "*** Begin Patch\n"
+                "*** Update File: src/app.py\n"
+                "-print('hi')\n"
+                "+print('bye')\n"
+                "*** End Patch"
+            )
+        },
+    )
+
+    assert vcs.current_branch(repo) == snapshot.branch
+    assert (repo / "src" / "app.py").read_text() == "print('bye')\n"
+    result = project_diff(repo, {})
+    assert "bye" in result["patch"]
 
 
 async def test_disabling_a_project_denies_its_task_rather_than_relocating_it(

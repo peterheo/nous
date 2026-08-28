@@ -294,6 +294,12 @@ def test_a_flood_of_output_sets_a_truncation_flag_that_can_actually_fire(project
     flooded = run(project, "yes abcdefghij | head -c 100000", limit=4096)
     assert flooded.truncated is True
     assert len(flooded.stdout.encode("utf-8")) <= 4096 * 2
+    # Middle-elision keeps head and tail rather than only the head, so the
+    # final lines of a command's output (often the actual error) survive
+    # truncation alongside the first ones.
+    assert flooded.stdout.startswith("abcdefghij")
+    assert flooded.stdout.rstrip("\n").endswith("abcdefghij")
+    assert "truncated" in flooded.stdout
 
 
 @requires_sandbox

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from harness.tools import vcs
 from harness.tools.compute import (
     _WEEKDAYS,
     add_duration,
@@ -9,7 +10,7 @@ from harness.tools.compute import (
     get_current_time,
     next_occurrence,
 )
-from harness.tools.files import file_info, list_directory, read_file, search_files
+from harness.tools.files import file_info, grep_files, list_directory, read_file, search_files
 from harness.tools.registry import ToolRegistry, ToolSpec
 
 
@@ -112,13 +113,19 @@ def build_registry(
     registry.register(
         ToolSpec(
             tool_id="list_directory",
-            description="List immediate files and subdirectories inside a workspace directory.",
+            description=(
+                "List immediate files and subdirectories inside a workspace directory. "
+                "sort='name' (default) lists alphabetically; sort='modified' lists files "
+                "changed in the last 24 hours first, newest to oldest, then everything older "
+                "alphabetically, and adds output.entries[].modified_at."
+            ),
             input_schema={
                 "type": "object",
                 "required": ["path"],
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string", "maxLength": 4096, "format": "workspace_path"}
+                    "path": {"type": "string", "maxLength": 4096, "format": "workspace_path"},
+                    "sort": {"type": "string", "enum": ["name", "modified"]},
                 },
             },
             handler=list_directory,
@@ -234,6 +241,64 @@ def build_registry(
             parallel_safe=True,
         )
     )
+    registry.register(
+        ToolSpec(
+            tool_id="grep_files",
+            description=(
+                "Search workspace file contents with a Python regular expression pattern "
+                "(search_files' pattern is literal text, not a regex). Matching lines are "
+                "returned at receipt path output.matches, each carrying path, line, and text; "
+                "output.files_matched counts the distinct files that matched, and "
+                "output.truncated marks a result cut short by the scan limits. .git, "
+                "__pycache__, node_modules, and .venv are not searched. To find a file by name "
+                "rather than by content, use search_files with glob alone."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["pattern"],
+                "additionalProperties": False,
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "description": "A Python regular expression to match against each line.",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "maxLength": 4096,
+                        "format": "workspace_glob",
+                        "description": "Filename or path filter, such as *.py.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "maxLength": 4096,
+                        "format": "workspace_path",
+                        "description": "Subtree to search. Defaults to the whole workspace.",
+                    },
+                    "ignore_case": {
+                        "type": "boolean",
+                        "description": "Match case-insensitively. Defaults to false.",
+                    },
+                    "max_matches": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "Ceiling on returned matches. Defaults to 50.",
+                    },
+                    "context_lines": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 5,
+                        "description": "Lines of context to include either side of each match.",
+                    },
+                },
+            },
+            handler=grep_files,
+            timeout_s=10.0,
+            parallel_safe=True,
+        )
+    )
     if write_file_max_bytes is not None:
         from harness.tools.write import register_write_file
 
@@ -243,9 +308,11 @@ def build_registry(
         # switch gates the capability, not merely the offer.
         if code_enabled:
             from harness.tools.code import register_edit_file
+            from harness.tools.patch import register_apply_patch
             from harness.tools.sandbox import register_run_command
 
             register_edit_file(registry, max_bytes=write_file_max_bytes)
+            register_apply_patch(registry)
             # Registers only if a sandbox can actually be created here (§6.4.3).
             # A missing or refused `bwrap` leaves the tool absent rather than
             # degraded: there is no second execution path to fall back to.
@@ -254,4 +321,10 @@ def build_registry(
                 timeout_s=command_timeout_s,
                 output_limit_bytes=command_output_limit_bytes,
             )
+            # Absent git means an absent tool, never a degraded one — the same
+            # shape as `register_run_command`'s `sandbox.available()` gate.
+            if vcs.available():
+                from harness.tools.project_diff import register_project_diff
+
+                register_project_diff(registry)
     return registry

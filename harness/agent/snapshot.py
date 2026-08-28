@@ -24,7 +24,17 @@ from harness.tools import vcs
 # Every tool that can change a project tree. `run_command` joins the file tools
 # here and nowhere else: a command is the one mutation whose extent the harness
 # cannot predict, which is precisely why it must not run unsnapshotted.
-MUTATING_PROJECT_TOOLS: frozenset[str] = frozenset({"write_file", "edit_file", "run_command"})
+#
+# `apply_patch` is deliberately NOT a member of this set either — it is still
+# a `PROJECT_ONLY_TOOLS` member and still requires a project with a snapshot
+# branch before dispatch, so the branch remains its rollback path. It is
+# excluded here for the same reason `harness/tools/code.py:MUTATING_FILE_TOOLS`
+# excludes it: sites keyed off this set assume a single `arguments["path"]`,
+# which `apply_patch` (`patch_text` carries several paths) does not have.
+# Multi-file prior-state tracking for `apply_patch` is a future enhancement.
+MUTATING_PROJECT_TOOLS: frozenset[str] = frozenset(
+    {"write_file", "edit_file", "run_command"}
+)
 
 
 class SnapshotUnavailable(RuntimeError):  # noqa: N818 - domain term from §5.1

@@ -162,8 +162,13 @@ _SEARCH_TOOLS = (
 
 # Reachable only from a task bound to an enabled project. `run_command` joins
 # this set at M52; it is named here so the gate exists before the tool does,
-# rather than being remembered afterwards.
-PROJECT_ONLY_TOOLS: frozenset[str] = frozenset({"edit_file", "run_command"})
+# rather than being remembered afterwards. `project_diff` and `apply_patch`
+# join for the same reason: both need the project's git work tree, and
+# `project_diff` has no meaning against `[workspace].root`, which predates
+# Phase 13 and is not branch-managed.
+PROJECT_ONLY_TOOLS: frozenset[str] = frozenset(
+    {"edit_file", "run_command", "project_diff", "apply_patch"}
+)
 
 
 def _goal_authorizes_write_file(goal: str) -> bool:

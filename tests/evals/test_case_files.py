@@ -1,8 +1,8 @@
-"""Structural validation for the 15-dimension case files under ``cases/``.
+"""Structural validation for the 16-dimension case files under ``cases/``.
 
 Every case file is data, not code — but the data still has a shape it must
 hold to: it must parse, it must name checks the rubric registry actually has,
-and together the files must cover all 15 dimensions. A case file that quietly
+and together the files must cover all 16 dimensions. A case file that quietly
 drops a dimension should fail here, not surface as a blind spot months later.
 """
 
@@ -33,6 +33,7 @@ DIMENSIONS = {
     "long_horizon_reliability",
     "observability_and_trace_quality",
     "final_answer_quality",
+    "codebase_understanding",
 }
 
 MODES = {"offline", "live"}

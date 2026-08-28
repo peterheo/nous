@@ -33,6 +33,18 @@ from harness.tools.registry import ToolInputError, ToolRegistry, ToolSpec
 # pre-execution target-changed check, and crash reconciliation — and they were
 # each spelled `== "write_file"` before `edit_file` existed. A fifth reader
 # added later inherits the set rather than a fifth string literal.
+#
+# `apply_patch` is deliberately NOT a member. It mutates files inside a
+# project and must not run unsnapshotted (§5.1 contract 1) — but that
+# protection comes from `PROJECT_ONLY_TOOLS`/`agent/snapshot.py`'s branch
+# requirement, not from this set. The four call sites above key their
+# prior-state and reconciliation logic on a single `arguments["path"]`, which
+# `apply_patch` does not have (`patch_text` carries several paths). Adding it
+# here without extending those sites to a multi-path shape sends
+# `apply_patch` dispatched through the full agent loop into an unhandled
+# `KeyError` in `agent/execution.py:prepare_write` and its callers. Multi-file
+# prior-state tracking for `apply_patch` is a future enhancement; until then
+# the snapshot branch is its only rollback mechanism.
 MUTATING_FILE_TOOLS: frozenset[str] = frozenset({"write_file", "edit_file"})
 
 

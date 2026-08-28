@@ -269,11 +269,22 @@ def _finalize(raw: bytes, limit: int) -> tuple[str, bool, int]:
     Order matters and matches `tools/observation.py`: redaction runs over what
     survives the cap, and the cap is measured in bytes because that is what the
     receipt and the prompt budget are measured in.
+
+    An over-limit output keeps its head and its tail, dropping the middle: the
+    head is often setup/compilation noise and the tail is often the actual
+    error or result, so keeping only the head (the prior behaviour) discarded
+    exactly the part the model needed to act on.
     """
     truncated = len(raw) > limit
-    text = raw[:limit].decode("utf-8", errors="replace")
     if truncated:
-        text += "\n[truncated]"
+        half = limit // 2
+        head = raw[:half].decode("utf-8", errors="replace")
+        tail = raw[-half:].decode("utf-8", errors="replace")
+        middle = raw[half : len(raw) - half]
+        middle_lines = middle.count(b"\n")
+        text = f"{head}\n\n... [{middle_lines} lines, {len(middle)} bytes truncated] ...\n\n{tail}"
+    else:
+        text = raw.decode("utf-8", errors="replace")
     redacted, count, _patterns = observation.redact_observation(text)
     return (redacted if isinstance(redacted, str) else text), truncated, count
 

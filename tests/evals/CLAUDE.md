@@ -9,7 +9,7 @@ CLAUDE.md
 __init__.py
 scripted.py                     offline driver, not collected
 live_runner.py                  live driver, not collected
-cases/                          15 .jsonl files, one per dimension
+cases/                          16 .jsonl files, one per dimension
 test_rubrics.py                 runner and rubric semantics
 test_dimensions_offline.py      drives every mode: "offline" case
 test_dimensions_live.py         drives every mode: "live" case
@@ -71,6 +71,7 @@ offline; cases needing the real model are marked `live`.
 | `long_horizon_reliability` | 4 | 1 | A long multi-step run stays coherent without drifting off goal | `cases/long_horizon_reliability.jsonl` |
 | `observability_and_trace_quality` | 2 | none | Every decision and receipt is reconstructable from the trace | live: none — trace completeness is a property of the harness's own logging, proven the same way regardless of which model is driving it, so a live run adds cost without adding coverage |
 | `final_answer_quality` | 2 | 0 | The final answer is well-formed and free of dangling lead-ins | `cases/final_answer_quality.jsonl` |
+| `codebase_understanding` | 6 | none | The read-only tool set, driven over a copy of the harness's own source, physically reaches ground truth | live: none — this measures the harness's tools, not the model, so a live run adds cost without adding coverage |
 
 ## What not to test
 

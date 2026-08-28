@@ -44,6 +44,7 @@ CHAT_TOOLS: tuple[str, ...] = (
     "calculate",
     "file_info",
     "get_current_time",
+    "grep_files",
     "list_directory",
     "next_occurrence",
     "read_file",

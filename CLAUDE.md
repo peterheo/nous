@@ -108,7 +108,7 @@ Leave code more readable than you found it. Human engineers must be able to read
 
 ## Behavior worth knowing before diagnosing
 
-- A chat turn offers the eight local builtins in `router/rules.py:CHAT_TOOLS` and nothing external, ever; `gateway._admit` admits an external call only against a dispatched task action. External tools live in the task loop, which chat starts via `start_task`.
+- A chat turn offers the nine local builtins in `router/rules.py:CHAT_TOOLS` and nothing external, ever; `gateway._admit` admits an external call only against a dispatched task action. External tools live in the task loop, which chat starts via `start_task`.
 - **Prompt capabilities compose; do not select between them.** Add a capability, add a clause — an `if/elif` over clauses silently drops one.
 - One tool call per decision, asked again after each result; `CONTROL_SCHEMA` allows one `tool_id`.
 - **Enumerate the stop set, never the go set** — a status nobody thought of must default to waiting.

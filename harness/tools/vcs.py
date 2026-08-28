@@ -101,6 +101,37 @@ def working_diff(root: str | Path) -> WorkingDiff:
     )
 
 
+def working_patch(root: str | Path, *, max_bytes: int) -> tuple[str, bool]:
+    """The unified patch of the work tree against HEAD, and whether it was cut.
+
+    Returns ``(patch_text, truncated)``. Fixed argv, no model input, no shell.
+    ``--no-ext-diff``, ``-c diff.external=``, and ``--no-textconv`` are
+    load-bearing, not cosmetic: a checked-out repository's own
+    ``.gitattributes`` or ``.git/config`` can name an external diff or
+    textconv program, and a git invocation that honours them executes a
+    program the operator did not register.
+    """
+    text = _git(
+        root,
+        "--no-pager",
+        "-c",
+        "diff.external=",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "-U3",
+        "HEAD",
+    )
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text, False
+    cut = encoded[:max_bytes]
+    while cut and cut[-1] & 0xC0 == 0x80:  # cut on a UTF-8 boundary
+        cut = cut[:-1]
+    return cut.decode("utf-8") + "\n[truncated]", True
+
+
 def reset_hard(root: str | Path, commit: str) -> None:
     """Discard everything back to ``commit``. Operator-invoked only (§6.5).
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +27,12 @@ from harness.serialization import canonical_json
 from harness.store import events, memories, tasks
 from harness.store.db import Database
 from harness.tools.gateway import ToolGateway
+from harness.tools.receipts import tool_output
 from harness.tools.registry import ToolRegistry
 from tests.support.rubric import Rubric, RunOutcome, rubric_from
 
 TRACE_ID = "trace_scripted_eval"
+REPO_ROOT: Path = Path(__file__).resolve().parents[2]
 
 # A minimal, side-effect-free plan for cases that only care about the
 # decision script, so every case does not have to restate PLAN_SCHEMA's
@@ -58,6 +61,7 @@ class ScriptedCase:
     decisions: tuple[dict[str, Any], ...]  # DECISION_SCHEMA documents, in order
     tool_failures: tuple[str, ...] = ()  # tool_ids whose first call must fail
     workspace: dict[str, str] = dataclasses.field(default_factory=dict)
+    source_paths: tuple[str, ...] = ()  # repo-relative paths copied into the workspace
     memories: tuple[dict[str, Any], ...] = ()  # memory rows to seed
     rubric: Rubric = dataclasses.field(default_factory=lambda: Rubric(case=""))
     case_data: dict[str, Any] = dataclasses.field(default_factory=dict)
@@ -83,6 +87,7 @@ def load_scripted_cases(path: Path) -> list[ScriptedCase]:
                 decisions=tuple(data.get("decisions", ())),
                 tool_failures=tuple(data.get("tool_failures", ())),
                 workspace=dict(data.get("workspace", {})),
+                source_paths=tuple(data.get("source_paths", ())),
                 memories=tuple(data.get("memories", ())),
                 rubric=rubric_from(data),
                 case_data=dict(data.get("case_data", {})),
@@ -130,6 +135,26 @@ def _seed_workspace(workspace: Path, files: dict[str, str]) -> None:
         target = workspace / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(contents, encoding="utf-8")
+
+
+def _seed_source_tree(workspace: Path, source_paths: tuple[str, ...]) -> None:
+    """Copy real repo paths into the workspace, for cases that read the harness's own source."""
+    for entry in source_paths:
+        src = REPO_ROOT / entry
+        if not src.exists():
+            raise FileNotFoundError(
+                f"source_paths names a path that is not in the tree: {entry}"
+            )
+        dest = workspace / entry
+        if src.is_dir():
+            shutil.copytree(
+                src, dest,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                dirs_exist_ok=True,
+            )
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
 
 
 async def _seed_memories(
@@ -208,6 +233,7 @@ async def run_scripted_case(
     workspace: Path,
 ) -> RunOutcome:
     """Run one scripted case to a stop and report what durably happened."""
+    _seed_source_tree(workspace, case.source_paths)
     _seed_workspace(workspace, case.workspace)
 
     fake = FakeLLM(dimension=8)
@@ -262,6 +288,9 @@ async def run_scripted_case(
     receipts_ok = tuple(
         bool(action.receipt.get("ok")) for action in actions if action.receipt is not None
     )
+    observations = tuple(
+        canonical_json(tool_output(action.receipt)) for action in actions if action.receipt is not None
+    )
 
     statuses = tuple(
         event.payload["to"] for event in task_events if event.type == "task_transition"
@@ -292,4 +321,5 @@ async def run_scripted_case(
         plan_revisions=plan_revisions,
         iterations=iterations,
         retrieved_ids=_reconstructed_retrieved_ids(task_events),
+        observations=observations,
     )
