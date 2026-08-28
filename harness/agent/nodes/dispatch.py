@@ -239,7 +239,11 @@ async def prepare_dispatch(state: IterationState, deps: IterationDeps) -> dict[s
         if denial is not None:
             return denial
         intent_hash, prior_state, requires_confirmation = prepared
-    if spec.confirmation_policy == "always":
+    # fire_and_forget sends cannot be verified or retried — the human
+    # is the only check.  Every other external call is disclosed before
+    # the network, egress-gated, and reconciled after, so it auto-accepts.
+    # (operator direction 2026-08-27, DECISIONS.md)
+    if spec.receipt_class == "fire_and_forget":
         requires_confirmation = True
     external_disclosure = None
     if spec.side_effect_level == "external":

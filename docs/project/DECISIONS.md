@@ -1,6 +1,35 @@
 # Decisions
 
-## `harness/eval/reflection_gates.py` is a layering exception, not a violation (2026-08-23)
+## External tool actions auto-accept; `confirmation_policy="always"` now means disclosed-and-verified, not prompted (2026-08-27)
+
+Operator direction, executed via the M17 amendment pattern. Every external
+tool whose `receipt_class` is not `fire_and_forget` — the ones the gateway
+already discloses before the network call, egress-gates, and reconciles
+against provider evidence afterward — no longer stops the task on
+`waiting_for_user` for an operator confirmation. `fire_and_forget` sends are
+unaffected: they cannot be verified or retried after the fact, so the human
+remains the only check. File-mutation overwrite confirmation is unaffected —
+that decision was never keyed on `confirmation_policy`.
+
+`confirmation_policy == "always"` keeps its name and its disclosure/
+verification meaning; only `dispatch.py`'s prompting decision changed, from
+gating on the spec's policy to gating on `receipt_class`
+(`harness/agent/nodes/dispatch.py:242`). The gateway's own authorization
+followed: both the admission check (`tools/gateway.py`, `_admit`) and
+`verify_action` now read the durable action row —
+`action.requires_confirmation and action.confirmed_at is None` — instead of
+re-deriving the answer from `spec.confirmation_policy` at authorization time.
+That row was already the transaction-committed authority
+(`store/actions.py:519-524` resolves a standing grant into
+`requires_confirmation` at dispatch), so the second, policy-keyed check this
+replaces was redundant with it, and `ToolGateway._grant_backed` — the method
+that existed only to let that redundant check see past a grant — is deleted
+as dead code.
+
+Consequence: Phase 9 grant evidence stops accruing from external-tool
+confirmations, since there is no longer a confirmation for a grant to stand
+in for. The trust ledger still applies to file-mutation overwrite
+confirmations, which this change does not touch.
 
 Recorded under the Part A refactoring pass (item A9). `harness/reflection/
 posture.py` imports from `harness/eval/reflection_gates.py`, which reads as a

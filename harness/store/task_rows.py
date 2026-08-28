@@ -67,10 +67,10 @@ WAITING_STATUSES = frozenset({"waiting_for_user", "waiting_for_external_conditio
 # task that never left the queue; and `waiting_for_tool` gains
 # `waiting_for_user`, because that is where a pending fire-and-forget action
 # leaves a task when §6.6 ambiguity routing hands the send to the operator.
-# `running` gains `waiting_for_external_condition` for the same §6.6 park: a
-# confirmed action leaves the task running with the action still pending, and
-# that is the path every verifiable external tool takes, since only
-# `confirmation_policy == "always"` tools are verified at all.
+# `running` gains `waiting_for_external_condition` for the same §6.6 park: an
+# admitted action (auto-accepted or confirmed) leaves the task running with the
+# action still pending, and that is the path every verifiable external tool
+# takes.
 # Those three exits were previously performed by hand-rolled SQL that never
 # consulted this table, which is why it could disagree with the running system
 # for as long as it did.

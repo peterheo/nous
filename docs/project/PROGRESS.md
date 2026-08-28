@@ -1,5 +1,23 @@
 # Progress
 
+## External tool actions auto-accept (2026-08-27)
+
+Implemented the operator-directed amendment recorded in DECISIONS.md:
+external tool calls other than `fire_and_forget` no longer park a task on
+`waiting_for_user` for a confirmation prompt. `prepare_dispatch` now sets
+`requires_confirmation` from `spec.receipt_class == "fire_and_forget"`
+rather than `spec.confirmation_policy == "always"`; the gateway's admission
+check and `verify_action` both moved from re-deriving authorization off
+`spec.confirmation_policy` to reading the durable action row
+(`action.requires_confirmation and action.confirmed_at is None`), which was
+already the transaction-committed answer. `ToolGateway._grant_backed`,
+now unreferenced, was deleted. `tests/integration/test_reconciliation_flow.py`
+gained a `gated` parameter on its `_confirmed_action` helper and a test
+proving an auto-accepted action is still verified against provider evidence
+(`reconciliation_started` event, receipt with reconciliation body);
+`tests/security/test_grant_abuse.py` asserts the in-flight grant's authority
+via the action row instead of the deleted method. Full suite green.
+
 ## Refactoring pass: app decomposition, test reorganization, 15-dimension eval suite (2026-08-23)
 
 Three-part refactoring pass across the harness. **Part A** decomposed eight

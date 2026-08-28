@@ -97,12 +97,21 @@ def runtime(database, tmp_path):
 
 
 def _confirmed_action(
-    database, registry, *, goal="Remind me to call the vet", confirm=True, disclose=True
+    database,
+    registry,
+    *,
+    goal="Remind me to call the vet",
+    confirm=True,
+    disclose=True,
+    gated=True,
 ):
     """A create_reminder action dispatched and confirmed, ready to execute.
 
     `confirm` and `disclose` exist for the refusal tests below, which need the
     same action minus exactly one of the things `verify_action` requires.
+    `gated=False` dispatches the way auto-acceptance now does: no confirmation
+    prompt, disclosed via the egress-config opt-in instead of a confirmation
+    one.
     """
     task = tasks.create(
         database, goal=goal, budgets=AgentSettings().budget_snapshot(), trace_id=TRACE
@@ -128,6 +137,7 @@ def _confirmed_action(
     )
     step = tasks.active_step(database, task.task_id)
     spec = registry.get("create_reminder")
+    opt_in_source = "confirmation" if gated else "config:egress.enabled"
     action = tasks.dispatch_action(
         database,
         task_id=task.task_id,
@@ -136,10 +146,10 @@ def _confirmed_action(
         arguments={"title": "Call the vet", "remind_at": "2026-08-01T13:00:00Z"},
         idempotency_key=KEY,
         trace_id=TRACE,
-        requires_confirmation=True,
-        external_disclosure=spec.disclosure(opt_in_source="confirmation") if disclose else None,
+        requires_confirmation=gated,
+        external_disclosure=spec.disclosure(opt_in_source=opt_in_source) if disclose else None,
     )
-    if confirm:
+    if confirm and gated:
         tasks.confirm_action(database, task.task_id, action.action_id, trace_id=TRACE)
     return task, step, tasks.get_action(database, action.action_id)
 
@@ -294,9 +304,8 @@ def _reconciliation_started(database) -> list[object]:
 
 
 async def test_an_unconfirmed_always_confirm_action_is_refused_before_the_provider(runtime):
-    """The confirmation gate. `create_reminder` is `confirmation_policy=
-    "always"`, so an action that was never confirmed must not verify, however
-    it came to be dispatched."""
+    """The confirmation gate. An action row with `requires_confirmation=True`
+    and no `confirmed_at` must not verify, however it came to be dispatched."""
     database, registry, gateway, _ = runtime
     _, _, action = _confirmed_action(database, registry, confirm=False)
 
@@ -304,6 +313,22 @@ async def test_an_unconfirmed_always_confirm_action_is_refused_before_the_provid
         await gateway.verify_action(action, trace_id=TRACE, session_id=None)
 
     assert _reconciliation_started(database) == []
+
+
+async def test_an_auto_accepted_external_call_is_still_verified(runtime):
+    """Verification runs on the provider evidence, not on whether the operator
+    was prompted.  An auto-accepted action must still produce a reconciliation
+    event and a receipt with provider evidence."""
+    database, registry, gateway, _ = runtime
+    task, step, action = _confirmed_action(database, registry, gated=False)
+
+    await execute_action(database, gateway, action, trace_id=TRACE)
+
+    receipt = tasks.get_action(database, action.action_id).receipt
+    assert receipt["ok"] is True
+    assert receipt["output"] == {"status_code": 201, "body": CREATED}
+    assert receipt["reconciliation"]["body"]["status"] == "completed"
+    assert _reconciliation_started(database)
 
 
 async def test_an_action_without_its_durable_disclosure_is_refused(runtime):

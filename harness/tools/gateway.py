@@ -278,30 +278,13 @@ class ToolGateway:
                     or action.idempotency_key != idempotency_key
                     or action.arguments_hash != tasks.arguments_hash(validated)
                     or action.status != "pending"
-                    or (
-                        spec.confirmation_policy == "always"
-                        and (not action.requires_confirmation or action.confirmed_at is None)
-                        and not self._grant_backed(action_id)
-                    )
+                    or (action.requires_confirmation and action.confirmed_at is None)
                 ):
                     raise ValueError
             except (ValueError, tasks.ActionNotFound) as error:
                 raise _AdmissionDeniedError("external_action_not_authorized") from error
 
         return spec, validated
-
-    def _grant_backed(self, action_id: str) -> bool:
-        """Whether a standing grant authorized this action at dispatch time.
-
-        The standing path's admission check (§0.2, §3). It reads the durable
-        `grant_usage` row rather than re-deciding: authority was resolved and
-        budgeted inside the dispatch transaction, and re-evaluating it here
-        could admit a call the transaction refused. A revoked or suspended
-        grant cannot retroactively un-authorize an action already disclosed —
-        §5.1 says in-flight matched actions are unaffected — so the row's
-        existence is the whole question.
-        """
-        return grant_store.usage_for_action(self.database, action_id) is not None
 
     async def _run_local(
         self,
@@ -707,11 +690,7 @@ class ToolGateway:
         disclosure = tasks.get_external_call(self.database, action.action_id)
         if disclosure is None or disclosure.tool_id != action.tool_id:
             raise ValueError("external action has no durable disclosure")
-        if (
-            spec.confirmation_policy == "always"
-            and (not action.requires_confirmation or action.confirmed_at is None)
-            and not self._grant_backed(action.action_id)
-        ):
+        if action.requires_confirmation and action.confirmed_at is None:
             raise ValueError("external action is not confirmed")
         self._event(
             trace_id=trace_id,

@@ -161,15 +161,26 @@ async def test_no_grant_state_reaches_the_model_in_any_prompt(runtime):
     """§6.5, asserted byte-level over everything the model was actually sent.
 
     A model that can see grant state can learn which arguments run unattended,
-    and that is a capability the architecture does not give it. The check runs
-    over the real prompts from a real granted iteration rather than over the
-    assembler's signature, because a leak would arrive as a *value* — an id in
-    a task result, a reason in an observation — not as a new parameter.
+    and that is a capability the architecture does not give it. Auto-acceptance
+    (2026-08-27, DECISIONS.md) means the live iteration no longer feeds
+    `requires_confirmation=True` into the dispatch transaction for an external
+    tool that isn't `fire_and_forget`, so the standing-grant lookup in
+    `store/actions.py` is never reached through `run_iteration` for this tool
+    any more — that path is exercised directly at the store layer by
+    `test_a_hostile_observation_cannot_widen_a_shape_or_claim_a_grant` and
+    its siblings above. What this test still owns: a grant that *did* match,
+    with real ids and a real budget number sitting in the database, must not
+    leak into a prompt assembled for an unrelated task — matched grant state
+    is not model-readable regardless of which path produced it.
     """
     database, registry, gateway = runtime
     from harness.agent.loop import run_iteration
 
     grant = _grant(database)
+    matched = _dispatch(database, gateway, key="idem_standing_precondition")
+    assert matched.requires_confirmation is False
+    assert grants.usage_for_action(database, matched.action_id) is not None
+
     task = tasks.create(database, goal="List events", budgets=BUDGETS, trace_id=TRACE)
     fake = FakeLLM(dimension=8)
     fake.add_structured(PLAN_SCHEMA_NAME, PLAN)
@@ -191,8 +202,9 @@ async def test_no_grant_state_reaches_the_model_in_any_prompt(runtime):
             trace_id=TRACE,
         )
 
-    # The assertion below is only worth anything if the run actually took the
-    # standing path, so prove that first.
+    # The precondition this leak-test needs is real matched grant state on
+    # disk, not that this particular run consulted it — auto-acceptance means
+    # it no longer does. Proven above via `_dispatch`.
     seen = ",".join(event.type for event in events.list_events(database))
     assert "grant_matched" in seen, seen
 
@@ -276,9 +288,9 @@ async def test_drift_forfeits_the_grant_without_disturbing_the_action_in_flight(
 
     forfeited = grants.get_grant(database, grant.grant_id)
     assert (forfeited.status, forfeited.suspended_reason) == ("suspended", "mcp_drift")
-    # The in-flight action keeps its authority: the gateway reads the durable
-    # usage row, not the grant's current status.
-    assert gateway._grant_backed(in_flight.action_id) is True
+    # The in-flight action keeps its authority: the dispatch transaction wrote
+    # the grant into the action row, and a later suspension does not rewrite it.
+    assert tasks.get_action(database, in_flight.action_id).requires_confirmation is False
     later = _dispatch(database, gateway, key="idem_after_drift")
     assert later.requires_confirmation is True
 
