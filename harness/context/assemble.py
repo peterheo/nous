@@ -100,6 +100,7 @@ def assemble(
     retrieved_memories: list[ContextItem] | None = None,
     tool_observations: list[ContextItem] | None = None,
     task_results: list[ContextItem] | None = None,
+    task_guidance: str | None = None,
     current_instant: str | None = None,
 ) -> list[Message]:
     """Return ordered messages, dropping the lowest-priority optional blocks first.
@@ -140,6 +141,11 @@ def assemble(
     fixed_cost = estimate_tokens(system_message["content"]) + max(
         estimate_tokens(request_message["content"]), settings.current_request_reserved
     )
+    if task_guidance and task_results:
+        # Reserving before admission over-reserves in the rare case every
+        # own-task block is dropped by the budget; that is the conservative
+        # direction and keeps the budget honest.
+        fixed_cost += estimate_tokens(task_guidance)
     available = max(0, settings.total_budget - fixed_cost)
     admitted: dict[str, list[Message]] = {
         "observations": [],
@@ -179,6 +185,11 @@ def assemble(
         *(message["content"] for message in admitted["summary"]),
     ]
     context_parts = [
+        *(
+            [f"[TASK GUIDANCE trust=system]\n{task_guidance}"]
+            if task_guidance and admitted["own_tasks"]
+            else []
+        ),
         *(message["content"] for message in admitted["own_tasks"]),
         *(message["content"] for message in admitted["retrieval"]),
         *(message["content"] for message in admitted["observations"]),

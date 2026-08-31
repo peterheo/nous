@@ -140,16 +140,35 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
     else:
         active_step_ids = frozenset(tasks.equivalent_step_ids(deps.database, step.step_id))
         observations = select_observations(state["recent_context"], active_step_ids=active_step_ids)
+    allowed_tools = set(
+        plan.allowed_tool_ids(deps.registry, task.goal, project_id=task.project_id)
+    )
+    # The plan-wide union, not the active step's, so a later step's tool is
+    # still described before it becomes active and the system block stays
+    # stable across step transitions — that stability is where the
+    # prefix-cache saving comes from.
+    plan_tools = {tool_id for plan_step in steps for tool_id in plan_step.tools}
+    if plan_tools:
+        capability_catalog = deps.registry.capability_catalog(
+            allowed_tools=allowed_tools, scope=plan_tools
+        )
+        unlisted_capability_ids = [
+            tool_id for tool_id in deps.registry.tool_ids() if tool_id not in plan_tools
+        ]
+    else:
+        # A plan that calls nothing is a reporting or capability-question
+        # plan (BUILD_SPEC_PHASE3.md §6.2, 2026-07-15 amendment) — protect it
+        # with the full catalog, which costs nothing because such tasks are
+        # short.
+        capability_catalog = deps.registry.capability_catalog(allowed_tools=allowed_tools)
+        unlisted_capability_ids = None
     messages = assemble_agent_context(
         settings=deps.context_settings,
         task=task,
         steps=steps,
         tool_schemas=deps.registry.schemas(callable_tools),
-        capability_catalog=deps.registry.capability_catalog(
-            allowed_tools=set(
-                plan.allowed_tool_ids(deps.registry, task.goal, project_id=task.project_id)
-            )
-        ),
+        capability_catalog=capability_catalog,
+        unlisted_capability_ids=unlisted_capability_ids,
         core_memory=state["core_memory"],
         retrieved_memories=state["retrieved_memories"],
         prior_tasks=state["prior_tasks"],

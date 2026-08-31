@@ -76,6 +76,55 @@ def test_blocks_appear_in_the_normative_order():
     assert positions == sorted(positions)
 
 
+def test_task_guidance_precedes_the_own_task_blocks_it_describes():
+    """Opt 3: OWN_TASKS_CLAUSE rides with the blocks it explains, not message 0.
+
+    Guidance sits first inside the pre-request context message, ahead of the
+    `[TASK` block it describes, which stays ahead of retrieval.
+    """
+    messages = build(
+        task_results=[item("task_result", content="RESULT")],
+        task_guidance="GUIDANCE",
+        retrieved_memories=[item("retrieved_memory", content="RETRIEVED")],
+    )
+
+    text = joined(messages)
+    positions = [text.index(m) for m in ("GUIDANCE", "RESULT", "RETRIEVED")]
+    assert positions == sorted(positions)
+
+
+def test_task_guidance_never_touches_the_system_message():
+    """The property the optimization buys: message 0 stops depending on
+    session state (whether this session has a task) the moment the guidance
+    moves. Byte-identical whether or not an own task exists."""
+    with_task = build(
+        task_results=[item("task_result", content="RESULT")],
+        task_guidance="GUIDANCE",
+    )
+    without_task = build()
+
+    assert with_task[0]["content"] == without_task[0]["content"]
+    assert "GUIDANCE" not in with_task[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"task_guidance": "GUIDANCE"},  # no task_results at all
+        {
+            "task_guidance": "GUIDANCE",
+            "task_results": [item("task_result", content="RESULT")],
+            "settings": ContextSettings(task_results=0),
+        },  # budget admits no own-task block
+    ],
+)
+def test_task_guidance_is_omitted_when_no_own_task_block_is_admitted(kwargs):
+    messages = build(**kwargs)
+
+    text = joined(messages)
+    assert "GUIDANCE" not in text
+
+
 # --------------------------------------------------------------------------
 # Trust labels
 # --------------------------------------------------------------------------
@@ -444,6 +493,47 @@ def test_the_agent_system_message_is_byte_identical_across_calls():
     )
     # The clock must still be present, and still authoritative.
     assert "[CURRENT TIME" in "\n\n".join(message["content"] for message in first)
+
+
+def test_unlisted_capability_ids_render_a_names_only_block():
+    """Opt 1: a scoped decision-call catalog names what it left out.
+
+    `unlisted_capability_ids` joins `system` immediately after the full
+    catalog block, using the same `AGENT CAPABILITY CATALOG` header the
+    execution contract's "answer from the capability catalog" sentence names —
+    so it is absent, not `[]`, when the list is empty.
+    """
+    from harness.agent.context import assemble_agent_context
+
+    def render(unlisted):
+        return assemble_agent_context(
+            settings=ContextSettings(),
+            task=_agent_task(),
+            steps=[_agent_step()],
+            tool_schemas=TOOL_SCHEMAS,
+            capability_catalog=[{"name": "web_search"}],
+            unlisted_capability_ids=unlisted,
+            core_memory=None,
+            retrieved_memories=None,
+            observations=[],
+            instruction="Decide the next action.",
+        )
+
+    with_names = render(["read_file", "calculate"])
+    without = render(None)
+    empty = render([])
+
+    from harness.serialization import canonical_json
+
+    system_with = with_names[0]["content"]
+    assert "[AGENT CAPABILITY CATALOG names_only=true]" in system_with
+    assert canonical_json(["calculate", "read_file"]) in system_with
+    assert "[AGENT CAPABILITY CATALOG names_only=true]" not in without[0]["content"]
+    assert "[AGENT CAPABILITY CATALOG names_only=true]" not in empty[0]["content"]
+
+    assert render(["read_file"])[0]["content"] == render(["read_file"])[0]["content"], (
+        "the block must be stable across calls with the same inputs"
+    )
 
 
 def test_advancing_to_the_next_step_does_not_reprefill_the_observations_behind_it():

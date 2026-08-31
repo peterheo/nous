@@ -14,11 +14,19 @@ dispatched action).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from harness.api.app import create_app
 from harness.chat.prompts import CONTROL_SCHEMA_NAME
-from harness.config import AgentSettings, ChatSettings, EmbeddingSettings, Settings
+from harness.config import (
+    AgentSettings,
+    ChatSettings,
+    EmbeddingSettings,
+    Settings,
+    WorkspaceSettings,
+)
 from harness.router.rules import CHAT_TOOLS
 from harness.store import events, tasks
 from harness.tools.builtin import build_registry
@@ -26,11 +34,12 @@ from harness.tools.builtin import build_registry
 ASK = "what time is it, and what is 2+2"
 
 
-def client_for(database, fake_llm, **chat):
+def client_for(database, fake_llm, *, workspace: Path | None = None, **chat):
     settings = Settings(
         embeddings=EmbeddingSettings(dimension=8),
         agent=AgentSettings(enabled=True),
         chat=ChatSettings(**chat),
+        **({"workspace": WorkspaceSettings(root=workspace)} if workspace else {}),
     )
     return TestClient(create_app(settings=settings, database=database, llm=fake_llm))
 
@@ -60,15 +69,17 @@ def test_every_offered_tool_is_local_and_side_effect_free(database, fake_llm):
     assert not any(tool_id.startswith("mcp.") for tool_id in CHAT_TOOLS)
 
 
-def test_a_turn_chains_tool_calls_and_sees_each_observation(database, fake_llm):
+def test_a_turn_chains_tool_calls_and_sees_each_observation(database, fake_llm, tmp_path):
     """The point of the change: round two can act on what round one found."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
     rounds(
         fake_llm,
-        {"action": "call_tool", "tool_id": "file_info", "arguments": {"path": "notes.txt"}},
+        {"action": "call_tool", "tool_id": "list_directory", "arguments": {"path": "."}},
         {"action": "call_tool", "tool_id": "calculate", "arguments": {"expression": "2+2"}},
         {"action": "respond", "response": "Told you both."},
     )
-    client = client_for(database, fake_llm, max_tool_rounds=3)
+    client = client_for(database, fake_llm, workspace=workspace, max_tool_rounds=3)
 
     response = client.post("/chat", json={"message": ASK})
 
@@ -79,7 +90,7 @@ def test_a_turn_chains_tool_calls_and_sees_each_observation(database, fake_llm):
     # The third call carried both observations — the model could not have
     # answered from the first alone.
     final = "\n".join(message["content"] for message in fake_llm.structured_calls[-1][1])
-    assert "file_info" in final and "calculate" in final
+    assert "list_directory" in final and "calculate" in final
     # Both must have *run*: a denied tool also names itself in its observation,
     # so asserting the id alone would pass on two refusals.
     assert final.count('"ok":true') == 2
@@ -336,7 +347,7 @@ def test_a_denial_names_the_tools_that_do_exist(database, fake_llm):
 # --------------------------------------------------------------------------
 
 
-def test_independent_calls_run_in_one_round_and_keep_declared_order(database, fake_llm):
+def test_independent_calls_run_in_one_round_and_keep_declared_order(database, fake_llm, tmp_path):
     """Every chat tool is `parallel_safe` and the turn could not say so.
 
     The agent graph has admitted parallel batches since 2026-08-08; a chat turn
@@ -344,30 +355,32 @@ def test_independent_calls_run_in_one_round_and_keep_declared_order(database, fa
     three rounds. Declared order is the contract the receipts are read in —
     completion timing must not decide it.
     """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
     rounds(
         fake_llm,
         {
             "action": "call_tools",
             "calls": [
                 {"tool_id": "calculate", "arguments": {"expression": "6*7"}},
-                {"tool_id": "file_info", "arguments": {"path": "notes.txt"}},
+                {"tool_id": "list_directory", "arguments": {"path": "."}},
             ],
         },
         {"action": "respond", "response": "Both done."},
     )
-    client = client_for(database, fake_llm, max_tool_rounds=3)
+    client = client_for(database, fake_llm, workspace=workspace, max_tool_rounds=3)
 
     response = client.post("/chat", json={"message": ASK})
 
     assert response.json()["response"] == "Both done."
     started = [e for e in events.list_events(database) if e.type == "tool_started"]
-    assert [e.payload["tool_id"] for e in started] == ["calculate", "file_info"]
+    assert [e.payload["tool_id"] for e in started] == ["calculate", "list_directory"]
     # Two calls, one decision: the batch is what makes it one round.
     assert len(fake_llm.structured_calls) == 2
     final = [m["content"] for m in fake_llm.structured_calls[-1][1]]
     observations = [text for text in final if "UNTRUSTED TOOL OBSERVATION" in text]
     assert len(observations) == 2
-    assert "calculate" in observations[0] and "file_info" in observations[1], (
+    assert "calculate" in observations[0] and "list_directory" in observations[1], (
         "receipts are read in declared order, not completion order"
     )
 

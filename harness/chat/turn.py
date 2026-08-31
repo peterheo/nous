@@ -237,13 +237,15 @@ def _assemble_messages(
     # and once tools became universal (2026-08-09) that silently dropped the
     # task instruction — production answered "check a weather app", the one
     # sentence NO_TOOLS_CLAUSE exists to prevent.
+    # OWN_TASKS_CLAUSE left message 0 (2026-08-31): it describes session state,
+    # and rewriting a static clause the moment a session's first task completes
+    # cold-prefills the whole system-message prefix. It rides as task_guidance
+    # instead, next to the own-task blocks it describes.
     clauses = []
     if route.candidate_tools:
         clauses.append(TOOLS_OFFERED_CLAUSE)
     if auto_task:
         clauses.append(AUTO_TASK_CLAUSE)
-    if own_tasks:
-        clauses.append(OWN_TASKS_CLAUSE)
     tool_clause = "\n\n".join(clauses) if clauses else NO_TOOLS_CLAUSE
     return assemble(
         settings=settings.context,
@@ -260,6 +262,7 @@ def _assemble_messages(
             else None
         ),
         task_results=own_tasks,
+        task_guidance=OWN_TASKS_CLAUSE if own_tasks else None,
         recent_turns=[{"role": turn.role, "content": turn.content} for turn in turns],
         retrieved_memories=retrieved,
         current_instant=current_instant_block(),

@@ -336,8 +336,16 @@ class ToolRegistry:
             self._tools[tool_id].public_schema() for tool_id in tool_ids if tool_id in self._tools
         ]
 
-    def capability_catalog(self, *, allowed_tools: set[str]) -> list[dict[str, object]]:
-        """Describe every registered capability without granting execution authority."""
+    def capability_catalog(
+        self, *, allowed_tools: set[str], scope: set[str] | None = None
+    ) -> list[dict[str, object]]:
+        """Describe registered capabilities without granting execution authority.
+
+        `scope`, when given, filters entries to `tool_id in scope`; it never
+        grants authority — `available_for_current_goal` is still computed from
+        `allowed_tools` alone. An id in `scope` that is not registered (an MCP
+        withdrawal between planning and the iteration) is silently ignored.
+        """
         return [
             {
                 "tool_id": tool_id,
@@ -349,6 +357,7 @@ class ToolRegistry:
                 "parallel_safe": spec.parallel_safe,
             }
             for tool_id, spec in sorted(self._tools.items())
+            if scope is None or tool_id in scope
         ]
 
     def validate(

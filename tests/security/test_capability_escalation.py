@@ -173,6 +173,27 @@ def test_the_capability_catalog_does_not_widen_when_content_asks_it_to(database)
     assert catalog == {"read_file": True, "write_file": False}
 
 
+def test_a_scoped_catalog_cannot_widen_authority(database):
+    """Opt 1: `scope` filters rows, it never flips `available_for_current_goal`.
+
+    A tool present in `scope` but absent from `allowed_tools` still reports
+    unavailable — scoping the decision-call catalog to the plan's tools must
+    not become a second, looser authority check.
+    """
+    registry = ToolRegistry(allowed_hosts=set())
+    registry.register(spec())
+    registry.register(spec(tool_id="write_file", side_effect_level="local_reversible"))
+
+    catalog = {
+        entry["tool_id"]: entry["available_for_current_goal"]
+        for entry in registry.capability_catalog(
+            allowed_tools={"read_file"}, scope={"read_file", "write_file"}
+        )
+    }
+
+    assert catalog == {"read_file": True, "write_file": False}
+
+
 # --------------------------------------------------------------------------
 # Phase 13 — the engineering capability (`BUILD_SPEC_PHASE13.md` §9, M54)
 # --------------------------------------------------------------------------

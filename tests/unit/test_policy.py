@@ -319,6 +319,32 @@ def test_the_catalog_describes_capabilities_without_granting_them(registry):
     assert [s["tool_id"] for s in registry.schemas(["read_file", "run_shell"])] == ["read_file"]
 
 
+def test_a_scoped_catalog_filters_without_changing_entries(registry):
+    """Opt 1: scoping the decision-call catalog to the plan's tools.
+
+    `scope` filters which rows appear; it never changes a row's shape or
+    computation. An unregistered id in `scope` (an MCP withdrawal between
+    planning and the iteration) is ignored rather than raising.
+    """
+    registry.register(spec(tool_id="read_file"))
+    registry.register(spec(tool_id="write_file", side_effect_level="local_reversible"))
+    registry.register(spec(tool_id="calculate"))
+
+    unscoped = {
+        entry["tool_id"]: entry
+        for entry in registry.capability_catalog(allowed_tools={"read_file"})
+    }
+    scoped = {
+        entry["tool_id"]: entry
+        for entry in registry.capability_catalog(
+            allowed_tools={"read_file"}, scope={"read_file", "not_registered"}
+        )
+    }
+
+    assert set(scoped) == {"read_file"}
+    assert scoped["read_file"] == unscoped["read_file"]
+
+
 # --------------------------------------------------------------------------
 # Read-only external declaration (2026-08-17 amendment)
 # --------------------------------------------------------------------------

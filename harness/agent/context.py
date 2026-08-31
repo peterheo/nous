@@ -294,6 +294,7 @@ def assemble_agent_context(
     steps: list[PlanStep],
     tool_schemas: list[dict[str, object]],
     capability_catalog: list[dict[str, object]],
+    unlisted_capability_ids: list[str] | None = None,
     core_memory: str | None,
     retrieved_memories: list[ContextItem] | None,
     prior_tasks: list[dict[str, object]] | None = None,
@@ -309,6 +310,9 @@ def assemble_agent_context(
         f"{grounding_block()}\n\n"
         f"[AGENT CAPABILITY CATALOG informational_only=true]\n{capabilities}"
     )
+    if unlisted_capability_ids:
+        names_only = canonical_json(sorted(unlisted_capability_ids))
+        system += f"\n\n[AGENT CAPABILITY CATALOG names_only=true]\n{names_only}"
     if core_memory:
         system += f"\n\n[CORE MEMORY trust=pinned_core]\n{core_memory}"
 

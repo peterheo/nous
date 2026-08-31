@@ -72,6 +72,19 @@ def test_the_turn_keeps_a_clock_it_can_call():
     assert {"add_duration", "next_occurrence"} <= set(CHAT_TOOLS)
 
 
+def test_grep_files_and_file_info_left_the_chat_offer():
+    """Removed 2026-08-31: 1 lifetime call each, 393 tokens per turn.
+
+    Both tools stay registered and reachable from agent steps; only the chat
+    offer narrows. `read_file`, `search_files`, and `list_directory` still
+    cover "read/find/list" requests. A future re-add is a decision, not
+    drift — it needs the same live-measurement evidence this removal did,
+    per DECISIONS.md.
+    """
+    assert "grep_files" not in CHAT_TOOLS
+    assert "file_info" not in CHAT_TOOLS
+
+
 @pytest.mark.parametrize(
     "message",
     [

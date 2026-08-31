@@ -42,9 +42,7 @@ _WORD = re.compile(r"[A-Za-z0-9_.-]+")
 CHAT_TOOLS: tuple[str, ...] = (
     "add_duration",
     "calculate",
-    "file_info",
     "get_current_time",
-    "grep_files",
     "list_directory",
     "next_occurrence",
     "read_file",
