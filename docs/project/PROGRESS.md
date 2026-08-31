@@ -1,5 +1,26 @@
 # Progress
 
+## Three context-size optimizations for chat and agent turns (2026-08-31)
+
+Implemented and deployed live together (commit `1859c40`), per operator
+direction ("Do all three"; see DECISIONS.md). `agent/nodes/decision.py` now
+scopes the decision-call capability catalog to the tool IDs named in the
+active plan's steps, passing `scope=plan_tools` to `capability_catalog` and
+`unlisted_capability_ids` to `assemble_agent_context` so out-of-scope tools
+still render in a names-only compact listing rather than dropping out
+entirely; an empty `plan_tools` set falls back to the full catalog.
+`router/rules.py`'s `CHAT_TOOLS` shrank from 9 to 7 entries by removing
+`grep_files` and `file_info`, each of which had one lifetime call and cost
+393 tok/turn; both remain reachable via task dispatch. `chat/turn.py` no
+longer appends `OWN_TASKS_CLAUSE` to the system message — it now passes
+`task_guidance=OWN_TASKS_CLAUSE` to `assemble()`, which renders it as a
+per-turn `[TASK GUIDANCE trust=system]` context block instead, so the first
+`start_task` of a session no longer invalidates the prefix cache.
+
+Measured: scoped catalog ~270 tok versus 3668 tok full catalog for a typical
+3-tool step. Post-deploy latency: simple chat warm 0.73-0.80s (was 1.5s,
+~50% improvement), simple chat cold 2.23s, with retrieval ~3.1s (was 3.4s).
+
 ## External tool actions auto-accept (2026-08-27)
 
 Implemented the operator-directed amendment recorded in DECISIONS.md:

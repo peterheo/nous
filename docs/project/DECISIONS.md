@@ -1,5 +1,37 @@
 # Decisions
 
+## Three context-size optimizations for chat and agent turns (2026-08-31)
+
+Operator direction ("Do all three"), deployed live together in commit
+`1859c40`.
+
+**Scoped capability catalog for decision calls.** `agent/nodes/decision.py`
+now computes the set of tool IDs named in the active plan's steps and, when
+that set is non-empty, passes `scope=plan_tools` to `capability_catalog` and
+`unlisted_capability_ids` to `assemble_agent_context`. Tools outside the
+scoped set are not omitted — they render as a names-only
+`[AGENT CAPABILITY CATALOG names_only=true]` block, so identity is still
+reachable without paying full-catalog cost. An empty `plan_tools` set
+preserves the full catalog, keeping the 2026-07-15 amendment intact for that
+case. Measured: a Plan agent's full catalog was 3668 tok; a scoped catalog
+for a typical 3-tool step is ~270 tok. This is the one of the three that
+required a spec amendment — see BUILD_SPEC_PHASE3.md §6.2.
+
+**`grep_files` and `file_info` removed from `CHAT_TOOLS`.** `router/rules.py`
+`CHAT_TOOLS` drops from 9 to 7 entries. Both tools had one lifetime call each
+and cost 393 tok/turn in the chat system message. Neither is lost: chat can
+still reach them via task dispatch.
+
+**`OWN_TASKS_CLAUSE` moved out of the system message.** `chat/turn.py` no
+longer appends `OWN_TASKS_CLAUSE` into message 0. Instead it passes
+`task_guidance=OWN_TASKS_CLAUSE` to `assemble()`, which renders it as a
+`[TASK GUIDANCE trust=system]` block among the per-turn `context_parts`. This
+keeps the system message stable across a session's first `start_task`, so
+that call no longer invalidates the entire prefix cache.
+
+Measured post-deploy: simple chat warm 0.73-0.80s (was 1.5s, ~50%
+improvement), simple chat cold 2.23s, with retrieval ~3.1s (was 3.4s).
+
 ## External tool actions auto-accept; `confirmation_policy="always"` now means disclosed-and-verified, not prompted (2026-08-27)
 
 Operator direction, executed via the M17 amendment pattern. Every external

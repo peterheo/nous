@@ -466,6 +466,24 @@ two deploys, plans formed with correct tool identities in every one, and the
 weather goal produced a byte-identical plan shape to its pre-change baseline —
 same two steps, same tools, same criterion classes.
 
+Post-build amendment (2026-08-31): decision calls now carry a capability
+catalog scoped to the tool IDs named in the active plan's steps, rather than
+the full registry. Tools outside that plan scope are not dropped — they
+appear in a names-only compact listing (`[AGENT CAPABILITY CATALOG
+names_only=true]`) instead of being omitted. An empty `plan_tools` set
+preserves the full catalog, per the 2026-07-15 amendment above.
+
+This narrows the 2026-07-15 amendment's scope ("every planning and decision
+call") for decision calls only; planning calls are unaffected by this
+change — the 2026-08-15 amendment already emptied planning's TOOL SCHEMAS
+list, which this leaves untouched. As with the earlier amendments, this is
+placement and detail only: the catalog remains informational and confers no
+authority. `tools/gateway.py` and the active-step allowlist independently
+enforce what a step may actually call, unaffected by this change.
+
+Measured: a Plan agent's full catalog was 3668 tok; a scoped catalog for a
+typical 3-tool step is ~270 tok.
+
 ### 6.3 Plan Production and Validation
 
 On `queued → planning`, ONE `chat_structured` call with the plan schema:
