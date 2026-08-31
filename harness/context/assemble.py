@@ -26,7 +26,12 @@ from harness.config import ContextSettings, estimate_tokens
 from harness.llm.client import Message
 
 ContextKind = Literal[
-    "core_memory", "session_summary", "retrieved_memory", "tool_observation", "task_result"
+    "core_memory",
+    "session_summary",
+    "retrieved_memory",
+    "tool_observation",
+    "task_result",
+    "working_memory",
 ]
 
 

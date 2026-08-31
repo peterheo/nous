@@ -16,7 +16,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from harness.config import ArtifactMemorySettings, LifecycleSettings, ReflectionSettings
+from harness.config import (
+    ArtifactMemorySettings,
+    LifecycleSettings,
+    ReflectionSettings,
+    WorkingMemorySettings,
+)
+from harness.ids import utc_now
 from harness.llm.client import LLMProvider
 from harness.memory import consolidate, summarize
 from harness.memory.extraction import extract_job
@@ -46,6 +52,7 @@ class JobDeps:
     recent_turn_budget: int | None
     core_memory_budget: int
     large_diff_fraction: float
+    working_memory_settings: WorkingMemorySettings | None = None
 
     @property
     def lifecycle_enabled(self) -> bool:
@@ -54,6 +61,10 @@ class JobDeps:
     @property
     def reflection_enabled(self) -> bool:
         return self.reflection_settings is not None and self.reflection_settings.enabled
+
+    @property
+    def working_memory_enabled(self) -> bool:
+        return self.working_memory_settings is not None and self.working_memory_settings.enabled
 
 
 JobHandler = Callable[[JobDeps, jobs.Job, str], Awaitable[None]]
@@ -164,6 +175,36 @@ async def handle_consolidate(deps: JobDeps, job: jobs.Job, trace_id: str) -> Non
         )
 
 
+async def handle_working_memory_sweep(deps: JobDeps, job: jobs.Job, trace_id: str) -> None:
+    # A leftover queued sweep after the operator disables working memory
+    # completes as a no-op, like the lifecycle sweep above.
+    if not deps.working_memory_enabled:
+        return
+    assert deps.working_memory_settings is not None  # working_memory_enabled implies it
+    from datetime import datetime, timedelta
+
+    from harness.store import working_memory
+
+    cutoff = (
+        datetime.fromisoformat(utc_now()) - timedelta(days=deps.working_memory_settings.retention_days)
+    ).isoformat()
+    working_memory.delete_older_than(deps.database, cutoff=cutoff)
+
+
+async def handle_embed_working_memory(deps: JobDeps, job: jobs.Job, trace_id: str) -> None:
+    from harness.store import working_memory
+
+    entry_id = str(job.payload["entry_id"])
+    entry = working_memory.get(deps.database, entry_id)
+    embedding = await deps.llm.embed(f"{deps.embedding_document_prefix}{entry.content}")
+    working_memory.write_embedding(
+        deps.database,
+        entry_id,
+        embedding,
+        dimension=deps.embedding_dimension,
+    )
+
+
 HANDLERS: MappingProxyType[str, JobHandler] = MappingProxyType(
     {
         "distill_action": handle_distill_action,
@@ -174,6 +215,8 @@ HANDLERS: MappingProxyType[str, JobHandler] = MappingProxyType(
         "embed": handle_embed,
         "summarize": handle_summarize,
         "consolidate": handle_consolidate,
+        "working_memory_sweep": handle_working_memory_sweep,
+        "embed_working_memory": handle_embed_working_memory,
     }
 )
 

@@ -86,12 +86,27 @@ def initialize_vector(database: Database, dimension: int) -> None:
                 f"CREATE VIRTUAL TABLE memories_vec USING "  # noqa: S608 - validated integer
                 f"vec0(memory_id TEXT PRIMARY KEY, embedding float[{dimension}])"
             )
-            return
-        match = re.search(r"embedding\s+float\[(\d+)\]", row["sql"], re.IGNORECASE)
-        if match is None or int(match.group(1)) != dimension:
-            raise ValueError(
-                f"memories_vec dimension does not match configured dimension {dimension}"
+        else:
+            match = re.search(r"embedding\s+float\[(\d+)\]", row["sql"], re.IGNORECASE)
+            if match is None or int(match.group(1)) != dimension:
+                raise ValueError(
+                    f"memories_vec dimension does not match configured dimension {dimension}"
+                )
+
+        wm_row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'working_memory_vec'"
+        ).fetchone()
+        if wm_row is None:
+            connection.execute(
+                f"CREATE VIRTUAL TABLE working_memory_vec USING "  # noqa: S608 - validated integer
+                f"vec0(memory_id TEXT PRIMARY KEY, embedding float[{dimension}])"
             )
+        else:
+            wm_match = re.search(r"embedding\s+float\[(\d+)\]", wm_row["sql"], re.IGNORECASE)
+            if wm_match is None or int(wm_match.group(1)) != dimension:
+                raise ValueError(
+                    f"working_memory_vec dimension does not match configured dimension {dimension}"
+                )
 
 
 def rebuild_vector(database: Database, dimension: int) -> None:
@@ -102,6 +117,7 @@ def rebuild_vector(database: Database, dimension: int) -> None:
     """
     with transaction(database) as connection:
         connection.execute("DROP TABLE IF EXISTS memories_vec")
+        connection.execute("DROP TABLE IF EXISTS working_memory_vec")
     initialize_vector(database, dimension)
 
 

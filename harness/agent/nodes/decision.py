@@ -155,6 +155,7 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
         prior_tasks=state["prior_tasks"],
         observations=observations,
         instruction=instruction,
+        working_memory=state.get("working_memory"),
     )
     return {
         "all_steps_complete": all_steps_complete,
@@ -267,11 +268,33 @@ async def record_decision_failure(state: IterationState, deps: IterationDeps) ->
 
 @node("dispatch_decision")
 async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
-    del deps
     decision = state["decision"]
     assert decision is not None
     kind = decision["decision"]
     step = state["active_step"]
+    note = decision.get("note")
+    if note and isinstance(note, str) and deps.working_memory_settings and deps.working_memory_settings.enabled:
+        from harness.memory.working import capture_agent_note
+        from harness.store import jobs
+
+        try:
+            await capture_agent_note(
+                deps.database,
+                task_id=state["task_id"],
+                session_id=state["task"].session_id,
+                step_id=step.step_id if step else None,
+                note=note,
+                settings=deps.working_memory_settings,
+                enqueue_embed=lambda kind, payload: jobs.enqueue(deps.database, kind=kind, payload=payload),
+            )
+        except Exception:
+            tasks.record_event(
+                deps.database,
+                state["task_id"],
+                trace_id=state["trace_id"],
+                event_type="working_memory_note_failed",
+                payload={},
+            )
     directed_elsewhere = step is None or (
         decision.get("step_id") and decision["step_id"] != step.step_id
     )

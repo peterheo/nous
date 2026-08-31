@@ -10,6 +10,8 @@ from harness.agent.nodes.state import IterationDeps, IterationState, node
 from harness.context.assemble import ContextItem
 from harness.store import core, sessions, tasks
 
+_WORKING_MEMORY_SEARCH_TIMEOUT_S = 2.0
+
 
 @node("load_context")
 async def load_context(state: IterationState, deps: IterationDeps) -> dict[str, Any]:
@@ -70,6 +72,7 @@ async def retrieve_context_parallel(state: IterationState, deps: IterationDeps) 
             ),
             "core_memory": None,
             "recent_context": [],
+            "working_memory": [],
             "route": route,
         }
 
@@ -90,10 +93,54 @@ async def retrieve_context_parallel(state: IterationState, deps: IterationDeps) 
             if isinstance(result, BaseException):
                 raise result
         retrieved_memories, core_memory, recent_context = results
+
+    # Working memory search (task-scoped intermediate findings)
+    wm_items: list[ContextItem] = []
+    if deps.working_memory_settings and deps.working_memory_settings.enabled:
+        from harness.memory.working import search_working_memory
+        from harness.store import working_memory as wm_store
+
+        try:
+            wm_items = await asyncio.wait_for(
+                search_working_memory(
+                    deps.database,
+                    deps.llm,
+                    task_id=state["task_id"],
+                    session_id=state["task"].session_id,
+                    queries=[state["task"].goal]
+                    + (
+                        [state["active_step"].description]
+                        if state.get("active_step") and state["active_step"].description
+                        else []
+                    ),
+                    settings=deps.working_memory_settings,
+                    token_budget=deps.context_settings.working_memory,
+                ),
+                timeout=_WORKING_MEMORY_SEARCH_TIMEOUT_S,
+            )
+        except Exception:
+            # Degrade to recency fallback
+            try:
+                from harness.memory.working import _render_entry
+
+                recent = wm_store.recent(
+                    deps.database,
+                    task_id=state["task_id"],
+                    session_id=state["task"].session_id,
+                    limit=deps.working_memory_settings.retrieval_k_recent,
+                )
+                wm_items = [
+                    ContextItem(kind="working_memory", source_id=e.entry_id, content=_render_entry(e))
+                    for e in recent
+                ]
+            except Exception:
+                pass
+
     return {
         "retrieved_memories": retrieved_memories,
         "core_memory": core_memory,
         "recent_context": recent_context,
+        "working_memory": wm_items,
         "route": route,
     }
 

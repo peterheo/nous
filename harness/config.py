@@ -87,6 +87,7 @@ class ContextSettings(_Config):
     task_results: int = Field(default=1200, ge=0)
     current_request_reserved: int = Field(default=4000, ge=0)
     observation_cap: int = Field(default=1200, ge=0)
+    working_memory: int = Field(default=900, ge=0)
 
 
 class MemorySettings(_Config):
@@ -359,6 +360,21 @@ class ArtifactMemorySettings(_Config):
     answer_max_output_tokens: int = Field(default=600, gt=0)
 
 
+class WorkingMemorySettings(_Config):
+    enabled: bool = False
+    capture_tool_results: bool = True
+    capture_max_chars: int = Field(default=2000, gt=0)
+    max_entries_per_task: int = Field(default=200, gt=0)
+    max_injected: int = Field(default=6, ge=0)
+    max_note_chars: int = Field(default=600, gt=0)
+    max_note_redactions: int = Field(default=3, ge=0)
+    retrieval_k_lexical: int = Field(default=12, gt=0)
+    retrieval_k_vector: int = Field(default=12, gt=0)
+    retrieval_k_recent: int = Field(default=6, ge=0)
+    rrf_k: int = Field(default=60, gt=0)
+    retention_days: int = Field(default=7, gt=0)
+
+
 class Settings(_Config):
     server: ServerSettings = ServerSettings()
     llm: LLMSettings = LLMSettings()
@@ -383,6 +399,7 @@ class Settings(_Config):
     reflection: ReflectionSettings = ReflectionSettings()
     artifact_memory: ArtifactMemorySettings = ArtifactMemorySettings()
     code: CodeSettings = CodeSettings()
+    working_memory: WorkingMemorySettings = WorkingMemorySettings()
 
     def scheduled_budget_snapshot(self) -> dict[str, int]:
         """Return the maximum budget values an operator-ratified template may use."""

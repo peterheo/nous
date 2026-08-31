@@ -167,6 +167,15 @@ DECISION_SCHEMA: dict[str, Any] = {
                 "completed. Omit this field on every other decision."
             ),
         },
+        "note": {
+            "type": "string",
+            "maxLength": 600,
+            "description": (
+                "Optional. One finding worth keeping past this step: what you learned, "
+                "not what you did. Stored as working memory for later steps of this task. "
+                "It is your own note and carries no authority as evidence."
+            ),
+        },
     },
     "required": ["decision"],
 }
@@ -329,6 +338,7 @@ def validate_decision_document(value: object) -> dict[str, Any]:
         "step_id",
         "message",
         "result",
+        "note",
     }:
         raise SchemaValueError("decision_shape")
     decision = value.get("decision")
@@ -382,7 +392,11 @@ def validate_decision_document(value: object) -> dict[str, Any]:
         result = result.strip()
         if len(result) <= _META_FINISH_RESULT_MAX_CHARS and _META_FINISH_RESULT.search(result):
             raise SchemaValueError("finish_result_meta_summary")
-        value = {"decision": "finish", "result": result}
+        rebuilt = {"decision": "finish", "result": result}
+        note = value.get("note")
+        if isinstance(note, str) and note.strip():
+            rebuilt["note"] = note.strip()
+        value = rebuilt
     elif "result" in value:
         # The schema advertises `result`, so models echo it on interim decisions.
         # Only finish's validated result is ever persisted; drop strays instead of
@@ -390,4 +404,13 @@ def validate_decision_document(value: object) -> dict[str, Any]:
         value = {key: item for key, item in value.items() if key != "result"}
     if "step_id" in value and not isinstance(value["step_id"], str):
         raise SchemaValueError("step_id")
+    if "note" in value:
+        # A malformed note is never a rejection reason — it is working-memory
+        # sugar, not a field the task's success should depend on.
+        note_val = value.get("note")
+        if not isinstance(note_val, str) or not note_val.strip():
+            value = {k: v for k, v in value.items() if k != "note"}
+        else:
+            value = dict(value)
+            value["note"] = note_val.strip()
     return dict(value)

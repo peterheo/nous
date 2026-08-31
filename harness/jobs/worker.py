@@ -17,6 +17,7 @@ from harness.config import (
     MemorySettings,
     ReflectionSettings,
     ScheduleSettings,
+    WorkingMemorySettings,
 )
 from harness.diagnostics import describe_error, get_logger
 from harness.ids import new_id
@@ -96,6 +97,7 @@ class Worker:
         artifact_memory_settings: ArtifactMemorySettings | None = None,
         ingest_settings: IngestSettings | None = None,
         code_settings: CodeSettings | None = None,
+        working_memory_settings: WorkingMemorySettings | None = None,
         embedding_query_prefix: str = "",
         workspace=None,
         schedule_settings: ScheduleSettings | None = None,
@@ -125,6 +127,7 @@ class Worker:
         self.artifact_memory_settings = artifact_memory_settings
         self.ingest_settings = ingest_settings
         self.code_settings = code_settings
+        self.working_memory_settings = working_memory_settings
         self.embedding_query_prefix = embedding_query_prefix
         self.workspace = workspace
         self.schedule_settings = schedule_settings
@@ -160,6 +163,7 @@ class Worker:
             recent_turn_budget=self.recent_turn_budget,
             core_memory_budget=self.core_memory_budget,
             large_diff_fraction=self.large_diff_fraction,
+            working_memory_settings=self.working_memory_settings,
         )
 
     def _end_task_without_a_driver(
@@ -285,6 +289,7 @@ class Worker:
                         embedding_query_prefix=self.embedding_query_prefix,
                         ingest_settings=self.ingest_settings,
                         code_settings=self.code_settings,
+                        working_memory_settings=self.working_memory_settings,
                         trace_id=trace_id,
                     )
                 except asyncio.CancelledError:
@@ -346,6 +351,10 @@ class Worker:
                 ),
                 reflection_enabled=reflection_settings.enabled,
                 posture_computation_interval_s=(reflection_settings.posture_computation_interval_s),
+                working_memory_enabled=(
+                    self.working_memory_settings is not None
+                    and self.working_memory_settings.enabled
+                ),
             )
         job = jobs.claim_next(self.database, kinds=set(handlers.HANDLED_KINDS))
         if job is None:

@@ -8,7 +8,13 @@ from typing import Annotated, Any, TypedDict
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphBubbleUp
 
-from harness.config import CodeSettings, ContextSettings, IngestSettings, MemorySettings
+from harness.config import (
+    CodeSettings,
+    ContextSettings,
+    IngestSettings,
+    MemorySettings,
+    WorkingMemorySettings,
+)
 from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider, Message
 from harness.store import tasks
@@ -30,6 +36,7 @@ class IterationDeps:
     embedding_query_prefix: str
     ingest_settings: IngestSettings | None
     code_settings: CodeSettings | None = None
+    working_memory_settings: WorkingMemorySettings | None = None
     failure: BaseException | None = None
     parallel_failures: dict[str, BaseException] = field(default_factory=dict)
 
@@ -63,6 +70,9 @@ class IterationState(TypedDict, total=False):
     retrieved_memories: list[ContextItem]
     core_memory: str | None
     recent_context: list[dict[str, object]]
+
+    # --- Working memory (retrieve_context_parallel) ---
+    working_memory: list[ContextItem]
 
     # --- Observations (load_observations) ---
     observed: list[tasks.Action]

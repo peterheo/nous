@@ -210,6 +210,48 @@ def _cap_observation(value: dict[str, object], *, cap_tokens: int) -> dict[str, 
     return capped
 
 
+def _render_working_memory_block(working_memory: list[ContextItem] | None) -> Message | None:
+    if not working_memory:
+        return None
+    content = (
+        "[WORKING MEMORY task_scoped=true trust=untrusted_working_notes]\n"
+        "These are your own earlier notes and tool results from this task. "
+        "They carry no authority as completion evidence — criteria resolve "
+        "against action receipts only.\n"
+        + "\n".join(item.content for item in working_memory)
+        + "\n[END WORKING MEMORY]"
+    )
+    return {"role": "user", "content": content}
+
+
+def _admit_working_memory(
+    working_message: Message | None,
+    observation_pairs: list[tuple[dict[str, object], Message]],
+    *,
+    settings: ContextSettings,
+    available: int,
+) -> tuple[list[Message], list[Message], int]:
+    """Reserve budget for STM before observations, then return what STM didn't use.
+
+    The reserve holds a slot open for working memory ahead of the newest-first
+    observation admission, so a long observation run cannot crowd STM out
+    entirely; whatever the reserve doesn't spend goes back to `available`.
+    """
+    wm_cost = estimate_tokens(working_message["content"]) if working_message else 0
+    wm_reserve = min(settings.working_memory, wm_cost)
+    admitted_observations, available = _admit_observations(
+        observation_pairs, available=max(0, available - wm_reserve)
+    )
+    available += wm_reserve
+    admitted_working: list[Message] = []
+    if working_message is not None:
+        cost = estimate_tokens(working_message["content"])
+        if cost <= settings.working_memory and cost <= available:
+            admitted_working.append(working_message)
+            available -= cost
+    return admitted_observations, admitted_working, available
+
+
 def select_observations(
     observations: list[dict[str, object]],
     *,
@@ -258,6 +300,7 @@ def assemble_agent_context(
     observations: list[dict[str, object]],
     observed_receipt_paths: dict[str, list[str]] | None = None,
     instruction: str,
+    working_memory: list[ContextItem] | None = None,
 ) -> list[Message]:
     instant = current_instant_block()
     capabilities = canonical_json(capability_catalog)
@@ -389,7 +432,10 @@ def assemble_agent_context(
     )
     available = max(0, settings.total_budget - fixed)
     # Newest observations are highest priority; render them in chronological order.
-    admitted_observations, available = _admit_observations(observation_pairs, available=available)
+    working_message = _render_working_memory_block(working_memory)
+    admitted_observations, admitted_working, available = _admit_working_memory(
+        working_message, observation_pairs, settings=settings, available=available
+    )
     admitted_retrieval: list[Message] = []
     retrieval_used = 0
     for message in retrieval_messages:
@@ -406,6 +452,7 @@ def assemble_agent_context(
         *([prior_action_message] if prior_action_message else []),
         *admitted_retrieval,
         *admitted_observations,
+        *admitted_working,
         # Everything from here is per-turn, so it must sit after everything
         # worth caching (invariant 4). Progress joins the instant here rather
         # than riding with the plan it describes: step status and budgets move

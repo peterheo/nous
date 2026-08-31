@@ -368,6 +368,7 @@ async def execute_dispatched_action(state: IterationState, deps: IterationDeps) 
         trace_id=state["trace_id"],
         llm=deps.llm,
         ingest_settings=deps.ingest_settings,
+        working_memory_settings=deps.working_memory_settings,
     )
     return {"route": "ok"}
 

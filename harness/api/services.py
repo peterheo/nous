@@ -150,6 +150,7 @@ def build_services(
         artifact_memory_settings=settings.artifact_memory,
         ingest_settings=settings.ingest,
         code_settings=settings.code,
+        working_memory_settings=settings.working_memory,
         embedding_query_prefix=settings.embeddings.query_prefix,
         workspace=settings.workspace.root,
         schedule_settings=settings.schedules,

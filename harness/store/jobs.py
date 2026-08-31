@@ -221,8 +221,10 @@ def schedule_maintenance(
     lifecycle_sweep_interval_s: int = 86_400,
     reflection_enabled: bool = False,
     posture_computation_interval_s: int = 604_800,
+    working_memory_enabled: bool = False,
+    working_memory_sweep_interval_s: int = 86_400,
 ) -> int:
-    """Enqueue due summarize/consolidate/lifecycle/posture work without duplicates."""
+    """Enqueue due summarize/consolidate/lifecycle/posture/working-memory work without duplicates."""
     scheduled = 0
     with transaction(database) as connection:
         _prune_completed_in_transaction(
@@ -237,6 +239,12 @@ def schedule_maintenance(
                 connection,
                 kind="posture_computation",
                 interval_s=posture_computation_interval_s,
+            )
+        if working_memory_enabled:
+            scheduled += _enqueue_periodic_in_transaction(
+                connection,
+                kind="working_memory_sweep",
+                interval_s=working_memory_sweep_interval_s,
             )
         active_rows = connection.execute(
             "SELECT kind, payload FROM jobs WHERE status IN ('queued', 'running') "

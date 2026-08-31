@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.agent import plan, validators
-from harness.config import ContextSettings, IngestSettings
+from harness.config import ContextSettings, IngestSettings, WorkingMemorySettings
 from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider
 from harness.store import tasks
@@ -427,6 +427,43 @@ def write_preconditions(database: Database, task: tasks.Task, step: tasks.PlanSt
     return True
 
 
+async def _capture_working_memory_result(
+    database: Database,
+    *,
+    task: tasks.Task,
+    action: tasks.Action,
+    receipt: Any,
+    ok: bool,
+    trace_id: str,
+    working_memory_settings: WorkingMemorySettings | None,
+) -> None:
+    """Best-effort auto-capture of a completed action's receipt into STM."""
+    if not working_memory_settings or not working_memory_settings.enabled:
+        return
+    from harness.memory.working import capture_action_result
+
+    try:
+        await capture_action_result(
+            database,
+            task_id=action.task_id,
+            session_id=task.session_id,
+            action_id=action.action_id,
+            step_id=action.step_id,
+            tool_id=action.tool_id,
+            receipt=receipt,
+            ok=ok,
+            settings=working_memory_settings,
+        )
+    except Exception:
+        tasks.record_event(
+            database,
+            action.task_id,
+            trace_id=trace_id,
+            event_type="working_memory_capture_failed",
+            payload={},
+        )
+
+
 async def execute_action(
     database: Database,
     gateway: ToolGateway,
@@ -435,6 +472,7 @@ async def execute_action(
     trace_id: str,
     llm: LLMProvider | None = None,
     ingest_settings: IngestSettings | None = None,
+    working_memory_settings: WorkingMemorySettings | None = None,
 ) -> None:
     task = tasks.get(database, action.task_id)
     if action.tool_id in MUTATING_FILE_TOOLS:
@@ -520,6 +558,15 @@ async def execute_action(
         completed_action,
         settings=ingest_settings,
         trace_id=trace_id,
+    )
+    await _capture_working_memory_result(
+        database,
+        task=task,
+        action=action,
+        receipt=completed_action.receipt,
+        ok=result.ok,
+        trace_id=trace_id,
+        working_memory_settings=working_memory_settings,
     )
     actions = [value for value in tasks.list_actions(database, action.task_id) if value.receipt]
     repeat = tasks.identical_observation_run(actions)

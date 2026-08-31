@@ -346,6 +346,15 @@ max_commands_per_task = 20
 command_timeout_s = 300
 command_output_limit_bytes = 200000
 
+[working_memory]
+enabled = true
+# capture_tool_results = true
+# capture_max_chars = 2000
+# max_entries_per_task = 200
+# max_injected = 6
+# max_note_chars = 600
+# retention_days = 7
+
 [initiative]
 # Phase 11 is implemented under the recorded 2026-08-06 entry-gate waiver.
 # Enabled 2026-08-07 by operator direction (DECISIONS.md) to give the mailbox

@@ -289,6 +289,30 @@ async def finalize_parallel_actions(state: IterationState, deps: IterationDeps) 
             settings=deps.ingest_settings,
             trace_id=state["trace_id"],
         )
+    if deps.working_memory_settings and deps.working_memory_settings.enabled:
+        from harness.memory.working import capture_action_result
+
+        for action in completed_actions:
+            try:
+                await capture_action_result(
+                    deps.database,
+                    task_id=state["task_id"],
+                    session_id=state["task"].session_id,
+                    action_id=action.action_id,
+                    step_id=action.step_id,
+                    tool_id=action.tool_id,
+                    receipt=action.receipt,
+                    ok=action.status == "completed",
+                    settings=deps.working_memory_settings,
+                )
+            except Exception:
+                tasks.record_event(
+                    deps.database,
+                    state["task_id"],
+                    trace_id=state["trace_id"],
+                    event_type="working_memory_capture_failed",
+                    payload={},
+                )
     observed = [
         value for value in tasks.list_actions(deps.database, state["task_id"]) if value.receipt
     ]
