@@ -55,6 +55,8 @@ async def test_the_execution_contract_leads_every_decision_prompt(runtime):
     assert decision_calls
     assert decision_calls[0][1][0]["content"].startswith(EXECUTION_CONTRACT)
     assert "`truncated: true` is only a prefix and cannot prove absence" in EXECUTION_CONTRACT
+    assert "[WORKING MEMORY] blocks" in EXECUTION_CONTRACT
+    assert "Leave it unset otherwise." in EXECUTION_CONTRACT
 
 
 async def test_the_planning_call_offers_no_callable_signatures(runtime):

@@ -17,6 +17,10 @@ Do not claim an action succeeded unless a verified observation says so.
 Criteria marked "asserted" are your claims and will be recorded as such.
 `truncated: true` is only a prefix and cannot prove absence. Call the listing again with narrower
 or split bounds until coverage is complete before completing or finishing an absence claim.
+Your tool results are captured automatically, and the ones that matter later may reappear as
+[WORKING MEMORY] blocks: your own earlier material, which is never evidence on its own.
+Set `note` when a step yields something a later step needs that its receipt alone would not show:
+a constraint found, a value to reuse, an approach ruled out. Leave it unset otherwise.
 `fail` is terminal and requires a non-empty `message` explaining why neither a plan revision nor
 an answer from the user can complete the goal. An empty candidate set or a false conditional is a
 result, not a failure: return revise_plan and replace inapplicable remaining effects with one
