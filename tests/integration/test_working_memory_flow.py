@@ -73,6 +73,39 @@ async def test_capture_agent_note_creates_entry(database):
     assert enqueued == [{"kind": "embed_working_memory", "payload": {"entry_id": entry.entry_id}}]
 
 
+async def test_repeating_a_note_does_not_enqueue_a_second_embed(database):
+    session_id, task_id = make_task(database)
+    settings = WorkingMemorySettings(enabled=True)
+    enqueued: list[dict] = []
+
+    def enqueue_embed(**kwargs):
+        enqueued.append(kwargs)
+
+    first = await working.capture_agent_note(
+        database,
+        task_id=task_id,
+        session_id=session_id,
+        step_id="step_1",
+        note="the target host requires an API key header",
+        settings=settings,
+        enqueue_embed=enqueue_embed,
+    )
+    second = await working.capture_agent_note(
+        database,
+        task_id=task_id,
+        session_id=session_id,
+        step_id="step_1",
+        note="the target host requires an API key header",
+        settings=settings,
+        enqueue_embed=enqueue_embed,
+    )
+
+    assert first is not None
+    assert second is None
+    assert enqueued == [{"kind": "embed_working_memory", "payload": {"entry_id": first.entry_id}}]
+    assert working_memory.count_for_task(database, task_id) == 1
+
+
 async def test_note_with_too_many_secrets_is_dropped(database, monkeypatch):
     from harness.memory import secrets
 

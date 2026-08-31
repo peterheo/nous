@@ -7,6 +7,7 @@ rule and the migration header in `0027_working_memory.sql`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -35,6 +36,7 @@ class WorkingEntry:
     action_id: str | None
     tool_id: str | None
     content: str
+    content_hash: str | None
     metadata: dict[str, Any]
     token_estimate: int
     created_at: str
@@ -57,6 +59,7 @@ def _from_row(row: sqlite3.Row) -> WorkingEntry:
         action_id=row["action_id"],
         tool_id=row["tool_id"],
         content=row["content"],
+        content_hash=row["content_hash"],
         metadata=json.loads(row["metadata"]),
         token_estimate=row["token_estimate"],
         created_at=row["created_at"],
@@ -67,6 +70,10 @@ def _from_row(row: sqlite3.Row) -> WorkingEntry:
 # named session (an entry escalated via `escalate_scope` stays visible past
 # the task that wrote it, for the rest of that session).
 _SCOPE_FILTER = "(task_id = ? OR (scope = 'session' AND session_id = ?))"
+
+
+def _content_hash(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 def write(
@@ -82,18 +89,35 @@ def write(
     tool_id: str | None = None,
     metadata: dict[str, Any] | None = None,
     max_entries_per_task: int,
-) -> WorkingEntry:
+) -> WorkingEntry | None:
+    """Write a working-memory entry, deduplicating repeated agent notes.
+
+    An `agent_note` whose content already exists for this task is dropped and
+    `None` returned, because the model re-emits the same note across
+    consecutive decisions in a step. `tool_result` entries are deliberately
+    never deduplicated — identical receipts from a retry are distinct events.
+    """
     entry_id = new_id("wm")
     now = utc_now()
     token_estimate = estimate_tokens(content)
     meta_json = json.dumps(metadata or {})
+    content_hash = _content_hash(content)
 
     with transaction(database) as connection:
+        if entry_type == "agent_note":
+            existing = connection.execute(
+                "SELECT 1 FROM working_memory "
+                "WHERE task_id = ? AND entry_type = 'agent_note' AND content_hash = ? "
+                "LIMIT 1",
+                (task_id, content_hash),
+            ).fetchone()
+            if existing is not None:
+                return None
         connection.execute(
             "INSERT INTO working_memory "
             "(entry_id, task_id, session_id, scope, entry_type, step_id, "
-            "action_id, tool_id, content, metadata, token_estimate, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "action_id, tool_id, content, content_hash, metadata, token_estimate, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 entry_id,
                 task_id,
@@ -104,6 +128,7 @@ def write(
                 action_id,
                 tool_id,
                 content,
+                content_hash,
                 meta_json,
                 token_estimate,
                 now,
@@ -138,6 +163,7 @@ def write(
         action_id=action_id,
         tool_id=tool_id,
         content=content,
+        content_hash=content_hash,
         metadata=metadata or {},
         token_estimate=token_estimate,
         created_at=now,

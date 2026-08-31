@@ -32,6 +32,37 @@ def write(database, task_id, session_id, **kwargs):
     )
 
 
+def test_an_identical_agent_note_is_written_once_per_task(database, trace_id):
+    session_id, task_id = make_task(database, trace_id)
+
+    first = write(database, task_id, session_id, entry_type="agent_note", content="dup note")
+    second = write(database, task_id, session_id, entry_type="agent_note", content="dup note")
+
+    assert second is None
+    assert working_memory.count_for_task(database, task_id) == 1
+    assert working_memory.get(database, first.entry_id).entry_id == first.entry_id
+
+    other_session_id, other_task_id = make_task(database, trace_id)
+    third = write(
+        database, other_task_id, other_session_id, entry_type="agent_note", content="dup note"
+    )
+
+    assert third is not None
+    assert working_memory.count_for_task(database, other_task_id) == 1
+
+
+def test_identical_tool_results_are_both_kept(database, trace_id):
+    session_id, task_id = make_task(database, trace_id)
+
+    first = write(database, task_id, session_id, entry_type="tool_result", content="same result")
+    second = write(database, task_id, session_id, entry_type="tool_result", content="same result")
+
+    assert first is not None
+    assert second is not None
+    assert first.entry_id != second.entry_id
+    assert working_memory.count_for_task(database, task_id) == 2
+
+
 def test_write_and_get(database, trace_id):
     session_id, task_id = make_task(database, trace_id)
 

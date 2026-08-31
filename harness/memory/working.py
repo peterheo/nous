@@ -102,6 +102,10 @@ async def capture_agent_note(
             metadata={},
             max_entries_per_task=settings.max_entries_per_task,
         )
+        if entry is None:
+            # Identical content already exists for this task — the surviving
+            # original was already enqueued when first written.
+            return None
         enqueue_embed(kind="embed_working_memory", payload={"entry_id": entry.entry_id})
         return entry
     except Exception:
