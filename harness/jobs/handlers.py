@@ -186,7 +186,8 @@ async def handle_working_memory_sweep(deps: JobDeps, job: jobs.Job, trace_id: st
     from harness.store import working_memory
 
     cutoff = (
-        datetime.fromisoformat(utc_now()) - timedelta(days=deps.working_memory_settings.retention_days)
+        datetime.fromisoformat(utc_now())
+        - timedelta(days=deps.working_memory_settings.retention_days)
     ).isoformat()
     working_memory.delete_older_than(deps.database, cutoff=cutoff)
 

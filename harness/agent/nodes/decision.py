@@ -140,9 +140,7 @@ async def prepare_decision(state: IterationState, deps: IterationDeps) -> dict[s
     else:
         active_step_ids = frozenset(tasks.equivalent_step_ids(deps.database, step.step_id))
         observations = select_observations(state["recent_context"], active_step_ids=active_step_ids)
-    allowed_tools = set(
-        plan.allowed_tool_ids(deps.registry, task.goal, project_id=task.project_id)
-    )
+    allowed_tools = set(plan.allowed_tool_ids(deps.registry, task.goal, project_id=task.project_id))
     # The plan-wide union, not the active step's, so a later step's tool is
     # still described before it becomes active and the system block stays
     # stable across step transitions — that stability is where the
@@ -292,7 +290,12 @@ async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[
     kind = decision["decision"]
     step = state["active_step"]
     note = decision.get("note")
-    if note and isinstance(note, str) and deps.working_memory_settings and deps.working_memory_settings.enabled:
+    if (
+        note
+        and isinstance(note, str)
+        and deps.working_memory_settings
+        and deps.working_memory_settings.enabled
+    ):
         from harness.memory.working import capture_agent_note
         from harness.store import jobs
 
@@ -304,7 +307,9 @@ async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[
                 step_id=step.step_id if step else None,
                 note=note,
                 settings=deps.working_memory_settings,
-                enqueue_embed=lambda kind, payload: jobs.enqueue(deps.database, kind=kind, payload=payload),
+                enqueue_embed=lambda kind, payload: jobs.enqueue(
+                    deps.database, kind=kind, payload=payload
+                ),
             )
         except Exception:
             tasks.record_event(

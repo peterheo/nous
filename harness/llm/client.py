@@ -143,9 +143,7 @@ class LLMClient:
                     f"structured output for schema {schema_name!r} was cut off by the "
                     "output token limit (content was empty — reasoning may have consumed the budget)"
                 )
-            raise StructuredOutputError(
-                f"empty structured output for schema {schema_name!r}"
-            )
+            raise StructuredOutputError(f"empty structured output for schema {schema_name!r}")
         # The grammar constraint makes the message content the JSON document
         # itself; this is not extraction of JSON embedded in free text.
         try:

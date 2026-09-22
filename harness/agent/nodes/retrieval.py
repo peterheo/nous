@@ -130,7 +130,9 @@ async def retrieve_context_parallel(state: IterationState, deps: IterationDeps) 
                     limit=deps.working_memory_settings.retrieval_k_recent,
                 )
                 wm_items = [
-                    ContextItem(kind="working_memory", source_id=e.entry_id, content=_render_entry(e))
+                    ContextItem(
+                        kind="working_memory", source_id=e.entry_id, content=_render_entry(e)
+                    )
                     for e in recent
                 ]
             except Exception:

@@ -32,9 +32,7 @@ from harness.tools import vcs
 # excludes it: sites keyed off this set assume a single `arguments["path"]`,
 # which `apply_patch` (`patch_text` carries several paths) does not have.
 # Multi-file prior-state tracking for `apply_patch` is a future enhancement.
-MUTATING_PROJECT_TOOLS: frozenset[str] = frozenset(
-    {"write_file", "edit_file", "run_command"}
-)
+MUTATING_PROJECT_TOOLS: frozenset[str] = frozenset({"write_file", "edit_file", "run_command"})
 
 
 class SnapshotUnavailable(RuntimeError):  # noqa: N818 - domain term from §5.1

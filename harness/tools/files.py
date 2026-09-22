@@ -411,9 +411,7 @@ def list_directory(workspace: Path, arguments: dict[str, Any]) -> dict[str, obje
         }
         if sort_mode == "modified":
             try:
-                entry["modified_at"] = datetime.fromtimestamp(
-                    path.stat().st_mtime, UTC
-                ).isoformat()
+                entry["modified_at"] = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat()
             except OSError:
                 pass
         entries.append(entry)

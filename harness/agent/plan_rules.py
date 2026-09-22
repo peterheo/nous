@@ -92,9 +92,10 @@ def revision_progress(steps: list[dict[str, Any]], context: PlanContext) -> None
 
 
 def revision_changes_nothing(steps: list[dict[str, Any]], context: PlanContext) -> None:
-    if context.prior_shape is not None and [
-        tasks.step_shape(step) for step in steps
-    ] == context.prior_shape:
+    if (
+        context.prior_shape is not None
+        and [tasks.step_shape(step) for step in steps] == context.prior_shape
+    ):
         # A revision that re-commits the plan already in force returns the loop
         # to a bit-identical state — same steps, same criteria, same unmet
         # evidence — so the next iteration decides the same way, and the whole

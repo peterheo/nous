@@ -543,9 +543,7 @@ class ToolGateway:
             credential=credential,
         )
         output: Any = (
-            result.structured_content
-            if result.structured_content is not None
-            else result.content
+            result.structured_content if result.structured_content is not None else result.content
         )
         envelope = {
             "mcp_result": output,

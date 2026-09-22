@@ -60,9 +60,7 @@ def test_no_external_imports_of_working_memory_store():
         if "harness.store.working_memory" in modules:
             offenders.append(relative)
 
-    assert offenders == [], (
-        f"working_memory store imported outside its owners: {offenders}"
-    )
+    assert offenders == [], f"working_memory store imported outside its owners: {offenders}"
 
 
 def test_working_memory_never_imports_memories():

@@ -14,10 +14,14 @@ def test_multipart_file_preserves_audio_bytes() -> None:
     audio = b"RIFF\x00\xffbinary\r\naudio"
     boundary = "nous-boundary"
     body = (
-        f"--{boundary}\r\n"
-        'Content-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
-        "Content-Type: audio/wav\r\n\r\n"
-    ).encode() + audio + f"\r\n--{boundary}--\r\n".encode()
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode()
+        + audio
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
 
     assert _multipart_file(f"multipart/form-data; boundary={boundary}", body) == audio
 

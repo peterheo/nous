@@ -23,12 +23,7 @@ def tree(tmp_path):
 
 def test_a_single_hunk_update_applies(tree):
     patch_text = (
-        "*** Begin Patch\n"
-        "*** Update File: app.py\n"
-        "@@\n"
-        "-print('hi')\n"
-        "+print('HELLO')\n"
-        "*** End Patch"
+        "*** Begin Patch\n*** Update File: app.py\n@@\n-print('hi')\n+print('HELLO')\n*** End Patch"
     )
 
     result = apply_patch(tree, {"patch_text": patch_text})
@@ -129,12 +124,7 @@ def test_a_context_mismatch_is_refused_and_the_whole_patch_mutates_nothing(tree)
 def test_an_ambiguous_hunk_match_is_refused(tree):
     (tree / "app.py").write_text("print('hi')\nprint('hi')\n")
     patch_text = (
-        "*** Begin Patch\n"
-        "*** Update File: app.py\n"
-        "@@\n"
-        "-print('hi')\n"
-        "+print('HELLO')\n"
-        "*** End Patch"
+        "*** Begin Patch\n*** Update File: app.py\n@@\n-print('hi')\n+print('HELLO')\n*** End Patch"
     )
 
     with pytest.raises(ToolInputError) as error:

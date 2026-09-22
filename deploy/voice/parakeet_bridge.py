@@ -15,10 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def _multipart_file(content_type: str, body: bytes) -> bytes:
     if not content_type.lower().startswith("multipart/form-data"):
         raise ValueError("multipart/form-data required")
-    envelope = (
-        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("ascii")
-        + body
-    )
+    envelope = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("ascii") + body
     message = BytesParser(policy=policy.default).parsebytes(envelope)
     if not message.is_multipart():
         raise ValueError("invalid multipart body")
@@ -30,9 +27,7 @@ def _multipart_file(content_type: str, body: bytes) -> bytes:
     raise ValueError("file field required")
 
 
-def _transcribe(
-    audio: bytes, *, cli: str, model: str, threads: int, timeout_s: float
-) -> str:
+def _transcribe(audio: bytes, *, cli: str, model: str, threads: int, timeout_s: float) -> str:
     fd = os.memfd_create("parakeet-audio", os.MFD_CLOEXEC)
     try:
         with os.fdopen(os.dup(fd), "wb") as stream:
@@ -66,9 +61,7 @@ class Handler(BaseHTTPRequestHandler):
         "PARAKEET_CLI",
         "/root/.voicemode/services/whisper/build-cpu/bin/parakeet-cli",
     )
-    model = os.environ.get(
-        "PARAKEET_MODEL", "/opt/nous-voice/models/parakeet-tdt-0.6b-v3-q8_0.bin"
-    )
+    model = os.environ.get("PARAKEET_MODEL", "/opt/nous-voice/models/parakeet-tdt-0.6b-v3-q8_0.bin")
     threads = int(os.environ.get("PARAKEET_THREADS", "6"))
     timeout_s = float(os.environ.get("PARAKEET_TIMEOUT_S", "60"))
     max_audio_bytes = int(os.environ.get("PARAKEET_MAX_AUDIO_BYTES", "8000000"))
@@ -90,9 +83,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             return
         try:
-            audio = _multipart_file(
-                self.headers.get("Content-Type", ""), self.rfile.read(length)
-            )
+            audio = _multipart_file(self.headers.get("Content-Type", ""), self.rfile.read(length))
             if len(audio) > self.max_audio_bytes:
                 self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                 return

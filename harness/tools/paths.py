@@ -70,11 +70,7 @@ def resolve_workspace_path(
     same subtrees read-only inside the command sandbox for the same reason.
     """
     candidate = Path(value)
-    if (
-        candidate.is_absolute()
-        or ".." in candidate.parts
-        or contains_symlink(workspace, candidate)
-    ):
+    if candidate.is_absolute() or ".." in candidate.parts or contains_symlink(workspace, candidate):
         raise PathDeniedError
     resolved = (workspace / candidate).resolve()
     if not resolved.is_relative_to(workspace):

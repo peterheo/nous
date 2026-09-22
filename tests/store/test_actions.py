@@ -643,9 +643,7 @@ def test_force_expire_from_queued_is_a_declared_edge(database, task, trace_id):
 
     assert expired.status == "expired"
     transitions = [
-        event.payload
-        for event in events.list_events(database)
-        if event.type == "task_transition"
+        event.payload for event in events.list_events(database) if event.type == "task_transition"
     ]
     assert {"from": "queued", "to": "expired"} in transitions
     assert "expired" in tasks.LEGAL_TRANSITIONS["queued"]

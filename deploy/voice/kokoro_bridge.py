@@ -76,9 +76,7 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     from kokoro_onnx import Kokoro
 
-    Handler.engine = Kokoro(
-        os.environ["KOKORO_MODEL"], os.environ["KOKORO_VOICES"]
-    )
+    Handler.engine = Kokoro(os.environ["KOKORO_MODEL"], os.environ["KOKORO_VOICES"])
     port = int(os.environ.get("KOKORO_PORT", "8893"))
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 

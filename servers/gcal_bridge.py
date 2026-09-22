@@ -46,7 +46,6 @@ _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[
 _EVENT_ID_RE = re.compile(r"^[0-9a-v]{5,1024}$")
 
 
-
 def _base_origin(value: str) -> str:
     return base_origin(value, message="base must be one HTTPS origin without credentials")
 

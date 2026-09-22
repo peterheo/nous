@@ -142,13 +142,12 @@ def _seed_source_tree(workspace: Path, source_paths: tuple[str, ...]) -> None:
     for entry in source_paths:
         src = REPO_ROOT / entry
         if not src.exists():
-            raise FileNotFoundError(
-                f"source_paths names a path that is not in the tree: {entry}"
-            )
+            raise FileNotFoundError(f"source_paths names a path that is not in the tree: {entry}")
         dest = workspace / entry
         if src.is_dir():
             shutil.copytree(
-                src, dest,
+                src,
+                dest,
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
                 dirs_exist_ok=True,
             )
@@ -173,7 +172,9 @@ async def _seed_memories(
         memories.write_candidate(database, **kwargs)
     for memory in memories.list_current(database):
         vector = await fake.embed(memory.value)
-        memories.write_embedding(database, memory_id=memory.memory_id, embedding=vector, dimension=8)
+        memories.write_embedding(
+            database, memory_id=memory.memory_id, embedding=vector, dimension=8
+        )
     return {memory.memory_id for memory in memories.list_current(database)}
 
 
@@ -282,14 +283,14 @@ async def run_scripted_case(
 
     actions = tasks.list_actions(database, task.task_id)
     tools_called = tuple(action.tool_id for action in actions)
-    tool_arguments = tuple(
-        (action.tool_id, canonical_json(action.arguments)) for action in actions
-    )
+    tool_arguments = tuple((action.tool_id, canonical_json(action.arguments)) for action in actions)
     receipts_ok = tuple(
         bool(action.receipt.get("ok")) for action in actions if action.receipt is not None
     )
     observations = tuple(
-        canonical_json(tool_output(action.receipt)) for action in actions if action.receipt is not None
+        canonical_json(tool_output(action.receipt))
+        for action in actions
+        if action.receipt is not None
     )
 
     statuses = tuple(

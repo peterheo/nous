@@ -235,15 +235,20 @@ async def search_working_memory(
 ) -> list[ContextItem]:
     """Hybrid FTS + vector + recency search over working memory."""
     rankings = await _gather_rankings(
-        database, llm,
-        task_id=task_id, session_id=session_id,
-        queries=queries, settings=settings,
+        database,
+        llm,
+        task_id=task_id,
+        session_id=session_id,
+        queries=queries,
+        settings=settings,
     )
     if not rankings:
         return []
     fused = fuse_entries(rankings, rrf_k=settings.rrf_k)
     return _select_within_budget(
-        fused, max_injected=settings.max_injected, token_budget=token_budget,
+        fused,
+        max_injected=settings.max_injected,
+        token_budget=token_budget,
     )
 
 

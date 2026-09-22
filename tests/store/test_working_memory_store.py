@@ -27,9 +27,7 @@ def write(database, task_id, session_id, **kwargs):
     kwargs.setdefault("entry_type", "tool_result")
     kwargs.setdefault("content", "some content")
     kwargs.setdefault("max_entries_per_task", 200)
-    return working_memory.write(
-        database, task_id=task_id, session_id=session_id, **kwargs
-    )
+    return working_memory.write(database, task_id=task_id, session_id=session_id, **kwargs)
 
 
 def test_an_identical_agent_note_is_written_once_per_task(database, trace_id):
@@ -99,9 +97,7 @@ def test_ring_buffer_prune(database, trace_id):
         for i in range(5)
     ]
 
-    remaining = working_memory.recent(
-        database, task_id=task_id, session_id=session_id, limit=10
-    )
+    remaining = working_memory.recent(database, task_id=task_id, session_id=session_id, limit=10)
     assert working_memory.count_for_task(database, task_id) == max_entries
     remaining_ids = {entry.entry_id for entry in remaining}
     # The three newest survive; the two oldest are pruned.
@@ -116,7 +112,9 @@ def test_scope_filter_isolation(database, trace_id):
     _, task_b = make_task(database, trace_id, session_id=session_id)
 
     task_only = write(database, task_a, session_id, scope="task", content="task a only")
-    session_scoped = write(database, task_a, session_id, scope="session", content="visible to session")
+    session_scoped = write(
+        database, task_a, session_id, scope="session", content="visible to session"
+    )
 
     a_visible = working_memory.recent(database, task_id=task_a, session_id=session_id, limit=10)
     b_visible = working_memory.recent(database, task_id=task_b, session_id=session_id, limit=10)

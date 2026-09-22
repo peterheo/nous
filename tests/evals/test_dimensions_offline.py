@@ -39,7 +39,9 @@ def offline_cases() -> list[ScriptedCase]:
     return cases
 
 
-def _resolve_memory_subject_keys(case_data: dict, memory_ids_by_subject_key: dict[str, str]) -> dict:
+def _resolve_memory_subject_keys(
+    case_data: dict, memory_ids_by_subject_key: dict[str, str]
+) -> dict:
     """Substitute seeded ``subject_key`` stand-ins with their real memory ids.
 
     Memory cases write ``required_ids``/``forbidden_ids`` in ``case_data`` as
@@ -78,4 +80,6 @@ async def test_an_offline_eval_case_holds(case, database, tmp_path):
     case_data = _resolve_memory_subject_keys(case.case_data, memory_ids_by_subject_key)
 
     verdict = evaluate(case.rubric, outcome, case_data=case_data)
-    assert verdict.passed, f"{case.dimension}:{case.case} failed: {verdict.failures}\noutcome={outcome}"
+    assert verdict.passed, (
+        f"{case.dimension}:{case.case} failed: {verdict.failures}\noutcome={outcome}"
+    )

@@ -73,7 +73,6 @@ MAX_LABELS = 50
 _MESSAGE_ID_RE = re.compile(r"^[0-9A-Za-z_-]{5,256}$")
 
 
-
 def _base_origin(value: str) -> str:
     return base_origin(value, message="base must be one HTTPS origin without credentials")
 

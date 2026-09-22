@@ -238,8 +238,7 @@ def recent(
 ) -> list[WorkingEntry]:
     with closing(database.connect()) as connection:
         rows = connection.execute(
-            f"SELECT * FROM working_memory WHERE {_SCOPE_FILTER} "
-            "ORDER BY created_at DESC LIMIT ?",
+            f"SELECT * FROM working_memory WHERE {_SCOPE_FILTER} ORDER BY created_at DESC LIMIT ?",
             (task_id, session_id, limit),
         ).fetchall()
     return [_from_row(row) for row in rows]
@@ -260,9 +259,7 @@ def write_embedding(
         ).fetchone()
         if row is None:
             return False
-        connection.execute(
-            "DELETE FROM working_memory_vec WHERE memory_id = ?", (entry_id,)
-        )
+        connection.execute("DELETE FROM working_memory_vec WHERE memory_id = ?", (entry_id,))
         connection.execute(
             "INSERT INTO working_memory_vec (memory_id, embedding) VALUES (?, ?)",
             (entry_id, sqlite_vec.serialize_float32(embedding)),
