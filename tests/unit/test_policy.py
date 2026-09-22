@@ -3,12 +3,21 @@
 The gateway can only execute what the registry holds, so a registry that
 accepts an unsafe combination has already lost the argument. This is the
 security-critical file where §11's 1 happy : 5–10 denial ratio applies.
+
+One function over budget (17 -> 18): `test_the_reminder_gate_matches_a_goal_
+with_trailing_punctuation` moved here from `tests/security/
+test_capability_escalation.py` (2026-09-22) because `plan.allowed_tool_ids`'s
+reminder gate is a pure text-offer policy with no adversarial channel, and
+this is the file that already owns what a registered tool is offered for.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from harness.agent.plan import allowed_tool_ids
+from harness.tools.builtin import build_registry
+from harness.tools.external import register_external_tools
 from harness.tools.registry import ToolRegistrationError, ToolRegistry, ToolSpec
 
 GENERATED_SCHEMA = {
@@ -383,3 +392,43 @@ def test_read_only_defaults_to_false_so_a_forgotten_declaration_stays_gated(regi
     registry.register(external(tool_id="writer"))
 
     assert registry.get("writer").external_read_only is False
+
+
+# --------------------------------------------------------------------------
+# Goal-text offer policy: the reminder gate (2026-09-22)
+# --------------------------------------------------------------------------
+
+
+REMINDER_HOST = "reminders.example.test"
+SEARCH_HOST = "search.example.test"
+
+
+@pytest.mark.parametrize(
+    "goal,offered",
+    [
+        ("Remind me tomorrow at 9am to call the dentist.", True),
+        (
+            "Find three Italian restaurants near me that are open Sunday, compare their "
+            "reviews, and remind me Saturday at 10am to book the best one.",
+            True,
+        ),
+        ("Set a reminder.", True),
+        ("Add reminders.", True),
+        ("Remind me.", True),
+        ("What's the weather today?", False),
+        ("Post a tweet saying hello world.", False),
+    ],
+)
+def test_the_reminder_gate_matches_a_goal_with_trailing_punctuation(goal, offered):
+    """`_GOAL_WORD` keeps `.` and `-` so `_goal_authorizes_write_file` can read
+    a path fragment such as `notes.txt`; sharing that tokenizer for the
+    reminder check folded a goal's trailing period into the word itself, so
+    "Set a reminder." tokenized to "reminder." and never matched
+    `_REMINDER_NOUNS`. The reminder check now tokenizes on letters alone.
+    """
+    registry = build_registry(allowed_hosts=(REMINDER_HOST, SEARCH_HOST))
+    register_external_tools(registry, search_host=SEARCH_HOST, reminder_host=REMINDER_HOST)
+
+    allowed = allowed_tool_ids(registry, goal, project_id=None)
+
+    assert ("create_reminder" in allowed) is offered

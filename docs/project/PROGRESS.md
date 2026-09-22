@@ -1,5 +1,26 @@
 # Progress
 
+## `create_reminder` gate widened and its tokenizer fixed; `P3_UNBACKED_EFFECT_CLAIM` built and removed (2026-09-22)
+
+`allowed_tool_ids`'s reminder gate no longer requires a verb alongside the
+noun, since `task_516bf1ca`, `task_1ec6a237`, and `task_6f2ed8eb` had all
+expired after "Remind me ..." goals with no verb were denied
+`create_reminder` and the planner substituted a tool that could not do the
+job. Review then found the gate still failed on trailing punctuation ("Set a
+reminder.") because it shared `_GOAL_WORD`, which keeps `.` for path
+fragments; the reminder check now tokenizes on letters alone. Both proven
+red-then-green; the gate test moved from `tests/security/
+test_capability_escalation.py` to `tests/unit/test_policy.py` (pure
+text-offer policy, no adversarial channel). Separately, a new plan rule
+(`unbacked_effect_claims`, `P3_UNBACKED_EFFECT_CLAIM`) was built against the
+same measurement's fabrication finding and then removed on operator decision
+after review: it would have rejected an honest terminal report
+(`_compact_terminal_assertions`, `plan.py:277-318`) with the same word match
+that caught the fabrication — a word match cannot distinguish the two. The
+fabrication gap stays open, unobserved in production, pending a repair that
+can tell a backed report from an invented one. Full offline suite green. See
+DECISIONS.md for detail.
+
 ## vllm-gen reverted to Qwen3.8-27B-W4A16-AutoRound + DFlash2, thinking off (2026-09-22)
 
 `vllm-gen` had drifted through two undocumented config swaps (2026-09-21,

@@ -26,8 +26,13 @@ from harness.tools.registry import ToolRegistry
 _GOAL_WORD = re.compile(r"[A-Za-z0-9_.-]+")
 _WRITE_VERBS = {"append", "create", "edit", "modify", "overwrite", "save", "update", "write"}
 _FILE_NOUNS = {"directory", "document", "file", "folder"}
-_REMINDER_VERBS = {"add", "create", "make", "schedule", "set"}
-_REMINDER_NOUNS = {"remind", "reminder"}
+_REMINDER_NOUNS = {"remind", "reminder", "reminders"}
+# _GOAL_WORD keeps "." and "-" so _goal_authorizes_write_file can recognize a
+# path fragment such as "notes.txt"; that same choice folds trailing
+# punctuation into a word, so "reminder." in "Set a reminder." never matches
+# _REMINDER_NOUNS. The reminder check has no path fragments to preserve, so
+# it tokenizes on letters alone instead of sharing _GOAL_WORD.
+_REMINDER_WORD = re.compile(r"[a-z]+")
 _PATH_HINT = re.compile(
     r"(?:^|\s)(?:\.?\.?/|~/|[\w.-]+/[\w./-]+|[\w.-]+\.[A-Za-z0-9]{1,12})(?:\s|$)"
 )
@@ -202,8 +207,14 @@ def allowed_tool_ids(
         allowed = [tool_id for tool_id in allowed if tool_id not in PROJECT_ONLY_TOOLS]
         if not _goal_authorizes_write_file(goal):
             allowed = [tool_id for tool_id in allowed if tool_id != "write_file"]
-    words = {word.lower() for word in _GOAL_WORD.findall(goal)}
-    if not (words & _REMINDER_VERBS and words & _REMINDER_NOUNS):
+    # A verb requirement here withheld create_reminder from goals phrased
+    # "Remind me ..." with no verb of its own — task_516bf1ca, task_1ec6a237,
+    # task_6f2ed8eb (2026-08-22/23) all expired after the planner substituted
+    # another tool. Safe to key off the noun alone: create_reminder is
+    # side_effect_level external / confirmation_policy always, so an
+    # over-broad offer costs a confirmation prompt, never a mutation.
+    reminder_words = set(_REMINDER_WORD.findall(goal.lower()))
+    if not reminder_words & _REMINDER_NOUNS:
         allowed = [tool_id for tool_id in allowed if tool_id != "create_reminder"]
     return allowed
 

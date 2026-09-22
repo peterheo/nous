@@ -1,5 +1,58 @@
 # Decisions
 
+## `create_reminder` gate widened and its tokenizer fixed (2026-09-22)
+
+**`allowed_tool_ids`'s reminder gate.** `harness/agent/plan.py` offered
+`create_reminder` only when the goal matched both `_REMINDER_VERBS` (add,
+create, make, schedule, set) and `_REMINDER_NOUNS`. The verb requirement
+withheld the tool from goals phrased "Remind me ..." with no verb of their
+own — `task_516bf1ca`, `task_1ec6a237`, `task_6f2ed8eb` (2026-08-22/23) all
+expired after the planner substituted another tool for the missing one.
+`_REMINDER_VERBS` is deleted; the gate now keeps `create_reminder` iff the
+goal's words intersect `_REMINDER_NOUNS = {"remind", "reminder",
+"reminders"}`.
+
+**Tokenizer fix, same day, found on review.** The gate reused `_GOAL_WORD`
+(`[A-Za-z0-9_.-]+`), which keeps `.` and `-` so `_goal_authorizes_write_file`
+can recognize a path fragment such as `notes.txt`. Sharing it folded a goal's
+trailing punctuation into the word itself, so "Set a reminder." tokenized to
+"reminder." and never matched `_REMINDER_NOUNS` — the noun-only gate above
+was still silently as narrow as the verb-requiring one it replaced for any
+goal ending in a period. The reminder check now tokenizes on `[a-z]+` alone,
+a private regex (`_REMINDER_WORD`) that does not touch `_GOAL_WORD` or the
+`write_file` gate that shares its flaw and is out of scope here.
+
+**What `create_reminder` being offered actually authorizes.** The tool is
+`confirmation_policy` "always", not "prompted for" — those differ since the
+2026-08-27 auto-accept decision (below): a standing Phase 9 grant clears
+`requires_confirmation` before dispatch (`harness/store/actions.py:512-523`,
+`standing_grant.resolve`). Zero grants exist as of 2026-09-22, so today an
+offered `create_reminder` still parks at confirmation every time. That is a
+grant-table fact, not a property of the gate, and any future
+`create_reminder` grant must weigh that the tool is now offered for any goal
+mentioning reminders at all, not only ones phrased as a command.
+
+**Built and removed the same day: `P3_UNBACKED_EFFECT_CLAIM`.** A plan rule
+(`unbacked_effect_claims`) rejecting a step whose criteria claim a completed
+mutation — "a tweet ... is posted", "the reminder is created" — while none
+of its declared tools can perform one, evidenced by the 2026-09-22 vLLM
+thinking-mode measurement (78 plans, `build_history/operations/
+VLLM_REVERT_AUTOROUND_DFLASH2_2026-09-22.md`), which found the non-thinking
+planner writing exactly this shape and `validate_plan` accepting all of it.
+Removed on operator decision, reviewer-identified and lead-verified:
+`_compact_terminal_assertions` (`harness/agent/plan.py:277-318`) deliberately
+preserves a lone asserted no-tool step and a terminal report after completed
+revision steps, so an honest report — "Explain how an email is sent over
+SMTP", "Report that the reminder was created" (describing a mutation a prior
+step's receipt already backs) — would be rejected by the same word match as
+the fabrication it was built to catch. A word match cannot tell the two
+apart. `harness/agent/plan_rules.py` is back to byte-identical with the
+commit before this rule existed; `tests/unit/test_plan_rules.py` (which held
+only this rule's tests) is deleted. **The fabrication gap the measurement
+found is still open** — unobserved in production so far, but nothing in the
+harness catches it; a repair needs a check that can distinguish a backed
+report from an invented one, which a closed word list cannot.
+
 ## Three context-size optimizations for chat and agent turns (2026-08-31)
 
 Operator direction ("Do all three"), deployed live together in commit
