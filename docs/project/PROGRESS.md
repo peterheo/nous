@@ -1,5 +1,19 @@
 # Progress
 
+## vllm-gen reverted to Qwen3.8-27B-W4A16-AutoRound + DFlash2, thinking off (2026-09-22)
+
+`vllm-gen` had drifted through two undocumented config swaps (2026-09-21,
+2026-09-22 morning) to thinking-on variants that left `reasoning_headroom_tokens
+= 0` mismatched with the server, causing two chat-started tasks to fail
+planning on `P0_OUTPUT_TRUNCATED`. A 78-call blinded measurement (13 goals ×
+thinking off/on/medium × 2 reps) found no meaningful quality gap once
+tool-registry gaps are excluded, and surfaced an independent `validate_plan`
+gap (accepts a plan step asserting an effect with no matching tool) that is
+not fixed by this change. Operator decided thinking off; `start_vllm_nous.sh`
+restored byte-identical from `start_vllm_nous.sh.bak-2026-09-21`, unit
+`Description=` updated to match. Full incident, measurements, and live
+verification: `build_history/operations/VLLM_REVERT_AUTOROUND_DFLASH2_2026-09-22.md`.
+
 ## Three context-size optimizations for chat and agent turns (2026-08-31)
 
 Implemented and deployed live together (commit `1859c40`), per operator
