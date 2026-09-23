@@ -23,17 +23,16 @@ from harness.store import core, sessions, tasks
 from harness.store.db import Database
 from harness.tools.registry import ToolRegistry
 
-_GOAL_WORD = re.compile(r"[A-Za-z0-9_.-]+")
 _WRITE_VERBS = {"append", "create", "edit", "modify", "overwrite", "save", "update", "write"}
 _FILE_NOUNS = {"directory", "document", "file", "folder"}
 _REMINDER_NOUNS = {"reminder", "reminders"}
 _REMINDER_VERBS = {"set", "add", "create", "make", "schedule", "put"}
-# _GOAL_WORD keeps "." and "-" so _goal_authorizes_write_file can recognize a
-# path fragment such as "notes.txt"; that same choice folds trailing
-# punctuation into a word, so "reminder." in "Set a reminder." never matches
-# _REMINDER_NOUNS. The reminder check has no path fragments to preserve, so
-# it tokenizes on letters alone instead of sharing _GOAL_WORD.
-_REMINDER_WORD = re.compile(r"[a-z]+")
+# Verb/noun matching tokenizes on letters alone: a word that carries trailing
+# punctuation, like "file." in "Write a file." or "reminder." in "Set a
+# reminder.", must still match _FILE_NOUNS / _REMINDER_NOUNS. _PATH_HINT and
+# the stripped-goal check in _goal_authorizes_write_file read the raw goal
+# instead, since a path fragment like "notes.txt" needs "." and "/" kept.
+_ALPHA_WORD = re.compile(r"[a-z]+")
 _PATH_HINT = re.compile(
     r"(?:^|\s)(?:\.?\.?/|~/|[\w.-]+/[\w./-]+|[\w.-]+\.[A-Za-z0-9]{1,12})(?:\s|$)"
 )
@@ -178,11 +177,11 @@ PROJECT_ONLY_TOOLS: frozenset[str] = frozenset(
 
 
 def _goal_authorizes_write_file(goal: str) -> bool:
-    words = {word.lower() for word in _GOAL_WORD.findall(goal)}
+    alpha_words = set(_ALPHA_WORD.findall(goal.lower()))
     stripped = goal.strip().lower()
     return bool(
-        words & _WRITE_VERBS
-        and (words & _FILE_NOUNS or _PATH_HINT.search(goal) or stripped in _WRITE_VERBS)
+        alpha_words & _WRITE_VERBS
+        and (alpha_words & _FILE_NOUNS or _PATH_HINT.search(goal) or stripped in _WRITE_VERBS)
     )
 
 
@@ -222,7 +221,7 @@ def allowed_tool_ids(
     # (it has no other reading), but the plural/singular noun clears it only
     # alongside a verb that asks for a new one — a goal that only reads or
     # removes reminders must not be offered a tool that writes one.
-    reminder_words = set(_REMINDER_WORD.findall(goal.lower()))
+    reminder_words = set(_ALPHA_WORD.findall(goal.lower()))
     reminder_authorized = "remind" in reminder_words or bool(
         reminder_words & _REMINDER_NOUNS and reminder_words & _REMINDER_VERBS
     )

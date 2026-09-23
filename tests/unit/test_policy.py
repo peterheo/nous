@@ -4,11 +4,14 @@ The gateway can only execute what the registry holds, so a registry that
 accepts an unsafe combination has already lost the argument. This is the
 security-critical file where §11's 1 happy : 5–10 denial ratio applies.
 
-One function over budget (17 -> 18): `test_the_reminder_gate_matches_a_goal_
+One function over budget (17 -> 18): `test_a_goal_text_gate_matches_a_goal_
 with_trailing_punctuation` moved here from `tests/security/
 test_capability_escalation.py` (2026-09-22) because `plan.allowed_tool_ids`'s
 reminder gate is a pure text-offer policy with no adversarial channel, and
 this is the file that already owns what a registered tool is offered for.
+The write_file gate's own trailing-punctuation fix (2026-09-23) folds into
+this same function rather than adding a second one — same assertion shape,
+same `allowed_tool_ids` entry point.
 """
 
 from __future__ import annotations
@@ -395,7 +398,7 @@ def test_read_only_defaults_to_false_so_a_forgotten_declaration_stays_gated(regi
 
 
 # --------------------------------------------------------------------------
-# Goal-text offer policy: the reminder gate (2026-09-22)
+# Goal-text offer policy: the reminder and write_file gates (2026-09-22/23)
 # --------------------------------------------------------------------------
 
 
@@ -404,40 +407,53 @@ SEARCH_HOST = "search.example.test"
 
 
 @pytest.mark.parametrize(
-    "goal,offered",
+    "goal,tool_id,offered",
     [
-        ("Remind me tomorrow at 9am to call the dentist.", True),
+        ("Remind me tomorrow at 9am to call the dentist.", "create_reminder", True),
         (
             "Find three Italian restaurants near me that are open Sunday, compare their "
             "reviews, and remind me Saturday at 10am to book the best one.",
+            "create_reminder",
             True,
         ),
-        ("Set a reminder.", True),
-        ("Add reminders.", True),
-        ("Remind me.", True),
-        ("Can you add reminders for my meds?", True),
-        ("What reminders do I have?", False),
-        ("Delete my reminder.", False),
-        ("What's the weather today?", False),
-        ("Post a tweet saying hello world.", False),
+        ("Set a reminder.", "create_reminder", True),
+        ("Add reminders.", "create_reminder", True),
+        ("Remind me.", "create_reminder", True),
+        ("Can you add reminders for my meds?", "create_reminder", True),
+        ("What reminders do I have?", "create_reminder", False),
+        ("Delete my reminder.", "create_reminder", False),
+        ("What's the weather today?", "create_reminder", False),
+        ("Post a tweet saying hello world.", "create_reminder", False),
+        # Trailing punctuation folded the noun token the same way: "file."
+        # and "document." never matched _FILE_NOUNS either.
+        ("Write a file.", "write_file", True),
+        ("Save this to a document.", "write_file", True),
+        # Path hint keeps working off the raw goal, verb match unaffected.
+        ("Write notes.txt", "write_file", True),
+        # No write verb at all.
+        ("What's in the file?", "write_file", False),
     ],
 )
-def test_the_reminder_gate_matches_a_goal_with_trailing_punctuation(goal, offered):
+def test_a_goal_text_gate_matches_a_goal_with_trailing_punctuation(goal, tool_id, offered):
     """`_GOAL_WORD` keeps `.` and `-` so `_goal_authorizes_write_file` can read
     a path fragment such as `notes.txt`; sharing that tokenizer for the
-    reminder check folded a goal's trailing period into the word itself, so
-    "Set a reminder." tokenized to "reminder." and never matched
-    `_REMINDER_NOUNS`. The reminder check now tokenizes on letters alone.
+    reminder and write_file noun/verb checks folded a goal's trailing period
+    into the word itself, so "Set a reminder." tokenized to "reminder." and
+    never matched `_REMINDER_NOUNS`, and "Write a file." tokenized to "file."
+    and never matched `_FILE_NOUNS`. Both checks now tokenize on letters
+    alone (`_ALPHA_WORD`); `_PATH_HINT` and the bare-verb goal still read the
+    raw text, so "Write notes.txt" keeps working off the path fragment.
 
-    Narrowed again 2026-09-23: `create_reminder` auto-accepts (it is
-    fire_and_forget, not confirmation_policy always — dispatch.py:242-247), so
-    offering it to a goal that only reads or removes reminders risks a
-    mutation nobody asked for, not just a confirmation prompt. "remind" alone
-    still clears the gate; the bare noun needs a verb that asks for a new one.
+    The reminder gate was narrowed again 2026-09-23: `create_reminder`
+    auto-accepts (it is fire_and_forget, not confirmation_policy always —
+    dispatch.py:242-247), so offering it to a goal that only reads or removes
+    reminders risks a mutation nobody asked for, not just a confirmation
+    prompt. "remind" alone still clears the gate; the bare noun needs a verb
+    that asks for a new one.
     """
-    registry = build_registry(allowed_hosts=(REMINDER_HOST, SEARCH_HOST))
+    registry = build_registry(allowed_hosts=(REMINDER_HOST, SEARCH_HOST), write_file_max_bytes=4096)
     register_external_tools(registry, search_host=SEARCH_HOST, reminder_host=REMINDER_HOST)
 
     allowed = allowed_tool_ids(registry, goal, project_id=None)
 
-    assert ("create_reminder" in allowed) is offered
+    assert (tool_id in allowed) is offered
