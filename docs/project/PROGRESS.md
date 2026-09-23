@@ -1,5 +1,23 @@
 # Progress
 
+## Four operator-approved repairs: reporting, gating, and redaction (2026-09-23)
+
+`tasks.partial_result` now counts an auto-accepted external call
+(`external_calls` row, no confirmation) as a performed effect alongside a
+confirmed one, fixing `task_c8354b1a`'s false `performed_effects []` after it
+created Vikunja reminder 31. `_goal_authorizes_write_file` tokenizes its
+verb/noun match on letters alone (`_ALPHA_WORD`, shared with the reminder
+gate), fixing the same trailing-punctuation fault already repaired for
+`create_reminder` — "Write a file." now offers `write_file`. `plan_proposed`
+and `revise_plan_requested` now redact model prose before `record_event`,
+since both carry raw model output the secret detector otherwise never sees.
+All three proven red-then-green; see DECISIONS.md for each. Separately,
+`test_policy.py` and `test_agent_resumption.py` had outrun their
+`tests/unit/CLAUDE.md` and `tests/integration/CLAUDE.md` budget lines; both
+lines are raised with a one-line reason and the stale "over budget" framing
+removed from each module's docstring. Full offline suite green
+(`uv run pytest -q`, `ruff check`, `ruff format --check`) on every commit.
+
 ## `_rewrite_envelope` stops re-rooting an envelope's own output-level siblings (2026-09-23)
 
 `task_c8354b1a` (15:18Z) proposed `latest.output.status_code` on a

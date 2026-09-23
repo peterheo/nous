@@ -1,5 +1,68 @@
 # Decisions
 
+## `partial_result` reports auto-accepted external effects, not confirmed-only (2026-09-23, repair)
+
+**Fault, from live evidence.** `task_c8354b1a` (2026-09-23) created Vikunja
+reminder 31 through `create_reminder`, then stopped and reported
+`performed_effects []`. `tasks.partial_result` (`harness/store/tasks.py`)
+filtered completed actions to `requires_confirmation = 1 AND confirmed_at IS
+NOT NULL` — the honest signal when the query was written, but it predates
+the 2026-08-27 auto-accept direction (`agent/nodes/dispatch.py:242-247`),
+under which most external calls now dispatch with `requires_confirmation =
+0` and are disclosed and recorded in `external_calls` instead of confirmed by
+a human. The confirmed-only filter silently dropped every such effect.
+
+**Repair.** A completed action now counts as a performed effect if it was
+operator-confirmed (`requires_confirmation = 1 AND confirmed_at IS NOT
+NULL`) OR has a row in `external_calls` (joined on `action_id`) — either is
+evidence something actually happened outside the task. No other
+`requires_confirmation = 1` query in the codebase is touched; elsewhere that
+column still means operator approval as trust evidence
+(`grants/ledger.py`), which this repair does not concern. Proven
+red-then-green with cases for an auto-accepted external effect, a confirmed
+local mutation, a completed local non-external action, and a failed external
+action.
+
+## `_goal_authorizes_write_file` tokenizer fixed for trailing punctuation (2026-09-23, repair)
+
+**Fault.** `_goal_authorizes_write_file` (`harness/agent/plan.py`) matched
+`_WRITE_VERBS`/`_FILE_NOUNS` against words tokenized by `_GOAL_WORD`
+(`[A-Za-z0-9_.-]+`), which keeps `.` and `-` so a path fragment such as
+`notes.txt` can be recognized. The same choice folds a goal's trailing
+punctuation into the preceding word, so "Write a file." tokenized to "file."
+and never matched `_FILE_NOUNS` — the same fault already repaired for the
+reminder gate on 2026-09-22, left unfixed here because the two gates were
+not connected at the time.
+
+**Repair.** `_WRITE_VERBS` and `_FILE_NOUNS` now match against an
+alphabetic-only token set (`_ALPHA_WORD`, the renamed and now-shared
+`_REMINDER_WORD`); `_PATH_HINT` and the goal's stripped-and-lowered form
+still read the raw goal, since a path fragment needs `.` and `/` kept.
+`_GOAL_WORD` itself is now unused and removed. Proven red-then-green;
+the new cases folded into the existing goal-text-gate parametrized test in
+`tests/unit/test_policy.py` rather than adding a second function.
+
+## `plan_proposed` and `revise_plan_requested` redact model prose (2026-09-23, augment)
+
+**Gap.** Both events are audit-only and record raw model output verbatim —
+`plan_proposed`'s `document` (the raw structured plan) and
+`revise_plan_requested`'s `decision` (the raw structured decision) — the one
+class of event payload the secret detector never otherwise sees, since every
+other event's strings are our own values (ids, hashes), never a model's. A
+plan criterion or a decision the model wrote can still recite a secret
+verbatim from context.
+
+**Augment, targeted.** Both payloads now pass through
+`tools/observation.py:redact_observation` before `record_event`, with a
+`"redactions"` key added to the payload when the count is nonzero. Scoped to
+exactly these two events — general event redaction is explicitly out of
+scope: other payloads carry 64-hex arguments and disclosure hashes that the
+secret density detector would mistake for credential material and destroy.
+Proven red-then-green: a plan criterion carrying a secret-shaped token
+(`AKIAIOSFODNN7EXAMPLE`, the same fixture the secrets tests use) is stored
+redacted; the existing F1 test's ordinary evidence path is stored
+byte-identical, unaffected.
+
 ## `_rewrite_envelope` no longer re-roots an envelope's own output-level siblings (2026-09-23, repair)
 
 **Fault, from live evidence.** `task_c8354b1a` (2026-09-23 15:18Z) proposed the
