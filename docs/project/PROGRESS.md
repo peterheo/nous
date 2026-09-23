@@ -1,5 +1,23 @@
 # Progress
 
+## `_rewrite_envelope` stops re-rooting an envelope's own output-level siblings (2026-09-23)
+
+`task_c8354b1a` (15:18Z) proposed `latest.output.status_code` on a
+`create_reminder`-only step; `_rewrite_envelope` re-rooted it to
+`latest.output.body.status_code`, a field HTTP's envelope never produces
+(`status_code` sits beside `body`, `gateway.py:624`, not inside it), and every
+revision re-corrupted the same criterion until the task exhausted its
+revision budget. Checked MCP's envelope construction the same way
+(`gateway.py:549`) and found two more siblings of `mcp_result`:
+`omitted_content` and `_mcp_tool_error`. A new `_ENVELOPE_SIBLINGS` constant
+names both markers' siblings next to `_ENVELOPE_MARKERS`, cited to the
+construction sites, and `_rewrite_envelope` now leaves a path naming one of
+them unchanged instead of nesting it under the marker. Everything else from
+`10510c6` is unchanged, including that a path already written under the
+marker is left as written. Proven red-then-green with a table case per
+sibling and an end-to-end `plan.produce()` case on a real `create_reminder`
+step. Full offline suite green. See DECISIONS.md for detail.
+
 ## `create_reminder` gate narrowed; F1 envelope repair; F2 audit events for `revise_plan` and raw plan proposals (2026-09-23)
 
 `task_26e381a3` used the 2026-09-22 widened gate to call `create_reminder` on

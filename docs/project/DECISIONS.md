@@ -1,5 +1,36 @@
 # Decisions
 
+## `_rewrite_envelope` no longer re-roots an envelope's own output-level siblings (2026-09-23, repair)
+
+**Fault, from live evidence.** `task_c8354b1a` (2026-09-23 15:18Z) proposed the
+completion-criterion evidence path `latest.output.status_code` on a
+`create_reminder`-only step — the `plan_proposed` event (this file's earlier
+2026-09-23 entry) holds the raw document. `_rewrite_envelope`
+(`harness/agent/plan.py`, introduced `018979e` 2026-08-17) re-rooted it to
+`latest.output.body.status_code`, which never resolves: HTTP's own envelope
+(`harness/tools/gateway.py:624`, `output={"status_code": ..., "body": ...}`)
+places `status_code` *beside* `body`, not inside it. Every plan revision
+re-proposed the same criterion and got the same corruption, until the task
+exhausted `max_plan_revisions`. One `decision_refused` event carries this
+shape since `018979e` landed — the fault is real but has not been common.
+
+**Repair, not removal or augmentation.** `_rewrite_envelope` re-roots a bare
+path onto an envelope marker on the (until now unstated) assumption that
+everything under `latest.output` but the marker's own already-lifted receipt
+fields belongs inside the marker. That assumption is false for HTTP's
+`status_code` and, checked against the same construction, for MCP's
+`omitted_content` and `_mcp_tool_error` (`gateway.py:549`) — both are
+output-level siblings of `mcp_result`, not fields of it. A new constant,
+`_ENVELOPE_SIBLINGS`, names each marker's siblings next to `_ENVELOPE_MARKERS`
+with a comment citing the construction site; `_rewrite_envelope` returns a
+path naming one of them unchanged, the same way it already leaves a
+`RECEIPT_FIELDS` member unchanged. Everything else is exactly `10510c6`:
+`reconciliation`/`ok`/`error` still lift to the top level, `latest.output.
+results` still re-roots to `latest.output.body.results`, and a path already
+written under the marker (`latest.output.body.status_code`) is still left as
+written — this repair adds one more thing `_rewrite_envelope` recognizes as
+already correct, it does not touch what it corrects.
+
 ## `create_reminder` gate widened and its tokenizer fixed (2026-09-22)
 
 **`allowed_tool_ids`'s reminder gate.** `harness/agent/plan.py` offered

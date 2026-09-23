@@ -19,11 +19,12 @@ material above it, but not into a shape that stands alone from the rest of
 this file's plan-revision coverage, so it stays here rather than splitting
 again.
 
-Budget exceeded 27 -> 30 (2026-09-23): the F1 evidence-path repair
-(`_rewrite_envelope`) and the two F2 audit-only events (`revise_plan_requested`,
-`plan_proposed`) both belong to plan production and plan revision, which this
-file already owns end to end; splitting three closely-related cases into a new
-file for a net-new area of three tests would cost more than the overage.
+Budget exceeded 27 -> 31 (2026-09-23, extended same day): the F1 evidence-path
+repair (`_rewrite_envelope`), its envelope-sibling follow-up
+(`task_c8354b1a`), and the two F2 audit-only events (`revise_plan_requested`,
+`plan_proposed`) all belong to plan production and plan revision, which this
+file already owns end to end; splitting four closely-related cases into a new
+file for a net-new area of four tests would cost more than the overage.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from harness.llm.client import TruncatedOutputError
 from harness.llm.fake import FakeLLM
 from harness.store import events, tasks
 from harness.tools.builtin import build_registry
+from harness.tools.external import register_external_tools
 from harness.tools.registry import ToolRegistry, ToolSpec
 from tests.support.agent_flow import LIST_PLAN, READ_PLAN, TRACE, drive, new_task, scripted
 
@@ -628,12 +630,24 @@ def test_a_single_backend_step_keeps_its_own_envelope(runtime):
             "mcp_result",
             "latest.reconciliation.status",
         ),
-        # (c) everything else behaves exactly as before the F1 repair.
+        # (d) an envelope's own output-level sibling (task_c8354b1a,
+        # 2026-09-23) is already correctly rooted and must not be nested
+        # under the marker it sits beside.
+        ("latest.output.status_code", "body", "latest.output.status_code"),
+        (
+            "latest.output.omitted_content",
+            "mcp_result",
+            "latest.output.omitted_content",
+        ),
+        # (c) everything else behaves exactly as before the F1 repair,
+        # including a sibling name already (correctly) written under the
+        # marker — that is not corrected either.
         ("latest.output.results", "body", "latest.output.body.results"),
         ("latest.output.results", "mcp_result", "latest.output.mcp_result.results"),
         ("latest.output", "body", "latest.output"),
         ("latest.ok", "body", "latest.ok"),
         ("latest.output.body.ok", "body", "latest.output.body.ok"),
+        ("latest.output.body.status_code", "body", "latest.output.body.status_code"),
     ],
 )
 def test_the_envelope_repair_reroots_receipt_fields_not_just_markers(evidence, root, expected):
@@ -1403,3 +1417,54 @@ async def test_a_plan_proposal_is_recorded_before_f1_reroots_its_evidence(runtim
     assert (
         committed_step.completion_criteria[0]["evidence"] == "latest.reconciliation.body.remind_at"
     ), "F1 must have re-rooted the committed path onto the promoted receipt field"
+
+
+async def test_an_envelope_sibling_path_survives_planning_unchanged(runtime):
+    """`task_c8354b1a` (2026-09-23 15:18Z) proposed `latest.output.status_code`
+    on a `create_reminder`-only step. `_rewrite_envelope` re-rooted it onto
+    `latest.output.body.status_code` — a field that never exists there,
+    because `status_code` is HTTP's own output-level sibling of `body`
+    (`harness/tools/gateway.py:624`), not something `body` contains. Every
+    revision re-corrupted the same criterion and the task exhausted its
+    revision budget. The committed step must keep the path exactly as
+    proposed.
+    """
+    database, _, _ = runtime
+    registry = build_registry(
+        write_file_max_bytes=262144,
+        allowed_hosts=("search.example.test", "reminders.example.test"),
+    )
+    register_external_tools(
+        registry, search_host="search.example.test", reminder_host="reminders.example.test"
+    )
+    status_code_plan = {
+        "steps": [
+            {
+                "description": "Create a reminder for the appointment",
+                "tools": ["create_reminder"],
+                "completion_criteria": [
+                    {
+                        "text": "The request reached the reminder service",
+                        "verification": "observational",
+                        "evidence": "latest.output.status_code",
+                    }
+                ],
+            }
+        ]
+    }
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [status_code_plan])
+    task = new_task(database, goal="Remind me about the appointment")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+
+    committed = await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    committed_step = tasks.get_steps(database, committed.plan_id)[0]
+    assert committed_step.completion_criteria[0]["evidence"] == "latest.output.status_code"

@@ -335,6 +335,22 @@ def _compact_terminal_assertions(
 # without anyone remembering to edit this.
 _ENVELOPE_MARKERS = ("body", "mcp_result")
 
+# Each marker's own output-level siblings — fields the envelope places next
+# to the marker, not under it. HTTP: `harness/tools/gateway.py:624` builds
+# `output={"status_code": ..., "body": ...}`, so `status_code` sits beside
+# `body`, both directly under `latest.output`. MCP: `gateway.py:549` builds
+# `envelope={"mcp_result": ..., "omitted_content": ..., "_mcp_tool_error":
+# ...}`, so both of those sit beside `mcp_result` the same way. A path
+# already naming one of these is already correctly rooted; re-rooting it onto
+# the marker (as evidence.status_code -> evidence.body.status_code) points it
+# at a field that never exists there. `task_c8354b1a` (2026-09-23) proposed
+# `latest.output.status_code`, had it corrupted to `latest.output.body.
+# status_code` on every revision, and exhausted its revision budget.
+_ENVELOPE_SIBLINGS: dict[str, frozenset[str]] = {
+    "body": frozenset({"status_code"}),
+    "mcp_result": frozenset({"omitted_content", "_mcp_tool_error"}),
+}
+
 
 def _envelope_root(spec: Any) -> str:
     """The envelope segment a tool's payload sits under, inside `latest.output`."""
@@ -359,7 +375,11 @@ def _rewrite_envelope(evidence: str, root: str) -> str:
     one envelope marker beneath it, is re-rooted straight onto
     `latest.reconciliation`; any other bare `RECEIPT_FIELDS` member
     (`ok`, `error`, `tool_id`, `truncated`) immediately under `latest.output`
-    is re-rooted the same way, onto `latest.<field>`.
+    is re-rooted the same way, onto `latest.<field>`. Checked the same way,
+    immediately after: a name in `_ENVELOPE_SIBLINGS[root]` (`status_code`
+    beside `body`; `omitted_content`/`_mcp_tool_error` beside `mcp_result`)
+    is already correctly rooted at `latest.output.<field>` and is returned
+    unchanged rather than nested under the marker it sits beside.
     """
     prefix = "latest.output."
     if not evidence.startswith(prefix):
@@ -368,6 +388,8 @@ def _rewrite_envelope(evidence: str, root: str) -> str:
     head, _, tail = rest.partition(".")
     if head in validators.RECEIPT_FIELDS - {"output"}:
         return f"latest.{rest}"
+    if head in _ENVELOPE_SIBLINGS.get(root, frozenset()):
+        return evidence
     if head in _ENVELOPE_MARKERS:
         inner_head, _, inner_tail = tail.partition(".")
         if inner_head == "reconciliation":
