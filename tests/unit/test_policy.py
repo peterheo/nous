@@ -415,6 +415,9 @@ SEARCH_HOST = "search.example.test"
         ("Set a reminder.", True),
         ("Add reminders.", True),
         ("Remind me.", True),
+        ("Can you add reminders for my meds?", True),
+        ("What reminders do I have?", False),
+        ("Delete my reminder.", False),
         ("What's the weather today?", False),
         ("Post a tweet saying hello world.", False),
     ],
@@ -425,6 +428,12 @@ def test_the_reminder_gate_matches_a_goal_with_trailing_punctuation(goal, offere
     reminder check folded a goal's trailing period into the word itself, so
     "Set a reminder." tokenized to "reminder." and never matched
     `_REMINDER_NOUNS`. The reminder check now tokenizes on letters alone.
+
+    Narrowed again 2026-09-23: `create_reminder` auto-accepts (it is
+    fire_and_forget, not confirmation_policy always — dispatch.py:242-247), so
+    offering it to a goal that only reads or removes reminders risks a
+    mutation nobody asked for, not just a confirmation prompt. "remind" alone
+    still clears the gate; the bare noun needs a verb that asks for a new one.
     """
     registry = build_registry(allowed_hosts=(REMINDER_HOST, SEARCH_HOST))
     register_external_tools(registry, search_host=SEARCH_HOST, reminder_host=REMINDER_HOST)

@@ -22,15 +22,76 @@ goal ending in a period. The reminder check now tokenizes on `[a-z]+` alone,
 a private regex (`_REMINDER_WORD`) that does not touch `_GOAL_WORD` or the
 `write_file` gate that shares its flaw and is out of scope here.
 
-**What `create_reminder` being offered actually authorizes.** The tool is
-`confirmation_policy` "always", not "prompted for" — those differ since the
-2026-08-27 auto-accept decision (below): a standing Phase 9 grant clears
-`requires_confirmation` before dispatch (`harness/store/actions.py:512-523`,
-`standing_grant.resolve`). Zero grants exist as of 2026-09-22, so today an
-offered `create_reminder` still parks at confirmation every time. That is a
-grant-table fact, not a property of the gate, and any future
-`create_reminder` grant must weigh that the tool is now offered for any goal
-mentioning reminders at all, not only ones phrased as a command.
+**What `create_reminder` being offered actually authorizes — corrected
+2026-09-23.** This entry originally claimed an offered `create_reminder`
+still parks at confirmation every time. That is wrong: `create_reminder` is
+`receipt_class="verifiable"`, not `fire_and_forget`, and
+`prepare_dispatch` (`harness/agent/nodes/dispatch.py:242-247`) sets
+`requires_confirmation = True` only for `fire_and_forget` sends — "the human
+is the only check" because those cannot be verified or retried. Every other
+external call, `create_reminder` included, is disclosed before the network,
+egress-gated, and reconciled after, so it auto-accepts under the 2026-08-27
+operator direction below; no standing Phase 9 grant is needed. The live probe
+`task_26e381a3` (2026-09-23) confirmed this the hard way: the 2026-09-22
+widened gate offered `create_reminder` to a goal that only asked about
+reminders, the model called it, and it created a real Vikunja reminder
+unconfirmed. The operator deleted it and directed the narrowing recorded
+below.
+
+## `create_reminder` gate narrowed again; F1 envelope repair; F2 audit events (2026-09-23)
+
+**Narrowing, operator follow-up to the 2026-09-22 widening above.**
+`task_26e381a3` showed the cost of the noun-only gate: `create_reminder`
+auto-accepts (previous entry), so offering it to a goal that only reads or
+removes reminders is not a confirmation prompt withheld, it is a mutation
+nobody asked for. `allowed_tool_ids` now offers `create_reminder` iff
+`"remind"` is one of the goal's words, or the goal's words intersect both
+`_REMINDER_NOUNS = {"reminder", "reminders"}` and a new `_REMINDER_VERBS =
+{"set", "add", "create", "make", "schedule", "put"}`. "Remind me ..." still
+needs no verb of its own — the 2026-08-22/23 tasks the widening fixed are
+still fixed — but "What reminders do I have?" and "Delete my reminder." no
+longer clear the gate.
+
+**F1: `_rewrite_envelope` re-rooted a dead path onto another dead one.**
+`task_26e381a3`'s plan held the evidence path
+`latest.output.body.reconciliation.body.remind_at`. `_rewrite_envelope`
+(`harness/agent/plan.py`) stripped the `body` envelope marker and re-rooted
+the remainder onto the tool's envelope root, but `reconciliation` was
+promoted to a top-level receipt field by the 2026-08-09 decision — it was
+never under `output` in the first place, in any envelope. The repair
+re-rooted it onto `body` a second time, which is exactly as dead as the path
+it replaced. Contributing but out of scope here: `MAX_OFFERED_TOOL_PATHS=8`
+never surfaces a `latest.reconciliation.*` example to the planner for
+`create_reminder`, so the model has no worked example to imitate; left
+unchanged. `_rewrite_envelope` now checks for a bare `RECEIPT_FIELDS` member
+(`reconciliation` above all) before treating anything as envelope-relative,
+and re-roots it straight onto `latest.<field>`.
+
+**F2: audit-only events, `revise_plan_requested` and `plan_proposed`.** The
+fault this is meant to surface: a `revise_plan` decision on a step that is
+already mechanically complete carries no reason to the planner, so an
+identical plan is re-proposed, `P5_REVISION_CHANGES_NOTHING` fires twice, and
+the task parks. The cause — why the model asks to revise complete work — is
+not yet known; these events exist to learn it before any behavioral fix is
+attempted. `dispatch_decision` (`harness/agent/nodes/decision.py`) records
+`revise_plan_requested` with the target step id, the model's decision
+verbatim, and `active_step_ready` (already computed by `prepare_decision`
+that iteration, so recording it costs no new evaluation). `plan.produce`
+(`harness/agent/plan.py`) records `plan_proposed` with the attempt number,
+whether it is a revision, and the raw structured-output document, written
+immediately after `chat_structured` returns and before
+`validate_plan_document` or any normalization touches it — so the F1 class of
+fault has pre-repair evidence to read instead of only its outcome. Both event
+types are audit-only: neither is named in any prompt/context-assembly,
+recovery, or event-type-filtered query (`harness/store/actions.py`'s
+plan-scoped feedback query, `decision.py`'s `loop_detected` read, and
+`cli/jobs.py`'s failure-type read were the only type-filtered consumers
+found, and none names either type). Event payloads carry no redaction: no
+redaction path exists at the event-write layer today (`harness/store/
+events.py:append` writes the payload as given); this matches how
+`plan_rejected` and `revise_plan`'s own decision payload were already
+written, so it is a pre-existing property of the events table, not a new
+gap opened here.
 
 **Built and removed the same day: `P3_UNBACKED_EFFECT_CLAIM`.** A plan rule
 (`unbacked_effect_claims`) rejecting a step whose criteria claim a completed

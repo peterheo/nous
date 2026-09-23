@@ -18,6 +18,12 @@ revision must preserve receipts from the resumption-and-gate-placement
 material above it, but not into a shape that stands alone from the rest of
 this file's plan-revision coverage, so it stays here rather than splitting
 again.
+
+Budget exceeded 27 -> 30 (2026-09-23): the F1 evidence-path repair
+(`_rewrite_envelope`) and the two F2 audit-only events (`revise_plan_requested`,
+`plan_proposed`) both belong to plan production and plan revision, which this
+file already owns end to end; splitting three closely-related cases into a new
+file for a net-new area of three tests would cost more than the overage.
 """
 
 from __future__ import annotations
@@ -597,6 +603,49 @@ def test_a_single_backend_step_keeps_its_own_envelope(runtime):
     plan.augment_fetch_steps(steps, registry=registry, allowed_tools=set(registry.tool_ids()))
 
     assert steps[0]["completion_criteria"][0]["evidence"] == "latest.output.content"
+
+
+@pytest.mark.parametrize(
+    "evidence,root,expected",
+    [
+        # (a) a bare RECEIPT_FIELDS member immediately under latest.output
+        # re-roots onto latest.<field>, never onto the envelope root.
+        ("latest.output.ok", "body", "latest.ok"),
+        (
+            "latest.output.reconciliation.body.remind_at",
+            "body",
+            "latest.reconciliation.body.remind_at",
+        ),
+        # (b) reconciliation found one envelope marker beneath latest.output
+        # re-roots the same way — the task_26e381a3 (2026-09-23) v1 path.
+        (
+            "latest.output.body.reconciliation.body.remind_at",
+            "body",
+            "latest.reconciliation.body.remind_at",
+        ),
+        (
+            "latest.output.mcp_result.reconciliation.status",
+            "mcp_result",
+            "latest.reconciliation.status",
+        ),
+        # (c) everything else behaves exactly as before the F1 repair.
+        ("latest.output.results", "body", "latest.output.body.results"),
+        ("latest.output.results", "mcp_result", "latest.output.mcp_result.results"),
+        ("latest.output", "body", "latest.output"),
+        ("latest.ok", "body", "latest.ok"),
+        ("latest.output.body.ok", "body", "latest.output.body.ok"),
+    ],
+)
+def test_the_envelope_repair_reroots_receipt_fields_not_just_markers(evidence, root, expected):
+    """`_rewrite_envelope` checked the envelope marker before the field it
+    addressed, so a receipt field promoted to the top level (`reconciliation`,
+    2026-08-09) that still showed up under `latest.output` or one marker
+    beneath it was re-rooted onto the marker instead of onto itself —
+    `task_26e381a3`'s v1 evidence path re-rooted a dead path onto another dead
+    one. A receipt field is never actually under `output`, so it is checked
+    first and re-rooted straight onto `latest.<field>`.
+    """
+    assert plan._rewrite_envelope(evidence, root) == expected
 
 
 def test_the_plan_grammar_bounds_criteria_per_step():
@@ -1258,3 +1307,99 @@ async def test_a_revision_that_reproduces_the_plan_is_refused_not_charged(runtim
         if event.type == "budget_exhausted" and event.payload["budget"] == "max_plan_revisions"
     ]
     assert not exhausted, "the audit must not record a repair budget the task never spent"
+
+
+# --------------------------------------------------------------------------
+# F2: audit-only events for revise_plan and raw plan proposals (2026-09-23)
+# --------------------------------------------------------------------------
+
+
+async def test_a_revise_plan_decision_is_recorded_before_its_outcome(runtime):
+    """The planner keeps no reason a `revise_plan` decision fired, so learning
+    why the model asks to revise a step that is already mechanically complete
+    needs the decision itself on the record, not just what it led to.
+    `active_step_ready` rides along because `prepare_decision` already
+    computed it this iteration — no new evaluation.
+    """
+    database, _, _ = runtime
+    fake = scripted(repeat={"decision": "revise_plan"})
+    task = new_task(
+        database, budgets={**AgentSettings().budget_snapshot(), "max_plan_revisions": 1}
+    )
+
+    final = await drive(runtime, fake, task.task_id, iterations=4)
+
+    recorded = [e for e in events.list_events(database) if e.type == "revise_plan_requested"]
+    assert recorded, "a revise_plan decision must be recorded before it is refused or committed"
+    payload = recorded[0].payload
+    assert payload["decision"] == {"decision": "revise_plan"}
+    assert payload["step_id"] == tasks.get_steps(database, final.plan_id)[0].step_id
+    assert payload["active_step_ready"] is False, "no tool has run yet on the first step"
+
+
+async def test_a_plan_proposal_is_recorded_before_f1_reroots_its_evidence(runtime):
+    """F1's repair makes a dead evidence path unrecoverable once it is
+    rewritten, so the pre-repair evidence has to survive somewhere durable to
+    diagnose the next one. `task_26e381a3` (2026-09-23) held
+    "latest.output.reconciliation.body.remind_at" as its raw v1 evidence; that
+    is exactly what the model proposed, and it must appear verbatim in
+    `plan_proposed` while the committed step holds F1's repaired path.
+    """
+    database, _, _ = runtime
+    registry = build_registry(
+        write_file_max_bytes=262144, allowed_hosts=("reminders.example.test",)
+    )
+    registry.register(
+        ToolSpec(
+            tool_id="create_fake_reminder",
+            description="create a reminder",
+            input_schema={"type": "object", "additionalProperties": False, "properties": {}},
+            handler=lambda *_: None,
+            side_effect_level="external",
+            confirmation_policy="always",
+            provider="fake reminder service",
+            hosts=("reminders.example.test",),
+            data_categories=("tool arguments",),
+        ),
+    )
+    dead_path_plan = {
+        "steps": [
+            {
+                "description": "Create a reminder for the appointment",
+                "tools": ["create_fake_reminder"],
+                "completion_criteria": [
+                    {
+                        "text": "The reminder time is recorded",
+                        "verification": "observational",
+                        "evidence": "latest.output.reconciliation.body.remind_at",
+                    }
+                ],
+            }
+        ]
+    }
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [dead_path_plan])
+    task = new_task(database, goal="Remind me about the appointment")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+
+    committed = await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    proposed = next(e for e in events.list_events(database) if e.type == "plan_proposed")
+    assert proposed.payload["attempt"] == 0
+    assert proposed.payload["revision"] is False
+    raw_evidence = proposed.payload["document"]["steps"][0]["completion_criteria"][0]["evidence"]
+    assert raw_evidence == "latest.output.reconciliation.body.remind_at", (
+        "the pre-repair evidence must survive verbatim, before validate_plan_document "
+        "or _normalize_envelope_criteria touch it"
+    )
+    committed_step = tasks.get_steps(database, committed.plan_id)[0]
+    assert (
+        committed_step.completion_criteria[0]["evidence"] == "latest.reconciliation.body.remind_at"
+    ), "F1 must have re-rooted the committed path onto the promoted receipt field"

@@ -328,6 +328,22 @@ async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[
         route = "refuse_complete_step" if directed_elsewhere else "complete_step"
     elif kind == "revise_plan":
         route = "revise_plan"
+        # Audit-only: F2 exists to learn *why* the model asks to revise a step
+        # that is already mechanically complete, ahead of any behavioral fix
+        # (DECISIONS.md 2026-09-23). `active_step_ready` rides along because
+        # `prepare_decision` already computed it into `state` this iteration —
+        # recording it here costs no new evaluation.
+        tasks.record_event(
+            deps.database,
+            state["task_id"],
+            trace_id=state["trace_id"],
+            event_type="revise_plan_requested",
+            payload={
+                "step_id": step.step_id if step is not None else None,
+                "decision": decision,
+                "active_step_ready": state["active_step_ready"],
+            },
+        )
     elif kind == "ask_user":
         route = "ask_user"
     elif kind == "finish":

@@ -26,7 +26,8 @@ from harness.tools.registry import ToolRegistry
 _GOAL_WORD = re.compile(r"[A-Za-z0-9_.-]+")
 _WRITE_VERBS = {"append", "create", "edit", "modify", "overwrite", "save", "update", "write"}
 _FILE_NOUNS = {"directory", "document", "file", "folder"}
-_REMINDER_NOUNS = {"remind", "reminder", "reminders"}
+_REMINDER_NOUNS = {"reminder", "reminders"}
+_REMINDER_VERBS = {"set", "add", "create", "make", "schedule", "put"}
 # _GOAL_WORD keeps "." and "-" so _goal_authorizes_write_file can recognize a
 # path fragment such as "notes.txt"; that same choice folds trailing
 # punctuation into a word, so "reminder." in "Set a reminder." never matches
@@ -207,14 +208,25 @@ def allowed_tool_ids(
         allowed = [tool_id for tool_id in allowed if tool_id not in PROJECT_ONLY_TOOLS]
         if not _goal_authorizes_write_file(goal):
             allowed = [tool_id for tool_id in allowed if tool_id != "write_file"]
-    # A verb requirement here withheld create_reminder from goals phrased
+    # A verb requirement here once withheld create_reminder from goals phrased
     # "Remind me ..." with no verb of its own — task_516bf1ca, task_1ec6a237,
     # task_6f2ed8eb (2026-08-22/23) all expired after the planner substituted
-    # another tool. Safe to key off the noun alone: create_reminder is
-    # side_effect_level external / confirmation_policy always, so an
-    # over-broad offer costs a confirmation prompt, never a mutation.
+    # another tool. Dropping the verb requirement entirely over-corrected:
+    # create_reminder is side_effect_level external, but *not*
+    # confirmation_policy always — it auto-accepts under the fire_and_forget
+    # exception carved out at dispatch.py:242-247 (operator direction
+    # 2026-08-27), so offering it to a goal that only asks about reminders is
+    # not a confirmation prompt, it is a mutation nobody asked for. The live
+    # probe task_26e381a3 (2026-09-23) created a real Vikunja reminder this
+    # way; the operator deleted it. So: "remind" alone still clears the gate
+    # (it has no other reading), but the plural/singular noun clears it only
+    # alongside a verb that asks for a new one — a goal that only reads or
+    # removes reminders must not be offered a tool that writes one.
     reminder_words = set(_REMINDER_WORD.findall(goal.lower()))
-    if not reminder_words & _REMINDER_NOUNS:
+    reminder_authorized = "remind" in reminder_words or bool(
+        reminder_words & _REMINDER_NOUNS and reminder_words & _REMINDER_VERBS
+    )
+    if not reminder_authorized:
         allowed = [tool_id for tool_id in allowed if tool_id != "create_reminder"]
     return allowed
 
@@ -334,13 +346,32 @@ def _envelope_root(spec: Any) -> str:
 
 
 def _rewrite_envelope(evidence: str, root: str) -> str:
-    """Re-root one evidence path onto `root`, preserving whatever it addresses."""
+    """Re-root one evidence path onto `root`, preserving whatever it addresses.
+
+    Checked before the re-root, not after: a receipt field is never actually
+    under `output`, no matter which envelope produced it, so re-rooting one
+    onto `root` only relocates the dead path rather than fixing it.
+    `task_26e381a3` (2026-09-23) held the v1 evidence path
+    "latest.output.body.reconciliation.body.remind_at" — `reconciliation` was
+    already promoted to a top-level receipt field by the 2026-08-09 decision,
+    so this repair had re-rooted it onto `body`, itself dead a second time.
+    `reconciliation`, wherever it sits immediately under `latest.output` or
+    one envelope marker beneath it, is re-rooted straight onto
+    `latest.reconciliation`; any other bare `RECEIPT_FIELDS` member
+    (`ok`, `error`, `tool_id`, `truncated`) immediately under `latest.output`
+    is re-rooted the same way, onto `latest.<field>`.
+    """
     prefix = "latest.output."
     if not evidence.startswith(prefix):
         return evidence
     rest = evidence[len(prefix) :]
     head, _, tail = rest.partition(".")
+    if head in validators.RECEIPT_FIELDS - {"output"}:
+        return f"latest.{rest}"
     if head in _ENVELOPE_MARKERS:
+        inner_head, _, inner_tail = tail.partition(".")
+        if inner_head == "reconciliation":
+            return f"latest.reconciliation.{inner_tail}" if inner_tail else "latest.reconciliation"
         rest = tail
     if not rest:
         return "latest.output"
@@ -629,6 +660,18 @@ async def produce(
                 schema=_plan_schema(allowed_tools),
                 max_output_tokens=int(task.budgets["max_output_tokens_plan"]),
                 project_context=task.project_id is not None,
+            )
+            # Audit-only, and written before validate_plan_document or any
+            # normalization touches `raw` — F1 exists because a repair can
+            # re-root a dead evidence path onto another dead one, and the only
+            # way to learn that happened is to keep what the model actually
+            # proposed next to what got committed (2026-09-23).
+            tasks.record_event(
+                database,
+                task_id,
+                trace_id=trace_id,
+                event_type="plan_proposed",
+                payload={"attempt": attempt, "revision": revision, "document": raw},
             )
             steps = validate_plan_document(raw)
             augment_fetch_steps(

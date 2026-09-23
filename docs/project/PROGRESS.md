@@ -1,5 +1,30 @@
 # Progress
 
+## `create_reminder` gate narrowed; F1 envelope repair; F2 audit events for `revise_plan` and raw plan proposals (2026-09-23)
+
+`task_26e381a3` used the 2026-09-22 widened gate to call `create_reminder` on
+a goal that only asked about reminders, and the tool auto-accepted (it is
+`receipt_class="verifiable"`, not `fire_and_forget` — only `fire_and_forget`
+sends require confirmation, `dispatch.py:242-247`), creating a real Vikunja
+reminder that the operator deleted. `allowed_tool_ids`'s reminder gate is
+narrowed again: `"remind"` alone still clears it, but the bare noun
+(`reminder`/`reminders`) now needs an accompanying verb that asks for a new
+one, so a goal that only reads or removes reminders is not offered a tool
+that writes one. The same task's plan held a v1 evidence path,
+`latest.output.body.reconciliation.body.remind_at`, that `_rewrite_envelope`
+had re-rooted onto `body` a second time — `reconciliation` was already a
+top-level receipt field (2026-08-09) and was never under `output` in any
+envelope; the repair now checks for a bare receipt field before treating
+anything as envelope-relative. Both proven red-then-green. Separately, added
+two audit-only events with no read path anywhere (prompt assembly, recovery,
+or a type-filtered query): `revise_plan_requested` (the target step, the
+model's decision verbatim, and `active_step_ready`) and `plan_proposed` (the
+raw structured-output plan document, written before any normalization), so
+why the model revises an already-complete step can be diagnosed from the
+record instead of guessed at. Corrected the 2026-09-22 DECISIONS.md entry's
+mistaken claim that `create_reminder` still parks at confirmation. Full
+offline suite green. See DECISIONS.md for detail.
+
 ## `create_reminder` gate widened and its tokenizer fixed; `P3_UNBACKED_EFFECT_CLAIM` built and removed (2026-09-22)
 
 `allowed_tool_ids`'s reminder gate no longer requires a verb alongside the
