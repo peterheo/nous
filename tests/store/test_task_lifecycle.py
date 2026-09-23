@@ -14,7 +14,7 @@ import json
 import pytest
 
 from harness.store import tasks
-from tests.store.conftest import confirmed, dispatch
+from tests.store.conftest import DISCLOSURE, confirmed, dispatch
 
 # --------------------------------------------------------------------------
 # Revision
@@ -97,6 +97,82 @@ def test_an_approved_effect_that_did_not_land_is_not_reported_as_one(
     database, running, trace_id, step_id
 ):
     action = confirmed(database, running.task_id, trace_id, step_id)
+    tasks.complete_action(
+        database, action.action_id, receipt={"ok": False}, ok=False, trace_id=trace_id
+    )
+
+    result = json.loads(tasks.partial_result(database, running.task_id, "budget exhausted"))
+
+    assert result["performed_effects"] == []
+
+
+def test_an_auto_accepted_external_effect_that_landed_is_reported(
+    database, running, trace_id, step_id
+):
+    """`task_c8354b1a` (2026-09-23) created Vikunja reminder 31 through an
+    auto-accepted external call and reported ``performed_effects []`` —
+    the confirmed-only filter predates the 2026-08-27 auto-accept direction
+    (`agent/nodes/dispatch.py`), under which most external calls dispatch
+    with `requires_confirmation` 0 and carry an `external_calls` row instead.
+    """
+    action = dispatch(
+        database, running.task_id, trace_id, step_id, external_disclosure=dict(DISCLOSURE)
+    )
+    tasks.complete_action(
+        database, action.action_id, receipt={"ok": True}, ok=True, trace_id=trace_id
+    )
+
+    result = json.loads(tasks.partial_result(database, running.task_id, "budget exhausted"))
+
+    assert result["performed_effects"] == [{"action_id": action.action_id, "tool_id": "web_fetch"}]
+
+
+def test_a_confirmed_local_file_mutation_is_reported(database, running, trace_id, step_id):
+    action = dispatch(
+        database,
+        running.task_id,
+        trace_id,
+        step_id,
+        tool_id="write_file",
+        arguments={"path": "notes.txt", "content": "hi"},
+        idempotency_key="idem_write",
+        requires_confirmation=True,
+    )
+    tasks.confirm_action(database, running.task_id, action.action_id, trace_id=trace_id)
+    tasks.complete_action(
+        database, action.action_id, receipt={"ok": True}, ok=True, trace_id=trace_id
+    )
+
+    result = json.loads(tasks.partial_result(database, running.task_id, "budget exhausted"))
+
+    assert result["performed_effects"] == [{"action_id": action.action_id, "tool_id": "write_file"}]
+
+
+def test_a_completed_local_non_external_action_is_not_reported(
+    database, running, trace_id, step_id
+):
+    action = dispatch(
+        database,
+        running.task_id,
+        trace_id,
+        step_id,
+        tool_id="next_occurrence",
+        arguments={"cron": "0 9 * * *"},
+        idempotency_key="idem_local",
+    )
+    tasks.complete_action(
+        database, action.action_id, receipt={"ok": True}, ok=True, trace_id=trace_id
+    )
+
+    result = json.loads(tasks.partial_result(database, running.task_id, "budget exhausted"))
+
+    assert result["performed_effects"] == []
+
+
+def test_a_failed_external_action_is_not_reported(database, running, trace_id, step_id):
+    action = dispatch(
+        database, running.task_id, trace_id, step_id, external_disclosure=dict(DISCLOSURE)
+    )
     tasks.complete_action(
         database, action.action_id, receipt={"ok": False}, ok=False, trace_id=trace_id
     )

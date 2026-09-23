@@ -110,19 +110,33 @@ def partial_result(database: Database, task_id: str, reason: str) -> str:
     and reported only "budget exhausted", repeating the false-report failure
     recorded for `task_9271cd17` the day before.
 
-    Confirmed-and-completed is the honest available signal, and deliberately
-    not narrowed to mutations: `side_effect_level` is `external` for every MCP
-    tool, reads included, so no read/write distinction exists to filter on. An
-    approved call that went through is reported whether or not it changed
-    anything.
+    Confirmed-and-completed is the honest available signal for the operator's
+    own approvals, and deliberately not narrowed to mutations: `side_effect_level`
+    is `external` for every MCP tool, reads included, so no read/write
+    distinction exists to filter on. An approved call that went through is
+    reported whether or not it changed anything.
+
+    That filter alone predates the 2026-08-27 auto-accept direction
+    (`agent/nodes/dispatch.py` `prepare_dispatch`): most external calls now
+    dispatch with `requires_confirmation = 0` and are disclosed and recorded
+    in `external_calls` instead of confirmed by a human. `task_c8354b1a`
+    (2026-09-23) created Vikunja reminder 31 through exactly such a call and
+    reported `performed_effects []`, because the confirmed-only query dropped
+    it silently. A completed action now counts as a performed effect if it
+    was operator-confirmed OR has an `external_calls` row — either is
+    evidence something actually happened outside the task.
     """
     task = get(database, task_id)
     steps = get_steps(database, task.plan_id)
     completed = [step.description for step in steps if step.status == "completed"]
     with closing(database.connect()) as connection:
         rows = connection.execute(
-            "SELECT action_id, tool_id FROM actions WHERE task_id = ? AND status = 'completed' "
-            "AND requires_confirmation = 1 AND confirmed_at IS NOT NULL ORDER BY created_at",
+            "SELECT actions.action_id, actions.tool_id FROM actions "
+            "LEFT JOIN external_calls ON external_calls.action_id = actions.action_id "
+            "WHERE actions.task_id = ? AND actions.status = 'completed' "
+            "AND ((actions.requires_confirmation = 1 AND actions.confirmed_at IS NOT NULL) "
+            "OR external_calls.action_id IS NOT NULL) "
+            "ORDER BY actions.created_at",
             (task_id,),
         ).fetchall()
     return canonical_json(
