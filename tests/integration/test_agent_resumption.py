@@ -19,12 +19,13 @@ material above it, but not into a shape that stands alone from the rest of
 this file's plan-revision coverage, so it stays here rather than splitting
 again.
 
-Budget exceeded 27 -> 31 (2026-09-23, extended same day): the F1 evidence-path
-repair (`_rewrite_envelope`), its envelope-sibling follow-up
-(`task_c8354b1a`), and the two F2 audit-only events (`revise_plan_requested`,
-`plan_proposed`) all belong to plan production and plan revision, which this
-file already owns end to end; splitting four closely-related cases into a new
-file for a net-new area of four tests would cost more than the overage.
+The F1 evidence-path repair (`_rewrite_envelope`), its envelope-sibling
+follow-up (`task_c8354b1a`), the two F2 audit-only events
+(`revise_plan_requested`, `plan_proposed`), and the secret-redaction case for
+those same two events (2026-09-23) all belong to plan production and plan
+revision, which this file already owns end to end; splitting five closely
+related cases into a new file for a net-new area of five tests would cost
+more than raising this file's budget line in `tests/integration/CLAUDE.md`.
 """
 
 from __future__ import annotations

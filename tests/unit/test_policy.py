@@ -4,14 +4,14 @@ The gateway can only execute what the registry holds, so a registry that
 accepts an unsafe combination has already lost the argument. This is the
 security-critical file where §11's 1 happy : 5–10 denial ratio applies.
 
-One function over budget (17 -> 18): `test_a_goal_text_gate_matches_a_goal_
-with_trailing_punctuation` moved here from `tests/security/
-test_capability_escalation.py` (2026-09-22) because `plan.allowed_tool_ids`'s
-reminder gate is a pure text-offer policy with no adversarial channel, and
-this is the file that already owns what a registered tool is offered for.
-The write_file gate's own trailing-punctuation fix (2026-09-23) folds into
-this same function rather than adding a second one — same assertion shape,
-same `allowed_tool_ids` entry point.
+`test_a_goal_text_gate_matches_a_goal_with_trailing_punctuation` moved here
+from `tests/security/test_capability_escalation.py` (2026-09-22) because
+`plan.allowed_tool_ids`'s reminder gate is a pure text-offer policy with no
+adversarial channel, and this is the file that already owns what a
+registered tool is offered for. The write_file gate's own
+trailing-punctuation fix (2026-09-23) folds into this same function rather
+than adding a second one — same assertion shape, same `allowed_tool_ids`
+entry point.
 """
 
 from __future__ import annotations

@@ -98,12 +98,18 @@ receipts, pre-dispatch denial of an unsafe member.
 ## Budget
 
 **~150 test functions, measured per file:** request flow 17, agent grounding 5,
-agent happy path 4, agent resumption 27, agent termination 5, api error
+agent happy path 4, agent resumption 32, agent termination 5, api error
 mapping 4, chat origination 9, chat stream 5, chat tools 15, code flow 12,
 code snapshot 10, criteria evaluation 2, feedback flow 4, gmail observation
 flow 1, memory flow 15, reconciliation flow 9, tool flow 5, voice boundary 3,
 worker agent dispatch 1. The snapshot set runs against real git, because git
 is a deployment dependency of Phase 13.
+
+Agent resumption raised 27 -> 32 (2026-09-23): the F1 evidence-path repair,
+its envelope-sibling follow-up, the two F2 audit-only events, and their
+secret-redaction case all belong to plan production and revision, which
+`test_agent_resumption.py` already owns end to end; see its module
+docstring.
 
 Fake: the model (`harness/llm/fake.py`, scripted sequences), providers, the
 network, and time. Everything else is real, including the database.

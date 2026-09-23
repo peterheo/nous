@@ -94,9 +94,13 @@ agent loop must survive.
 
 **~120 test functions, measured per file:** answer claims 6, context 21,
 decision instruction 1, edit_file 13, grants 1, model interface 12,
-observation 5, policy (registry) 16, provision 2, receipts 4, router 6,
+observation 5, policy (registry) 18, provision 2, receipts 4, router 6,
 secrets 10, speech text 5, temporal 3, tool failures 4, voice bridges 3,
 workspace tools 6, cli console 9.
+
+Policy raised 16 -> 18 (2026-09-22/23): the reminder and write_file
+goal-text gates are pure text-offer policy with no adversarial channel, and
+`test_policy.py` already owns what a registered tool is offered for.
 
 Fake only the network (a recording `httpx` transport) and the model. The
 context assembler, router, and registry all run for real.
