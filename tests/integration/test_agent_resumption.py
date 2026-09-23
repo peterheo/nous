@@ -1419,6 +1419,51 @@ async def test_a_plan_proposal_is_recorded_before_f1_reroots_its_evidence(runtim
     ), "F1 must have re-rooted the committed path onto the promoted receipt field"
 
 
+async def test_a_plan_proposal_carrying_a_secret_shaped_token_is_stored_redacted(runtime):
+    """`plan_proposed` and `revise_plan_requested` are audit-only, but they
+    carry raw model prose (`document`'s step and criterion text): the one
+    class of event payload the secret detector never sees, since every other
+    payload's strings are our own values (ids, hashes) and never a model's.
+    A criterion the model wrote can still recite a secret, so this payload
+    goes through `redact_observation` like any other model-touched text.
+    """
+    database, _, _ = runtime
+    registry = build_registry(write_file_max_bytes=262144)
+    secret_plan = {
+        "steps": [
+            {
+                "description": "Read notes.txt",
+                "tools": ["read_file"],
+                "completion_criteria": [
+                    {
+                        "text": "the key AKIAIOSFODNN7EXAMPLE appears in the notes",
+                        "verification": "observational",
+                        "evidence": "latest.output.content",
+                    }
+                ],
+            }
+        ]
+    }
+    fake = FakeLLM(dimension=8)
+    fake.add_structured_sequence(PLAN_SCHEMA_NAME, [secret_plan])
+    task = new_task(database, goal="Read notes.txt")
+    tasks.transition(database, task.task_id, "planning", trace_id=TRACE)
+
+    await plan.produce(
+        database,
+        fake,
+        registry,
+        task_id=task.task_id,
+        context_settings=ContextSettings(),
+        trace_id=TRACE,
+    )
+
+    proposed = next(e for e in events.list_events(database) if e.type == "plan_proposed")
+    stored_text = proposed.payload["document"]["steps"][0]["completion_criteria"][0]["text"]
+    assert "AKIAIOSFODNN7EXAMPLE" not in stored_text
+    assert proposed.payload["redactions"] == 1
+
+
 async def test_an_envelope_sibling_path_survives_planning_unchanged(runtime):
     """`task_c8354b1a` (2026-09-23 15:18Z) proposed `latest.output.status_code`
     on a `create_reminder`-only step. `_rewrite_envelope` re-rooted it onto

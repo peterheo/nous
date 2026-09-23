@@ -21,6 +21,7 @@ from harness.context.assemble import ContextItem
 from harness.llm.client import LLMProvider, StructuredOutputError, TruncatedOutputError
 from harness.store import core, sessions, tasks
 from harness.store.db import Database
+from harness.tools.observation import redact_observation
 from harness.tools.registry import ToolRegistry
 
 _WRITE_VERBS = {"append", "create", "edit", "modify", "overwrite", "save", "update", "write"}
@@ -687,12 +688,25 @@ async def produce(
             # re-root a dead evidence path onto another dead one, and the only
             # way to learn that happened is to keep what the model actually
             # proposed next to what got committed (2026-09-23).
+            #
+            # `document` is raw model prose, not one of our own values, so it
+            # is the one event payload the secret detector never otherwise
+            # sees; a criterion the model wrote can still recite a secret.
+            # Redaction is scoped to this payload alone — other events carry
+            # 64-hex arguments/disclosure hashes the density detector would
+            # mistake for credential material and destroy.
+            redacted_document, redaction_count, _ = redact_observation(raw)
             tasks.record_event(
                 database,
                 task_id,
                 trace_id=trace_id,
                 event_type="plan_proposed",
-                payload={"attempt": attempt, "revision": revision, "document": raw},
+                payload={
+                    "attempt": attempt,
+                    "revision": revision,
+                    "document": redacted_document,
+                    **({"redactions": redaction_count} if redaction_count else {}),
+                },
             )
             steps = validate_plan_document(raw)
             augment_fetch_steps(

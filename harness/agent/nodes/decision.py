@@ -19,6 +19,7 @@ from harness.llm.client import StructuredOutputError, TruncatedOutputError
 from harness.store import events, tasks
 from harness.store.db import Database
 from harness.tools.code import MUTATING_FILE_TOOLS
+from harness.tools.observation import redact_observation
 
 
 def _step_tool_dispatch_limit(task: tasks.Task) -> int:
@@ -333,6 +334,11 @@ async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[
         # (DECISIONS.md 2026-09-23). `active_step_ready` rides along because
         # `prepare_decision` already computed it into `state` this iteration —
         # recording it here costs no new evaluation.
+        #
+        # `decision` is the model's raw structured decision, the same class of
+        # untrusted prose `plan_proposed` carries — redacted for the same
+        # reason and scoped the same way (see the comment there).
+        redacted_decision, redaction_count, _ = redact_observation(decision)
         tasks.record_event(
             deps.database,
             state["task_id"],
@@ -340,8 +346,9 @@ async def dispatch_decision(state: IterationState, deps: IterationDeps) -> dict[
             event_type="revise_plan_requested",
             payload={
                 "step_id": step.step_id if step is not None else None,
-                "decision": decision,
+                "decision": redacted_decision,
                 "active_step_ready": state["active_step_ready"],
+                **({"redactions": redaction_count} if redaction_count else {}),
             },
         )
     elif kind == "ask_user":
